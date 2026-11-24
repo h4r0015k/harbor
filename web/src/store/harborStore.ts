@@ -1,0 +1,1067 @@
+import { createMemo, createSignal } from 'solid-js';
+import { createStore, produce } from 'solid-js/store';
+import { api } from '../lib/api';
+import {
+  applyFeedbackToDiff,
+  applyMockFixToDiff,
+  createMockPlanForAgent,
+  formatPlanFollowupPrompt,
+  INITIAL_REVIEW_ISSUES,
+  INITIAL_TERMINAL_SCROLLBACK,
+  reviseMockPlan,
+} from '../lib/mockData';
+import {
+  resolveInitialTheme,
+  THEME_STORAGE_KEY,
+  THEMES,
+  type ThemeId,
+} from '../lib/themes';
+import type {
+  Agent,
+  AgentPlan,
+  AgentStatus,
+  CreateAgentInput,
+  DiffFile,
+  DiffMode,
+  DiffViewStyle,
+  DraftComment,
+  FeedbackItem,
+  PlanNote,
+  PlanNoteKind,
+  PullRequest,
+  ReviewIssue,
+} from '../types';
+
+type ReviewTab = 'plan' | 'local' | 'issues' | 'pr';
+type TerminalLayout = 'single' | 'multi';
+export type DockSlotIndex = 0 | 1 | 2;
+type DockSlots = [string | null, string | null, string | null];
+
+interface DiffJumpTarget {
+  targetId: string;
+  filePath: string;
+  lineNumber?: number;
+}
+
+const MAX_TERMINAL_CHUNKS = 500;
+
+interface HarborState {
+  agents: Agent[];
+  diffsByAgent: Record<string, Partial<Record<DiffMode, DiffFile[]>>>;
+  plansByAgent: Record<string, AgentPlan | null>;
+  prsByAgent: Record<string, PullRequest[]>;
+  issuesByAgent: Record<string, ReviewIssue[]>;
+  reviewRunningByAgent: Record<string, boolean>;
+  planPendingByAgent: Record<string, boolean>;
+  lastDiffUpdateByAgent: Record<string, string>;
+  draftComments: DraftComment[];
+  planNotes: PlanNote[];
+  viewedFilesByAgent: Record<string, Record<string, boolean>>;
+  terminalBuffers: Record<string, string[]>;
+}
+
+const [state, setState] = createStore<HarborState>({
+  agents: [],
+  diffsByAgent: {},
+  plansByAgent: {},
+  prsByAgent: {},
+  issuesByAgent: {},
+  reviewRunningByAgent: {},
+  planPendingByAgent: {},
+  lastDiffUpdateByAgent: {},
+  draftComments: [],
+  planNotes: [],
+  viewedFilesByAgent: {},
+  terminalBuffers: {},
+});
+
+// Scalar UI signals
+const [activeAgentId, setActiveAgentId] = createSignal<string | null>(null);
+const [reviewTab, setReviewTab] = createSignal<ReviewTab>('local');
+const [diffMode, setDiffMode] = createSignal<DiffMode>('working');
+const [diffViewStyle, setDiffViewStyle] =
+  createSignal<DiffViewStyle>('unified');
+const [jumpTarget, setJumpTarget] = createSignal<DiffJumpTarget | null>(null);
+const [sidebarOpen, setSidebarOpen] = createSignal(true);
+const [sidebarCompact, setSidebarCompact] = createSignal(false);
+const [reviewOpen, setReviewOpen] = createSignal(true);
+const [reviewExpanded, setReviewExpanded] = createSignal(true);
+const [terminalLayout, setTerminalLayout] =
+  createSignal<TerminalLayout>('single');
+const [mainSplitPercent, setMainSplitPercent] = createSignal(58);
+const [dockSlots, setDockSlots] = createSignal<DockSlots>([null, null, null]);
+const [sidebarWidth, setSidebarWidth] = createSignal(248);
+const [reviewWidth, setReviewWidth] = createSignal(540);
+const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
+const [theme, setThemeSignal] = createSignal<ThemeId>(resolveInitialTheme());
+const [statusAnnouncement, setStatusAnnouncement] = createSignal('');
+
+function applyThemeToDom(next: ThemeId): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = next;
+  }
+}
+
+applyThemeToDom(theme());
+
+export function setTheme(next: ThemeId): void {
+  setThemeSignal(next);
+  applyThemeToDom(next);
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, next);
+  } catch {
+    // Storage unavailable
+  }
+}
+
+export function cycleTheme(): void {
+  const idx = THEMES.findIndex((t) => t.id === theme());
+  const next = THEMES[(idx + 1) % THEMES.length];
+  setTheme(next.id);
+  setStatusAnnouncement(`Theme switched to ${next.name}`);
+}
+
+function announce(message: string): void {
+  setStatusAnnouncement('');
+  queueMicrotask(() => setStatusAnnouncement(message));
+}
+
+// Derived state via createMemo
+const activeAgent = createMemo<Agent | undefined>(() =>
+  state.agents.find((a) => a.id === activeAgentId()),
+);
+
+const activeDiffs = createMemo<DiffFile[]>(() => {
+  const id = activeAgentId();
+  if (!id) return [];
+  return state.diffsByAgent[id]?.[diffMode()] ?? [];
+});
+
+const activePRs = createMemo<PullRequest[]>(() => {
+  const id = activeAgentId();
+  if (!id) return [];
+  return state.prsByAgent[id] ?? [];
+});
+
+const activeIssues = createMemo<ReviewIssue[]>(() => {
+  const id = activeAgentId();
+  if (!id) return [];
+  return state.issuesByAgent[id] ?? [];
+});
+
+const activePlan = createMemo<AgentPlan | null>(() => {
+  const id = activeAgentId();
+  if (!id) return null;
+  return state.plansByAgent[id] ?? null;
+});
+
+const activePlanNotes = createMemo<PlanNote[]>(() => {
+  const id = activeAgentId();
+  if (!id) return [];
+  return state.planNotes.filter((n) => n.agentId === id);
+});
+
+const isActivePlanPending = createMemo<boolean>(() =>
+  Boolean(state.planPendingByAgent[activeAgentId() ?? '']),
+);
+
+const openIssueCount = createMemo<number>(
+  () => activeIssues().filter((i) => i.status === 'open').length,
+);
+
+const isActiveReviewRunning = createMemo<boolean>(() =>
+  Boolean(state.reviewRunningByAgent[activeAgentId() ?? '']),
+);
+
+const activeDiffUpdatedLabel = createMemo<string | null>(
+  () => state.lastDiffUpdateByAgent[activeAgentId() ?? ''] ?? null,
+);
+
+const activeDraftComments = createMemo<DraftComment[]>(() => {
+  const id = activeAgentId();
+  if (!id) return [];
+  return state.draftComments.filter((c) => c.agentId === id);
+});
+
+const needsAttentionCount = createMemo<number>(
+  () => state.agents.filter((a) => a.status === 'needs_attention').length,
+);
+
+export function diffFileKey(targetId: string, filePath: string): string {
+  return `${targetId}:${filePath}`;
+}
+
+export function hasAgent(agentId: string): boolean {
+  return state.agents.some((a) => a.id === agentId);
+}
+
+export function getAgentPlacement(agentId: string): string | null {
+  if (activeAgentId() === agentId) return 'main';
+  const idx = dockSlots().indexOf(agentId);
+  return idx !== -1 ? `slot ${idx + 1}` : null;
+}
+
+export function getAgentStats(agent: Agent): {
+  additions: number;
+  deletions: number;
+  filesChanged: number;
+  prNumbers: number[];
+} {
+  let additions = 0;
+  let deletions = 0;
+  let filesChanged = 0;
+  const prNumbers: number[] = [];
+
+  for (const t of agent.targets) {
+    additions += t.additions;
+    deletions += t.deletions;
+    filesChanged += t.filesChanged;
+    if (t.prNumber !== undefined) {
+      prNumbers.push(t.prNumber);
+    }
+  }
+
+  return { additions, deletions, filesChanged, prNumbers };
+}
+
+// Lightweight terminal output pub/sub so active XtermCanvas instances stream live writes
+type TerminalListener = (agentId: string, chunk: string) => void;
+const terminalListeners = new Set<TerminalListener>();
+
+export function subscribeTerminalOutput(listener: TerminalListener): () => void {
+  terminalListeners.add(listener);
+  return () => terminalListeners.delete(listener);
+}
+
+function pushTerminalBuffer(agentId: string, chunk: string): void {
+  setState('terminalBuffers', agentId, (existing = []) => {
+    const next = [...existing, chunk];
+    return next.length > MAX_TERMINAL_CHUNKS
+      ? next.slice(next.length - MAX_TERMINAL_CHUNKS)
+      : next;
+  });
+}
+
+export function recordTerminalHistoryOnly(agentId: string, chunk: string): void {
+  if (!hasAgent(agentId)) return;
+  pushTerminalBuffer(agentId, chunk);
+}
+
+export function appendTerminalOutput(agentId: string, chunk: string): void {
+  if (!hasAgent(agentId)) return;
+  pushTerminalBuffer(agentId, chunk);
+  for (const listener of terminalListeners) {
+    listener(agentId, chunk);
+  }
+}
+
+export function getTerminalScrollback(agentId: string): string[] {
+  return state.terminalBuffers[agentId] ?? [];
+}
+
+export function setAgentStatus(
+  agentId: string,
+  status: AgentStatus,
+  statusDetail?: string,
+): void {
+  setState(
+    'agents',
+    (a) => a.id === agentId,
+    produce((agent) => {
+      agent.status = status;
+      agent.updatedAt = 'just now';
+      if (statusDetail !== undefined) {
+        agent.statusDetail = statusDetail;
+      }
+    }),
+  );
+}
+
+export function isFileViewed(
+  agentId: string,
+  targetId: string,
+  filePath: string,
+): boolean {
+  return Boolean(
+    state.viewedFilesByAgent[agentId]?.[diffFileKey(targetId, filePath)],
+  );
+}
+
+export function markFileViewed(
+  agentId: string,
+  targetId: string,
+  filePath: string,
+): void {
+  const key = diffFileKey(targetId, filePath);
+  if (!state.viewedFilesByAgent[agentId]) {
+    setState('viewedFilesByAgent', agentId, { [key]: true });
+    return;
+  }
+  setState('viewedFilesByAgent', agentId, key, true);
+}
+
+export function toggleFileViewed(
+  agentId: string,
+  targetId: string,
+  filePath: string,
+): void {
+  const key = diffFileKey(targetId, filePath);
+  const current = isFileViewed(agentId, targetId, filePath);
+  if (!state.viewedFilesByAgent[agentId]) {
+    setState('viewedFilesByAgent', agentId, { [key]: !current });
+    return;
+  }
+  setState('viewedFilesByAgent', agentId, key, !current);
+}
+
+function syncTargetStatsFromDiff(agentId: string): void {
+  const working = state.diffsByAgent[agentId]?.working;
+  if (!working) return;
+  setState(
+    'agents',
+    (a) => a.id === agentId,
+    produce((agent) => {
+      for (const target of agent.targets) {
+        const files = working.filter((f) => f.targetId === target.id);
+        if (files.length === 0) continue;
+        target.additions = files.reduce((s, f) => s + f.additions, 0);
+        target.deletions = files.reduce((s, f) => s + f.deletions, 0);
+        target.filesChanged = files.length;
+      }
+    }),
+  );
+}
+
+async function hydrateAgentReviewData(agentId: string): Promise<void> {
+  const [workingDiff, branchDiff, prs, plan] = await Promise.all([
+    api.getDiff(agentId, 'working'),
+    api.getDiff(agentId, 'branch'),
+    api.getPRs(agentId),
+    api.getPlan(agentId),
+  ]);
+  setState('diffsByAgent', agentId, {
+    working: workingDiff,
+    branch: branchDiff,
+  });
+  setState('prsByAgent', agentId, prs);
+  setState('plansByAgent', agentId, plan);
+}
+
+export async function loadInitialData(): Promise<void> {
+  const agents = await api.listAgents();
+  setState('agents', agents);
+
+  for (const agent of agents) {
+    const initialLines = INITIAL_TERMINAL_SCROLLBACK[agent.id] ?? [
+      `\x1b[90m╭─ harbor cwd: ${agent.cwd}\x1b[0m\r\n`,
+      '\x1b[1;32mclaude>\x1b[0m ',
+    ];
+    setState('terminalBuffers', agent.id, initialLines);
+    if (INITIAL_REVIEW_ISSUES[agent.id]) {
+      setState('issuesByAgent', agent.id, structuredClone(INITIAL_REVIEW_ISSUES[agent.id]));
+    }
+  }
+
+  if (agents.length > 0 && !activeAgentId()) {
+    setActiveAgentId(agents[0].id);
+  }
+
+  const currentMain = activeAgentId();
+  const others = agents.filter((a) => a.id !== currentMain);
+  setDockSlots([
+    others[0]?.id ?? null,
+    others[1]?.id ?? null,
+    others[2]?.id ?? null,
+  ]);
+
+  await Promise.all(agents.map((a) => hydrateAgentReviewData(a.id)));
+}
+
+export function assignDockSlot(
+  slotIndex: DockSlotIndex,
+  agentId: string | null,
+): void {
+  const slots: DockSlots = [...dockSlots()];
+
+  if (agentId === null) {
+    slots[slotIndex] = null;
+    setDockSlots(slots);
+    return;
+  }
+
+  const currentMain = activeAgentId();
+  if (agentId === currentMain) {
+    const previousInSlot = slots[slotIndex];
+    if (!previousInSlot) return;
+    slots[slotIndex] = currentMain;
+    setDockSlots(slots);
+    setActiveAgentId(previousInSlot);
+    return;
+  }
+
+  const existingSlotIdx = slots.findIndex((id) => id === agentId);
+  if (existingSlotIdx !== -1) {
+    if (existingSlotIdx === slotIndex) return;
+    const displaced = slots[slotIndex];
+    slots[slotIndex] = agentId;
+    slots[existingSlotIdx] = displaced;
+    setDockSlots(slots);
+    return;
+  }
+
+  slots[slotIndex] = agentId;
+  setDockSlots(slots);
+}
+
+export function promoteDockSlot(slotIndex: DockSlotIndex): void {
+  const slots: DockSlots = [...dockSlots()];
+  const targetId = slots[slotIndex];
+  if (!targetId) return;
+
+  const previousMain = activeAgentId();
+  slots[slotIndex] =
+    previousMain && previousMain !== targetId ? previousMain : null;
+  setDockSlots(slots);
+  setActiveAgentId(targetId);
+}
+
+export function selectAgent(id: string): void {
+  const previousMain = activeAgentId();
+  if (previousMain === id) return;
+
+  const slots: DockSlots = [...dockSlots()];
+  const dockedIdx = slots.findIndex((slotId) => slotId === id);
+  if (dockedIdx !== -1) {
+    slots[dockedIdx] = previousMain ?? null;
+    setDockSlots(slots);
+  }
+
+  setActiveAgentId(id);
+}
+
+export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
+  const previousMain = activeAgentId();
+  const created = await api.createAgent(input);
+  setState('agents', (prev) => [created, ...prev]);
+
+  const bootLines = [
+    `\x1b[90m╭─ harbor cwd: ${created.cwd}\x1b[0m\r\n`,
+    ...created.targets
+      .slice(1)
+      .map(
+        (t) =>
+          `\x1b[90m│  --add-dir ${t.path} (${t.kind}${t.branch ? ` · ${t.branch}` : ''})\x1b[0m\r\n`,
+      ),
+    '\x1b[1;36mclaude\x1b[0m \x1b[90mv1.0 · Ready\x1b[0m\r\n\r\n',
+  ];
+  if (input.initialPrompt?.trim()) {
+    bootLines.push(
+      `\x1b[34m❯\x1b[0m ${input.initialPrompt.trim()}\r\n`,
+      '\x1b[32m✻ Planning changes across attached targets...\x1b[0m\r\n\r\n',
+    );
+    setTimeout(() => {
+      if (!hasAgent(created.id)) return;
+      setAgentStatus(created.id, 'idle', 'Awaiting next instruction');
+      appendTerminalOutput(
+        created.id,
+        '\x1b[90mReady. Inspect diffs in the right pane anytime.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+      );
+    }, 1800);
+  }
+  bootLines.push('\x1b[1;32mclaude>\x1b[0m ');
+
+  setState('terminalBuffers', created.id, bootLines);
+  setState('diffsByAgent', created.id, { working: [], branch: [] });
+  setState('plansByAgent', created.id, null);
+  setState('prsByAgent', created.id, []);
+  setState('issuesByAgent', created.id, []);
+
+  if (previousMain) {
+    const slots: DockSlots = [...dockSlots()];
+    const emptyIdx = slots.findIndex((slotId) => slotId === null);
+    if (emptyIdx !== -1 && !slots.includes(previousMain)) {
+      slots[emptyIdx] = previousMain;
+      setDockSlots(slots);
+    }
+  }
+
+  setActiveAgentId(created.id);
+  return created;
+}
+
+export async function renameAgent(id: string, name: string): Promise<void> {
+  const trimmed = name.trim();
+  const existing = state.agents.find((a) => a.id === id);
+  if (!existing || !trimmed || existing.name === trimmed) return;
+
+  const updated = await api.renameAgent(id, trimmed);
+  setState(
+    'agents',
+    (a) => a.id === id,
+    produce((agent) => {
+      agent.name = updated.name;
+      agent.updatedAt = updated.updatedAt;
+    }),
+  );
+}
+
+export async function archiveAgent(id: string): Promise<void> {
+  const idx = state.agents.findIndex((a) => a.id === id);
+  await api.deleteAgent(id);
+
+  setState('agents', (prev) => prev.filter((a) => a.id !== id));
+  setState('draftComments', (prev) => prev.filter((c) => c.agentId !== id));
+  setState('planNotes', (prev) => prev.filter((n) => n.agentId !== id));
+  setState('diffsByAgent', produce((m) => { delete m[id]; }));
+  setState('plansByAgent', produce((m) => { delete m[id]; }));
+  setState('prsByAgent', produce((m) => { delete m[id]; }));
+  setState('issuesByAgent', produce((m) => { delete m[id]; }));
+  setState('reviewRunningByAgent', produce((m) => { delete m[id]; }));
+  setState('planPendingByAgent', produce((m) => { delete m[id]; }));
+  setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
+  setState('viewedFilesByAgent', produce((m) => { delete m[id]; }));
+  setState('terminalBuffers', produce((m) => { delete m[id]; }));
+
+  const nextSlots: DockSlots = [
+    dockSlots()[0] === id ? null : dockSlots()[0],
+    dockSlots()[1] === id ? null : dockSlots()[1],
+    dockSlots()[2] === id ? null : dockSlots()[2],
+  ];
+
+  if (activeAgentId() === id) {
+    const remaining = state.agents;
+    if (remaining.length === 0) {
+      setActiveAgentId(null);
+      setDockSlots([null, null, null]);
+    } else {
+      const nextIndex = Math.min(idx, remaining.length - 1);
+      const promotedId = remaining[Math.max(0, nextIndex)].id;
+      setActiveAgentId(promotedId);
+      setDockSlots([
+        nextSlots[0] === promotedId ? null : nextSlots[0],
+        nextSlots[1] === promotedId ? null : nextSlots[1],
+        nextSlots[2] === promotedId ? null : nextSlots[2],
+      ]);
+    }
+  } else {
+    setDockSlots(nextSlots);
+  }
+}
+
+export async function runAgentCodeReview(targetAgentId?: string): Promise<void> {
+  const id = targetAgentId ?? activeAgentId();
+  if (!id || !hasAgent(id) || state.reviewRunningByAgent[id]) return;
+
+  setState('reviewRunningByAgent', id, true);
+  setAgentStatus(id, 'working', 'Reviewing changed code for issues');
+
+  appendTerminalOutput(
+    id,
+    '\r\n\x1b[34m❯ [harbor code review]\x1b[0m Inspect current changes for bugs, race conditions, and edge cases.\r\n\x1b[32m✻ Auditing changed hunks across attached targets...\x1b[0m\r\n',
+  );
+
+  setTimeout(() => {
+    void (async () => {
+      if (!hasAgent(id)) return;
+      const freshIssues = await api.runCodeReview(id);
+      if (!hasAgent(id)) return;
+
+      const existingById = new Map(
+        (state.issuesByAgent[id] ?? []).map((i) => [i.id, i]),
+      );
+      const merged = freshIssues.map((issue) => {
+        const prev = existingById.get(issue.id);
+        return prev && prev.status !== 'open'
+          ? { ...issue, status: prev.status }
+          : issue;
+      });
+
+      setState('issuesByAgent', id, merged);
+      setState('reviewRunningByAgent', id, false);
+
+      const openCount = merged.filter((i) => i.status === 'open').length;
+      const highCount = merged.filter(
+        (i) => i.status === 'open' && i.severity === 'high',
+      ).length;
+
+      setAgentStatus(
+        id,
+        'idle',
+        openCount > 0
+          ? `Review raised ${openCount} issue${openCount > 1 ? 's' : ''}`
+          : 'Code review clean',
+      );
+
+      appendTerminalOutput(
+        id,
+        openCount > 0
+          ? `\x1b[33m⚠ Raised ${openCount} issue${openCount > 1 ? 's' : ''} (${highCount} high) in the Review sidepane.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `
+          : '\x1b[32m✓ No open issues found in current changes.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+      );
+      announce(
+        openCount > 0
+          ? `Code review raised ${openCount} open issues (${highCount} high)`
+          : 'Code review complete: no open issues found',
+      );
+    })();
+  }, 900);
+}
+
+export function dismissIssue(agentId: string, issueId: string): void {
+  setState(
+    'issuesByAgent',
+    agentId,
+    (issue) => issue.id === issueId,
+    produce((issue) => {
+      issue.status = 'dismissed';
+    }),
+  );
+}
+
+export function queueIssueAsComment(issue: ReviewIssue): void {
+  const alreadyQueued = state.draftComments.some(
+    (c) =>
+      c.agentId === issue.agentId &&
+      c.targetId === issue.targetId &&
+      c.filePath === issue.filePath &&
+      c.lineNumber === issue.lineNumber &&
+      c.body.includes(issue.title),
+  );
+  if (alreadyQueued) return;
+
+  const body = issue.suggestion
+    ? `[${issue.severity.toUpperCase()} · ${issue.category}] ${issue.title}\n${issue.detail}\nSuggested fix: ${issue.suggestion}`
+    : `[${issue.severity.toUpperCase()} · ${issue.category}] ${issue.title}\n${issue.detail}`;
+
+  addDraftComment({
+    agentId: issue.agentId,
+    targetId: issue.targetId,
+    targetName: issue.targetName,
+    filePath: issue.filePath,
+    lineNumber: issue.lineNumber,
+    side: 'new',
+    codeSnippet: issue.suggestion,
+    body,
+  });
+}
+
+export async function fixIssuesNow(
+  agentId: string,
+  issueIds: string[],
+): Promise<void> {
+  const issues = (state.issuesByAgent[agentId] ?? []).filter(
+    (i) => issueIds.includes(i.id) && i.status === 'open',
+  );
+  if (issues.length === 0) return;
+
+  const items: FeedbackItem[] = issues.map((issue) => ({
+    source: 'local_diff',
+    targetId: issue.targetId,
+    targetName: issue.targetName,
+    filePath: issue.filePath,
+    lineNumber: issue.lineNumber,
+    codeSnippet: issue.suggestion,
+    body: `[${issue.severity.toUpperCase()}] ${issue.title} — ${issue.detail}`,
+  }));
+
+  await dispatchFeedbackToAgent(agentId, items, issues);
+}
+
+export function jumpToDiffLocation(
+  targetId: string,
+  filePath: string,
+  lineNumber?: number,
+): void {
+  setReviewTab('local');
+  setJumpTarget({ targetId, filePath, lineNumber });
+}
+
+export function addDraftComment(params: {
+  agentId: string;
+  targetId: string;
+  targetName: string;
+  filePath: string;
+  lineNumber?: number;
+  side?: 'new' | 'old';
+  codeSnippet?: string;
+  body: string;
+}): void {
+  const comment: DraftComment = {
+    id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    agentId: params.agentId,
+    targetId: params.targetId,
+    targetName: params.targetName,
+    filePath: params.filePath,
+    lineNumber: params.lineNumber,
+    side: params.side,
+    codeSnippet: params.codeSnippet,
+    body: params.body.trim(),
+    createdAt: 'just now',
+  };
+  setState('draftComments', (prev) => [...prev, comment]);
+}
+
+export function removeDraftComment(id: string): void {
+  setState('draftComments', (prev) => prev.filter((c) => c.id !== id));
+}
+
+export function clearActiveDraftComments(): void {
+  const id = activeAgentId();
+  if (!id) return;
+  setState('draftComments', (prev) => prev.filter((c) => c.agentId !== id));
+}
+
+function commentToFeedbackItem(c: DraftComment): FeedbackItem {
+  return {
+    source: 'local_diff',
+    targetId: c.targetId,
+    targetName: c.targetName,
+    filePath: c.filePath,
+    lineNumber: c.lineNumber,
+    codeSnippet: c.codeSnippet,
+    body: c.body,
+  };
+}
+
+function applyAllFixesToAgentDiffs(
+  agentId: string,
+  items: FeedbackItem[],
+  explicitIssues?: ReviewIssue[],
+): void {
+  const agentDiffs = state.diffsByAgent[agentId];
+  if (!agentDiffs) return;
+
+  const issuesToFix = new Set<string>(
+    (explicitIssues ?? []).map((i) => i.id),
+  );
+  const agentIssues = state.issuesByAgent[agentId] ?? [];
+
+  // Also match open issues whose line/title matches queued comments
+  for (const item of items) {
+    for (const iss of agentIssues) {
+      if (
+        iss.status === 'open' &&
+        iss.targetId === item.targetId &&
+        iss.filePath === item.filePath &&
+        (item.lineNumber === iss.lineNumber || item.body.includes(iss.title))
+      ) {
+        issuesToFix.add(iss.id);
+      }
+    }
+  }
+
+  let nextWorking = agentDiffs.working ?? [];
+  let nextBranch = agentDiffs.branch ?? [];
+
+  for (const iss of agentIssues) {
+    if (issuesToFix.has(iss.id)) {
+      nextWorking = applyMockFixToDiff(nextWorking, iss);
+      nextBranch = applyMockFixToDiff(nextBranch, iss);
+    }
+  }
+
+  if (issuesToFix.size === 0) {
+    for (const item of items) {
+      nextWorking = applyFeedbackToDiff(nextWorking, item);
+      nextBranch = applyFeedbackToDiff(nextBranch, item);
+    }
+  }
+
+  setState('diffsByAgent', agentId, {
+    working: nextWorking,
+    branch: nextBranch,
+  });
+
+  if (issuesToFix.size > 0) {
+    setState(
+      'issuesByAgent',
+      agentId,
+      (iss) => issuesToFix.has(iss.id),
+      produce((iss) => {
+        iss.status = 'fixed';
+      }),
+    );
+  }
+
+  syncTargetStatsFromDiff(agentId);
+  setState('lastDiffUpdateByAgent', agentId, 'Diff updated just now');
+}
+
+async function dispatchFeedbackToAgent(
+  agentId: string,
+  items: FeedbackItem[],
+  explicitIssues?: ReviewIssue[],
+): Promise<void> {
+  if (items.length === 0) return;
+
+  const { formattedPrompt } = await api.sendFeedback(agentId, items);
+  if (!hasAgent(agentId)) return;
+
+  const terminalFormatted = formattedPrompt.replace(/\n/g, '\r\n');
+
+  setAgentStatus(
+    agentId,
+    'working',
+    `Addressing ${items.length} review point${items.length > 1 ? 's' : ''}`,
+  );
+
+  appendTerminalOutput(
+    agentId,
+    `\r\n\x1b[34m❯ [harbor review]\x1b[0m\r\n${terminalFormatted}\r\n\r\n\x1b[32m✻ Applying changes across ${items.length} point${items.length > 1 ? 's' : ''}...\x1b[0m\r\n`,
+  );
+
+  setTimeout(() => {
+    if (!hasAgent(agentId)) return;
+    applyAllFixesToAgentDiffs(agentId, items, explicitIssues);
+    appendTerminalOutput(
+      agentId,
+      `\x1b[32m✓ Applied ${items.length} update${items.length > 1 ? 's' : ''}. Diff refreshed in Review sidepane.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+    );
+    setAgentStatus(agentId, 'idle', 'Changes updated · ready to review');
+    announce(`Applied ${items.length} review update${items.length > 1 ? 's' : ''} and refreshed diff`);
+  }, 1100);
+}
+
+export async function sendDraftCommentsToAgent(): Promise<void> {
+  const id = activeAgentId();
+  if (!id) return;
+
+  const comments = activeDraftComments();
+  if (comments.length === 0) return;
+
+  const items = comments.map(commentToFeedbackItem);
+  clearActiveDraftComments();
+  await dispatchFeedbackToAgent(id, items);
+}
+
+export async function sendImmediateFeedback(
+  agentId: string,
+  item: FeedbackItem,
+): Promise<void> {
+  await dispatchFeedbackToAgent(agentId, [item]);
+}
+
+export async function sendPRThreadsToAgent(threadIds: string[]): Promise<void> {
+  const id = activeAgentId();
+  const prs = activePRs();
+  if (!id || prs.length === 0 || threadIds.length === 0) return;
+
+  const items: FeedbackItem[] = [];
+  for (const pr of prs) {
+    for (const thread of pr.threads) {
+      if (threadIds.includes(thread.id)) {
+        items.push({
+          source: 'pr_review',
+          targetId: pr.targetId,
+          targetName: pr.targetName,
+          filePath: thread.filePath,
+          lineNumber: thread.lineNumber,
+          codeSnippet: thread.codeSnippet,
+          body: thread.body,
+          author: thread.author,
+        });
+      }
+    }
+  }
+
+  if (items.length === 0) return;
+  await dispatchFeedbackToAgent(id, items);
+}
+
+let wasReviewExpandedBeforeMulti = true;
+
+export function toggleTerminalLayout(): void {
+  if (terminalLayout() === 'single') {
+    wasReviewExpandedBeforeMulti = reviewExpanded();
+    setReviewExpanded(false);
+    if (reviewWidth() > 440) {
+      setReviewWidth(420);
+    }
+    setTerminalLayout('multi');
+    return;
+  }
+
+  setTerminalLayout('single');
+  setReviewExpanded(wasReviewExpandedBeforeMulti);
+}
+
+export async function requestAgentPlan(
+  targetAgentId?: string,
+  prompt?: string,
+): Promise<void> {
+  const id = targetAgentId ?? activeAgentId();
+  const agent = state.agents.find((a) => a.id === id);
+  if (!id || !agent || !hasAgent(id) || state.planPendingByAgent[id]) return;
+
+  setState('planPendingByAgent', id, true);
+  setAgentStatus(id, 'working', 'Drafting structured plan');
+  appendTerminalOutput(
+    id,
+    `\r\n\x1b[32m✻ Drafting plan via harbor_submit_plan (not dumping into terminal)...\x1b[0m\r\n`,
+  );
+
+  setTimeout(() => {
+    if (!hasAgent(id)) return;
+    const latestAgent = state.agents.find((a) => a.id === id);
+    if (!latestAgent) return;
+    const plan = createMockPlanForAgent(latestAgent, prompt);
+    setState('plansByAgent', id, plan);
+    setState('planPendingByAgent', id, false);
+    appendTerminalOutput(
+      id,
+      `\x1b[32m✓ Submitted Plan v${plan.version} ("${plan.title}") to Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+    );
+    setAgentStatus(id, 'needs_attention', `Plan v${plan.version} ready for review`);
+    announce(`Plan v${plan.version} ready for review`);
+    if (activeAgentId() === id) {
+      setReviewTab('plan');
+    }
+  }, 750);
+}
+
+export function addPlanNote(input: {
+  agentId: string;
+  stepId?: string;
+  stepTitle?: string;
+  kind: PlanNoteKind;
+  body: string;
+}): void {
+  const body = input.body.trim();
+  if (!body) return;
+
+  const note: PlanNote = {
+    id: `pnote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    agentId: input.agentId,
+    stepId: input.stepId,
+    stepTitle: input.stepTitle,
+    kind: input.kind,
+    body,
+    createdAt: 'just now',
+  };
+  setState('planNotes', (prev) => [...prev, note]);
+}
+
+export function removePlanNote(id: string): void {
+  setState('planNotes', (prev) => prev.filter((n) => n.id !== id));
+}
+
+export function clearActivePlanNotes(): void {
+  const id = activeAgentId();
+  if (!id) return;
+  setState('planNotes', (prev) => prev.filter((n) => n.agentId !== id));
+}
+
+export async function sendPlanNotesToAgent(): Promise<void> {
+  const id = activeAgentId();
+  const plan = activePlan();
+  if (!id || !plan || !hasAgent(id) || state.planPendingByAgent[id]) return;
+
+  const notes = activePlanNotes();
+  if (notes.length === 0) return;
+
+  const prompt = formatPlanFollowupPrompt(plan, notes);
+  const terminalFormatted = prompt.replace(/\n/g, '\r\n');
+
+  clearActivePlanNotes();
+  setState('planPendingByAgent', id, true);
+  setAgentStatus(
+    id,
+    'working',
+    `Revising plan from ${notes.length} note${notes.length > 1 ? 's' : ''}`,
+  );
+  appendTerminalOutput(
+    id,
+    `\r\n\x1b[34m❯ [harbor plan review]\x1b[0m\r\n${terminalFormatted}\r\n\r\n\x1b[32m✻ Updating plan via harbor_submit_plan...\x1b[0m\r\n`,
+  );
+
+  setTimeout(() => {
+    if (!hasAgent(id)) return;
+    const current = state.plansByAgent[id] ?? plan;
+    const revised = reviseMockPlan(current, notes);
+    setState('plansByAgent', id, revised);
+    setState('planPendingByAgent', id, false);
+    appendTerminalOutput(
+      id,
+      `\x1b[32m✓ Updated Plan v${revised.version} in Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+    );
+    setAgentStatus(
+      id,
+      'needs_attention',
+      `Plan v${revised.version} ready for review`,
+    );
+    announce(`Plan updated to v${revised.version}`);
+  }, 850);
+}
+
+export function approveActivePlan(): void {
+  const id = activeAgentId();
+  const plan = activePlan();
+  if (!id || !plan || !hasAgent(id) || state.planPendingByAgent[id]) return;
+
+  setState('plansByAgent', id, {
+    ...plan,
+    status: 'executing',
+    updatedAt: 'just now',
+  });
+  setAgentStatus(id, 'working', `Executing Plan v${plan.version}`);
+  appendTerminalOutput(
+    id,
+    `\r\n\x1b[34m❯ [harbor plan approved]\x1b[0m Executing Plan v${plan.version}: ${plan.title}\r\n\x1b[32m✻ Running approved steps (reporting progress via harbor_update_plan_step)...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+  );
+  announce(`Approved and started Plan v${plan.version}`);
+}
+
+export function restartMockSession(agentId: string): void {
+  const agent = state.agents.find((a) => a.id === agentId);
+  if (!agent) return;
+  setAgentStatus(agentId, 'idle', 'Session restarted');
+  appendTerminalOutput(
+    agentId,
+    `\r\n\x1b[90m─── Restarted Claude session in ${agent.cwd} ───\x1b[0m\r\n\x1b[1;32mclaude>\x1b[0m `,
+  );
+}
+
+export {
+  state,
+  activeAgentId,
+  reviewTab,
+  setReviewTab,
+  diffMode,
+  setDiffMode,
+  diffViewStyle,
+  setDiffViewStyle,
+  jumpTarget,
+  setJumpTarget,
+  sidebarOpen,
+  setSidebarOpen,
+  sidebarCompact,
+  setSidebarCompact,
+  reviewOpen,
+  setReviewOpen,
+  reviewExpanded,
+  setReviewExpanded,
+  terminalLayout,
+  mainSplitPercent,
+  setMainSplitPercent,
+  dockSlots,
+  sidebarWidth,
+  setSidebarWidth,
+  reviewWidth,
+  setReviewWidth,
+  newAgentModalOpen,
+  setNewAgentModalOpen,
+  theme,
+  statusAnnouncement,
+  activeAgent,
+  activeDiffs,
+  activePlan,
+  activePlanNotes,
+  isActivePlanPending,
+  activePRs,
+  activeIssues,
+  openIssueCount,
+  isActiveReviewRunning,
+  activeDiffUpdatedLabel,
+  activeDraftComments,
+  needsAttentionCount,
+};
