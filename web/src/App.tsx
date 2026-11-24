@@ -1,0 +1,186 @@
+import { onCleanup, onMount, Show } from 'solid-js';
+import { AgentSidebar } from './components/AgentSidebar';
+import { NewAgentModal } from './components/NewAgentModal';
+import { ReviewPanel } from './components/ReviewPanel';
+import { TerminalPane } from './components/TerminalPane';
+import {
+  cycleTheme,
+  loadInitialData,
+  reviewExpanded,
+  reviewOpen,
+  reviewWidth,
+  setReviewExpanded,
+  setReviewOpen,
+  setReviewWidth,
+  setSidebarCompact,
+  setSidebarOpen,
+  setSidebarWidth,
+  sidebarCompact,
+  sidebarOpen,
+  sidebarWidth,
+  statusAnnouncement,
+  toggleTerminalLayout,
+} from './store/harborStore';
+
+function isTypingContext(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.isContentEditable
+  ) {
+    return true;
+  }
+  return Boolean(target.closest('.xterm'));
+}
+
+export function App() {
+  let reviewPaneRef: HTMLDivElement | undefined;
+
+  onMount(() => {
+    void loadInitialData();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.key === '[') {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+        return;
+      }
+      if (e.altKey && e.key === ']') {
+        e.preventDefault();
+        setReviewOpen((v) => !v);
+        return;
+      }
+      if (e.altKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        toggleTerminalLayout();
+        return;
+      }
+      if (e.altKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        cycleTheme();
+        return;
+      }
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && !isTypingContext(e.target)) {
+        if (e.key === '[') {
+          e.preventDefault();
+          setSidebarOpen((v) => !v);
+        } else if (e.key === ']') {
+          e.preventDefault();
+          setReviewOpen((v) => !v);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+  });
+
+  const startResize = (side: 'left' | 'right', startEvent: PointerEvent) => {
+    startEvent.preventDefault();
+    const startX = startEvent.clientX;
+    let initialWidth =
+      side === 'left'
+        ? sidebarCompact()
+          ? 52
+          : sidebarWidth()
+        : reviewWidth();
+    if (side === 'right' && reviewExpanded()) {
+      if (reviewPaneRef) {
+        initialWidth = Math.round(reviewPaneRef.getBoundingClientRect().width);
+        setReviewWidth(initialWidth);
+      }
+      setReviewExpanded(false);
+    }
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = moveEvent.clientX - startX;
+      if (side === 'left') {
+        const rawWidth = initialWidth + delta;
+        if (rawWidth < 130) {
+          if (!sidebarCompact()) setSidebarCompact(true);
+          return;
+        }
+        if (sidebarCompact() && rawWidth >= 140) {
+          setSidebarCompact(false);
+        }
+        const next = Math.min(360, Math.max(190, rawWidth));
+        setSidebarWidth(next);
+      } else {
+        const next = Math.min(880, Math.max(360, initialWidth - delta));
+        setReviewWidth(next);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const activeSidebarWidth = () =>
+    sidebarCompact() ? '52px' : `${sidebarWidth()}px`;
+
+  const activeReviewWidth = () =>
+    reviewExpanded() ? 'min(56vw, 880px)' : `${reviewWidth()}px`;
+
+  return (
+    <main class="flex h-screen w-screen overflow-hidden bg-canvas text-fg">
+      <div role="status" aria-live="polite" class="sr-only">
+        {statusAnnouncement()}
+      </div>
+
+      {/* Left Pane: Active Agents */}
+      <Show when={sidebarOpen()}>
+        <div
+          class="h-full shrink-0"
+          style={{ width: activeSidebarWidth() }}
+        >
+          <AgentSidebar />
+        </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize agents sidebar"
+          onPointerDown={(e) => startResize('left', e)}
+          class="group relative w-0 shrink-0 cursor-col-resize"
+        >
+          <div class="absolute inset-y-0 -left-0.5 w-1.5 hover:bg-border-strong active:bg-accent transition-colors z-20" />
+        </div>
+      </Show>
+
+      {/* Middle Pane: Active Agent Terminal */}
+      <div class="flex-1 min-w-[320px] h-full overflow-hidden">
+        <TerminalPane />
+      </div>
+
+      {/* Right Pane: Code & PR Review */}
+      <Show when={reviewOpen()}>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize review panel"
+          onPointerDown={(e) => startResize('right', e)}
+          class="group relative w-0 shrink-0 cursor-col-resize"
+        >
+          <div class="absolute inset-y-0 -left-1 w-1.5 hover:bg-border-strong active:bg-accent transition-colors z-20" />
+        </div>
+        <div
+          ref={reviewPaneRef}
+          class="h-full shrink-0"
+          style={{ width: activeReviewWidth() }}
+        >
+          <ReviewPanel />
+        </div>
+      </Show>
+
+      <NewAgentModal />
+    </main>
+  );
+}
+
+export default App;
