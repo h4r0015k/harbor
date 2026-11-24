@@ -1,0 +1,328 @@
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { TOKEN_CLASS, tokenizeCodeLine } from '../lib/syntax';
+import type { CICheck, PullRequest } from '../types';
+import {
+  activeAgentId,
+  activePRs,
+  sendPRThreadsToAgent,
+} from '../store/harborStore';
+import { IconCheck, IconExternal, IconSend, IconX } from './Icons';
+
+const CHECK_TEXT: Record<CICheck['status'], string> = {
+  pass: 'text-ok',
+  fail: 'text-danger',
+  pending: 'text-warn',
+};
+
+function prKey(pr: PullRequest): string {
+  return `${pr.targetId}:${pr.number}`;
+}
+
+export function PRReviewView() {
+  const [selectedPRKey, setSelectedPRKey] = createSignal<'all' | string>('all');
+  const [selectedIds, setSelectedIds] = createSignal<string[]>([]);
+  const [sending, setSending] = createSignal(false);
+
+  createEffect(() => {
+    activeAgentId();
+    setSelectedPRKey('all');
+    setSelectedIds([]);
+  });
+
+  const visiblePRs = createMemo<PullRequest[]>(() => {
+    const prs = activePRs();
+    const key = selectedPRKey();
+    if (key === 'all') return prs;
+    return prs.filter((pr) => prKey(pr) === key);
+  });
+
+  const totalUnresolvedCount = createMemo(() =>
+    visiblePRs().reduce(
+      (sum, pr) => sum + pr.threads.filter((t) => !t.resolved).length,
+      0,
+    ),
+  );
+
+  const toggleThread = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const selectAllUnresolved = () => {
+    const ids: string[] = [];
+    for (const pr of visiblePRs()) {
+      for (const thread of pr.threads) {
+        if (!thread.resolved) ids.push(thread.id);
+      }
+    }
+    setSelectedIds(ids);
+  };
+
+  const handleSendSelected = async () => {
+    const ids = selectedIds();
+    if (ids.length === 0 || sending()) return;
+    setSending(true);
+    try {
+      await sendPRThreadsToAgent(ids);
+      setSelectedIds([]);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div class="flex h-full flex-col min-h-0 bg-canvas">
+      {/* Multi-PR selector strip */}
+      <Show when={activePRs().length > 1}>
+        <div class="no-scrollbar flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-surface px-3 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setSelectedPRKey('all')}
+            class={`shrink-0 rounded px-2 py-0.5 transition cursor-pointer ${
+              selectedPRKey() === 'all'
+                ? 'bg-surface-2 text-fg font-medium'
+                : 'text-fg-subtle hover:text-fg-muted'
+            }`}
+          >
+            All PRs ({activePRs().length})
+          </button>
+
+          <For each={activePRs()}>
+            {(pr) => {
+              const key = () => prKey(pr);
+              const isSelected = () => selectedPRKey() === key();
+              return (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPRKey(key())}
+                  class={`inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 font-mono-code transition cursor-pointer ${
+                    isSelected()
+                      ? 'bg-surface-2 text-fg font-medium'
+                      : 'text-fg-subtle hover:text-fg-muted'
+                  }`}
+                >
+                  <span>{pr.targetName}</span>
+                  <span class="text-fg-subtle">#{pr.number}</span>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+
+      <div class="flex-1 overflow-y-auto divide-y divide-border select-text">
+        <Show
+          when={visiblePRs().length > 0}
+          fallback={
+            <div class="m-4 rounded-md border border-dashed border-border p-6 text-center space-y-2">
+              <p class="text-xs font-medium text-fg">
+                No open pull requests linked to this session&apos;s targets
+              </p>
+              <p class="text-[11px] text-fg-subtle">
+                Harbor surfaces open PRs, CI checks, and unresolved review threads
+                for each attached repository or worktree target.
+              </p>
+            </div>
+          }
+        >
+          <For each={visiblePRs()}>
+            {(pr) => {
+              const unresolved = () => pr.threads.filter((t) => !t.resolved);
+              const resolved = () => pr.threads.filter((t) => t.resolved);
+
+              return (
+                <div>
+                  {/* Flat PR Header */}
+                  <div class="bg-surface px-3.5 py-2.5 border-b border-border space-y-1.5">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-2 text-[11px]">
+                          <span class="font-mono-code font-medium text-fg-muted">
+                            {pr.targetName} · #{pr.number}
+                          </span>
+                          <span class="font-mono-code text-[10px] uppercase text-ok">
+                            {pr.state}
+                          </span>
+                        </div>
+                        <h3 class="mt-0.5 text-[13px] font-medium text-fg leading-snug">
+                          {pr.title}
+                        </h3>
+                      </div>
+                      <a
+                        href={pr.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg"
+                      >
+                        <span>GitHub</span>
+                        <IconExternal class="h-3 w-3" />
+                      </a>
+                    </div>
+
+                    {/* Quiet inline CI checks */}
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                      <For each={pr.checks}>
+                        {(check) => (
+                          <span
+                            class={`inline-flex items-center gap-1 ${CHECK_TEXT[check.status]}`}
+                          >
+                            <Show
+                              when={check.status === 'pass'}
+                              fallback={
+                                check.status === 'fail' ? (
+                                  <IconX class="h-3 w-3" />
+                                ) : (
+                                  <span class="h-1.5 w-1.5 rounded-full bg-warn" />
+                                )
+                              }
+                            >
+                              <IconCheck class="h-3 w-3" />
+                            </Show>
+                            <span class="text-fg-muted">{check.name}</span>
+                            <Show when={check.duration}>
+                              <span class="text-fg-subtle tabular-nums">
+                                {check.duration}
+                              </span>
+                            </Show>
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+
+                  {/* Unresolved Threads (flat list) */}
+                  <Show
+                    when={unresolved().length > 0}
+                    fallback={
+                      <div class="px-3.5 py-3 text-xs text-fg-subtle">
+                        All review threads resolved on {pr.targetName} #{pr.number}.
+                      </div>
+                    }
+                  >
+                    <div class="divide-y divide-border">
+                      <For each={unresolved()}>
+                        {(thread) => {
+                          const isChecked = () =>
+                            selectedIds().includes(thread.id);
+                          const tokens = tokenizeCodeLine(thread.codeSnippet);
+                          return (
+                            <label
+                              class={`block px-3.5 py-2.5 transition cursor-pointer ${
+                                isChecked()
+                                  ? 'bg-surface-2'
+                                  : 'hover:bg-surface/60'
+                              }`}
+                            >
+                              <div class="flex items-start gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked()}
+                                  onChange={() => toggleThread(thread.id)}
+                                  class="mt-0.5 rounded border-border-strong bg-canvas accent-accent"
+                                />
+                                <div class="min-w-0 flex-1 space-y-1.5">
+                                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                      <span class="font-medium text-fg">
+                                        @{thread.author}
+                                      </span>
+                                      <span class="truncate font-mono-code text-fg-subtle">
+                                        {thread.filePath}:{thread.lineNumber}
+                                      </span>
+                                    </div>
+                                    <span class="shrink-0 text-fg-subtle">
+                                      {thread.createdAt}
+                                    </span>
+                                  </div>
+
+                                  <pre class="border-l-2 border-border-strong bg-surface px-2.5 py-1 font-mono-code text-[11.5px] overflow-x-auto whitespace-pre">
+                                    <For each={tokens}>
+                                      {(tok) => (
+                                        <span class={TOKEN_CLASS[tok.kind]}>
+                                          {tok.text}
+                                        </span>
+                                      )}
+                                    </For>
+                                  </pre>
+
+                                  <p class="text-xs leading-relaxed text-fg-muted">
+                                    {thread.body}
+                                  </p>
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+
+                  {/* Resolved Threads */}
+                  <Show when={resolved().length > 0}>
+                    <details class="border-t border-border px-3.5 py-2 text-[11px] text-fg-subtle">
+                      <summary class="cursor-pointer hover:text-fg-muted">
+                        {resolved().length} resolved thread
+                        {resolved().length > 1 ? 's' : ''}
+                      </summary>
+                      <div class="mt-2 space-y-1.5 pl-2 border-l border-border">
+                        <For each={resolved()}>
+                          {(thread) => (
+                            <div>
+                              <span class="text-fg-muted">
+                                @{thread.author}
+                              </span>{' '}
+                              ·{' '}
+                              <span class="font-mono-code text-fg-subtle">
+                                {thread.filePath}:{thread.lineNumber}
+                              </span>
+                              <p class="mt-0.5 text-fg-subtle">{thread.body}</p>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </details>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+        </Show>
+      </div>
+
+      {/* Sticky Bottom Action Bar */}
+      <Show when={totalUnresolvedCount() > 0}>
+        <div class="flex h-9 shrink-0 items-center justify-between gap-2 border-t border-border bg-surface px-3">
+          <div class="flex items-center gap-3 text-[11px]">
+            <span class="text-fg-subtle tabular-nums">
+              {totalUnresolvedCount()} unresolved
+            </span>
+            <button
+              type="button"
+              onClick={selectAllUnresolved}
+              class="text-fg-muted hover:text-fg cursor-pointer"
+            >
+              Select all
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={selectedIds().length === 0 || sending()}
+            onClick={() => void handleSendSelected()}
+            class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:bg-surface-2 disabled:text-fg-subtle disabled:border disabled:border-border px-3 py-1 text-xs font-medium text-primary-fg transition cursor-pointer"
+          >
+            <IconSend class="h-3 w-3" />
+            <span>
+              {sending()
+                ? 'Sending...'
+                : selectedIds().length > 0
+                  ? `Send (${selectedIds().length}) to Agent`
+                  : 'Send to Agent'}
+            </span>
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
+}
