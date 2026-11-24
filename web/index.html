@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>harbor</title>
+    <script>
+      (function () {
+        try {
+          var param = new URLSearchParams(window.location.search).get('theme');
+          var stored = window.localStorage.getItem('harbor:theme');
+          var candidate = param || stored;
+          if (candidate !== 'dark' && candidate !== 'light') {
+            candidate =
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+          }
+          document.documentElement.dataset.theme = candidate;
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body class="antialiased overflow-hidden">
+    <div id="root"></div>
+    <script type="module" src="/src/index.tsx"></script>
+  </body>
+</html>
