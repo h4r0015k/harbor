@@ -1,0 +1,404 @@
+import { createEffect, createSignal, For, Show } from 'solid-js';
+import { useDismissible } from '../lib/useDismissible';
+import type { WorkspaceTarget } from '../types';
+import {
+  activeAgent,
+  activeAgentId,
+  mainSplitPercent,
+  renameAgent,
+  restartMockSession,
+  reviewOpen,
+  selectAgent,
+  setMainSplitPercent,
+  setReviewOpen,
+  setSidebarOpen,
+  sidebarOpen,
+  state,
+  terminalLayout,
+  toggleTerminalLayout,
+} from '../store/harborStore';
+import { TargetKindIcon } from './AgentMeta';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconMultiPane,
+  IconPanelRight,
+  IconPencil,
+  IconRotate,
+  IconSidebar,
+} from './Icons';
+import { InlineRenameInput } from './InlineRenameInput';
+import { MultiAgentDock } from './MultiAgentDock';
+import { SessionPicker } from './SessionPicker';
+import { XtermCanvas } from './XtermCanvas';
+
+export function TerminalPane() {
+  let stageRef: HTMLDivElement | undefined;
+
+  const [copiedTargetId, setCopiedTargetId] = createSignal<string | null>(null);
+  const [editingName, setEditingName] = createSignal(false);
+  const [mainPickerOpen, setMainPickerOpen] = createSignal(false);
+  const [targetsOpen, setTargetsOpen] = createSignal(false);
+
+  const handleCopyTarget = async (target: WorkspaceTarget) => {
+    const value = target.branch ?? target.path;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedTargetId(target.id);
+      setTimeout(() => {
+        if (copiedTargetId() === target.id) setCopiedTargetId(null);
+      }, 1200);
+    } catch {
+      // Clipboard unavailable in non-secure context
+    }
+  };
+
+  createEffect(() => {
+    activeAgentId();
+    setEditingName(false);
+    setMainPickerOpen(false);
+    setTargetsOpen(false);
+  });
+
+  useDismissible(
+    () => targetsOpen(),
+    () => '[data-targets-picker]',
+    () => setTargetsOpen(false),
+  );
+
+  const startVerticalResize = (startEvent: PointerEvent) => {
+    if (!stageRef) return;
+    startEvent.preventDefault();
+    const startY = startEvent.clientY;
+    const stageHeight = stageRef.clientHeight || 1;
+    const initialPercent = mainSplitPercent();
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const deltaPercent = ((moveEvent.clientY - startY) / stageHeight) * 100;
+      const clamped = Math.min(75, Math.max(35, initialPercent + deltaPercent));
+      setMainSplitPercent(Math.round(clamped * 10) / 10);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <section
+      aria-label="Active session terminal"
+      class="flex h-full min-w-0 flex-1 flex-col bg-canvas"
+    >
+      {/* Aligned 40px top bar */}
+      <header class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+          <button
+            type="button"
+            aria-label="Toggle agents sidebar"
+            aria-pressed={sidebarOpen()}
+            onClick={() => setSidebarOpen((v) => !v)}
+            title="Toggle agents sidebar (Alt+[)"
+            class={`shrink-0 rounded p-1 transition cursor-pointer ${
+              sidebarOpen()
+                ? 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                : 'bg-surface-2 text-fg'
+            }`}
+          >
+            <IconSidebar class="h-3.5 w-3.5" />
+          </button>
+
+          <Show
+            when={activeAgent()}
+            fallback={
+              <span class="text-xs text-fg-subtle">No agent selected</span>
+            }
+          >
+            {(agent) => {
+              const primaryTarget = () => agent().targets[0];
+              const extraCount = () => Math.max(0, agent().targets.length - 1);
+
+              return (
+                <div class="flex items-center gap-2 min-w-0 flex-1">
+                  <Show
+                    when={editingName()}
+                    fallback={
+                      <div
+                        class="relative group/name flex items-center gap-0.5 shrink-0"
+                        data-main-picker
+                      >
+                        <span
+                          onDblClick={() => setEditingName(true)}
+                          title="Double-click to rename agent"
+                          class="text-[13px] font-medium text-fg cursor-text"
+                        >
+                          {agent().name}
+                        </span>
+                        <Show when={state.agents.length > 1}>
+                          <button
+                            type="button"
+                            aria-label="Switch main session"
+                            aria-haspopup="menu"
+                            aria-expanded={mainPickerOpen()}
+                            title="Switch main session"
+                            onClick={() => setMainPickerOpen((v) => !v)}
+                            class="rounded p-0.5 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                          >
+                            <IconChevronDown class="h-3 w-3" />
+                          </button>
+                        </Show>
+                        <button
+                          type="button"
+                          aria-label={`Rename ${agent().name}`}
+                          title="Rename agent"
+                          onClick={() => setEditingName(true)}
+                          class="opacity-0 group-hover/name:opacity-100 group-focus-within/name:opacity-100 focus-visible:opacity-100 rounded p-0.5 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                        >
+                          <IconPencil class="h-3 w-3" />
+                        </button>
+
+                        <SessionPicker
+                          title="Main session"
+                          open={mainPickerOpen()}
+                          selectedId={activeAgentId()}
+                          anchorSelector="[data-main-picker]"
+                          onSelect={(id) => selectAgent(id)}
+                          onClose={() => setMainPickerOpen(false)}
+                        />
+                      </div>
+                    }
+                  >
+                    <InlineRenameInput
+                      initialValue={agent().name}
+                      class="w-40 shrink-0 rounded border border-border-strong bg-canvas px-2 py-0.5 text-[13px] font-medium text-fg focus:outline-none"
+                      onCommit={(nextName) => {
+                        setEditingName(false);
+                        void renameAgent(agent().id, nextName);
+                      }}
+                      onCancel={() => setEditingName(false)}
+                    />
+                  </Show>
+
+                  {/* Clean single-slot target control */}
+                  <Show when={primaryTarget()}>
+                    {(target) => (
+                      <Show
+                        when={extraCount() > 0}
+                        fallback={
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyTarget(target())}
+                            title={`${target().kind} · ${target().path} (click to copy ${target().branch ? 'branch' : 'path'})`}
+                            class="inline-flex max-w-[220px] items-center gap-1.5 rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 font-mono-code text-[11px] text-fg-muted transition cursor-pointer min-w-0"
+                          >
+                            <Show
+                              when={copiedTargetId() === target().id}
+                              fallback={<TargetKindIcon kind={target().kind} />}
+                            >
+                              <IconCheck class="h-3 w-3 shrink-0 text-ok" />
+                            </Show>
+                            <span class="truncate">
+                              {copiedTargetId() === target().id
+                                ? 'copied'
+                                : (target().branch ?? target().name)}
+                            </span>
+                          </button>
+                        }
+                      >
+                        <div class="relative min-w-0" data-targets-picker>
+                          <button
+                            type="button"
+                            aria-haspopup="menu"
+                            aria-expanded={targetsOpen()}
+                            onClick={() => setTargetsOpen((v) => !v)}
+                            title="View all attached worktrees, repos, and folders"
+                            class="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 font-mono-code text-[11px] text-fg-muted transition cursor-pointer min-w-0"
+                          >
+                            <TargetKindIcon kind={target().kind} />
+                            <span class="max-w-[110px] truncate">
+                              {target().name}
+                            </span>
+                            <span class="shrink-0 text-fg-subtle">+{extraCount()}</span>
+                            <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
+                          </button>
+
+                          <Show when={targetsOpen()}>
+                            <div
+                              role="menu"
+                              aria-label="Attached workspace targets"
+                              class="absolute left-0 top-full mt-1 z-30 w-72 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
+                            >
+                              <div class="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-fg-subtle">
+                                Attached targets ({agent().targets.length})
+                              </div>
+                              <div class="divide-y divide-border">
+                                <For each={agent().targets}>
+                                  {(t) => {
+                                    const copied = () =>
+                                      copiedTargetId() === t.id;
+                                    return (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => void handleCopyTarget(t)}
+                                        title={`Click to copy ${t.branch ? 'branch' : 'path'}`}
+                                        class="flex w-full items-start justify-between gap-2 px-2.5 py-2 text-left hover:bg-surface-2 transition cursor-pointer"
+                                      >
+                                        <div class="flex items-start gap-2 min-w-0">
+                                          <div class="mt-0.5">
+                                            <Show
+                                              when={copied()}
+                                              fallback={
+                                                <TargetKindIcon kind={t.kind} />
+                                              }
+                                            >
+                                              <IconCheck class="h-3 w-3 text-ok" />
+                                            </Show>
+                                          </div>
+                                          <div class="min-w-0">
+                                            <div class="flex items-center gap-1.5">
+                                              <span class="text-xs font-medium text-fg">
+                                                {t.name}
+                                              </span>
+                                              <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[9.5px] text-fg-subtle">
+                                                {t.kind}
+                                              </span>
+                                            </div>
+                                            <Show when={t.branch}>
+                                              <div class="truncate font-mono-code text-[10.5px] text-fg-muted">
+                                                {copied() ? 'copied!' : t.branch}
+                                              </div>
+                                            </Show>
+                                            <div class="truncate font-mono-code text-[10px] text-fg-subtle">
+                                              {t.path}
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <div class="shrink-0 font-mono-code tabular-nums text-[10.5px]">
+                                          <span class="text-ok">
+                                            +{t.additions}
+                                          </span>{' '}
+                                          <span class="text-danger">
+                                            -{t.deletions}
+                                          </span>
+                                        </div>
+                                      </button>
+                                    );
+                                  }}
+                                </For>
+                              </div>
+                            </div>
+                          </Show>
+                        </div>
+                      </Show>
+                    )}
+                  </Show>
+                </div>
+              );
+            }}
+          </Show>
+        </div>
+
+        <div class="flex items-center gap-0.5 shrink-0">
+          <Show when={activeAgent()}>
+            {(agent) => (
+              <button
+                type="button"
+                aria-label="Restart Claude session"
+                title="Restart Claude session"
+                onClick={() => restartMockSession(agent().id)}
+                class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              >
+                <IconRotate class="h-3.5 w-3.5" />
+                <span class="hidden 2xl:inline">Restart</span>
+              </button>
+            )}
+          </Show>
+
+          <button
+            type="button"
+            aria-pressed={terminalLayout() === 'multi'}
+            onClick={toggleTerminalLayout}
+            title="Toggle multi-agent view: 1 main top + 3 bottom (Alt+M)"
+            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition cursor-pointer ${
+              terminalLayout() === 'multi'
+                ? 'bg-surface-2 text-fg font-medium'
+                : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
+            }`}
+          >
+            <IconMultiPane class="h-3.5 w-3.5" />
+            <span>Multi</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={reviewOpen()}
+            onClick={() => setReviewOpen((v) => !v)}
+            title="Toggle review panel (Alt+])"
+            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition cursor-pointer ${
+              reviewOpen()
+                ? 'bg-surface-2 text-fg font-medium'
+                : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
+            }`}
+          >
+            <IconPanelRight class="h-3.5 w-3.5" />
+            <span>Review</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Terminal stage (Single or 1 Main Top + 3 Bottom Dock) */}
+      <div
+        ref={stageRef}
+        class="relative flex flex-1 flex-col min-h-0 min-w-0 bg-canvas"
+      >
+        <Show
+          when={activeAgent()}
+          fallback={
+            <div class="flex flex-1 items-center justify-center text-xs text-fg-subtle">
+              Select or spawn an agent to open its terminal session.
+            </div>
+          }
+        >
+          {(agent) => (
+            <>
+              <div
+                class={
+                  terminalLayout() === 'multi'
+                    ? 'min-h-[160px] min-w-0 shrink-0 overflow-hidden'
+                    : 'flex-1 min-h-0 min-w-0 overflow-hidden'
+                }
+                style={
+                  terminalLayout() === 'multi'
+                    ? { height: `${mainSplitPercent()}%` }
+                    : undefined
+                }
+              >
+                <XtermCanvas agentId={agent().id} fontSize={13} />
+              </div>
+
+              <Show when={terminalLayout() === 'multi'}>
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Resize main terminal split"
+                  onPointerDown={startVerticalResize}
+                  class="group relative h-px shrink-0 bg-border cursor-row-resize"
+                >
+                  <div class="absolute inset-x-0 -top-0.5 h-1.5 hover:bg-border-strong active:bg-accent transition-colors z-20" />
+                </div>
+
+                <div class="flex-1 min-h-[140px] min-w-0">
+                  <MultiAgentDock />
+                </div>
+              </Show>
+            </>
+          )}
+        </Show>
+      </div>
+    </section>
+  );
+}
