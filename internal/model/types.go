@@ -1,0 +1,282 @@
+package model
+
+import (
+	"fmt"
+	"strings"
+)
+
+type AgentStatus string
+
+const (
+	AgentStatusStarting       AgentStatus = "starting"
+	AgentStatusWorking        AgentStatus = "working"
+	AgentStatusNeedsAttention AgentStatus = "needs_attention"
+	AgentStatusIdle           AgentStatus = "idle"
+	AgentStatusExited         AgentStatus = "exited"
+)
+
+func ValidAgentStatus(s AgentStatus) bool {
+	switch s {
+	case AgentStatusStarting, AgentStatusWorking, AgentStatusNeedsAttention, AgentStatusIdle, AgentStatusExited:
+		return true
+	default:
+		return false
+	}
+}
+
+type TargetKind string
+
+const (
+	TargetKindWorktree TargetKind = "worktree"
+	TargetKindRepo     TargetKind = "repo"
+	TargetKindFolder   TargetKind = "folder"
+)
+
+type WorkspaceTarget struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Path         string     `json:"path"`
+	Kind         TargetKind `json:"kind"`
+	Branch       string     `json:"branch,omitempty"`
+	BaseBranch   string     `json:"baseBranch,omitempty"`
+	Additions    int        `json:"additions"`
+	Deletions    int        `json:"deletions"`
+	FilesChanged int        `json:"filesChanged"`
+	PRNumber     *int       `json:"prNumber,omitempty"`
+}
+
+type Agent struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Cwd          string            `json:"cwd"`
+	Targets      []WorkspaceTarget `json:"targets"`
+	Status       AgentStatus       `json:"status"`
+	StatusDetail string            `json:"statusDetail,omitempty"`
+	UpdatedAt    string            `json:"updatedAt"`
+}
+
+type DiffMode string
+
+const (
+	DiffModeWorking DiffMode = "working"
+	DiffModeBranch  DiffMode = "branch"
+)
+
+type DiffLine struct {
+	Type    string `json:"type"`
+	OldLine *int   `json:"oldLine,omitempty"`
+	NewLine *int   `json:"newLine,omitempty"`
+	Content string `json:"content"`
+}
+
+type DiffHunk struct {
+	Header   string     `json:"header"`
+	OldStart int        `json:"oldStart"`
+	OldLines int        `json:"oldLines"`
+	NewStart int        `json:"newStart"`
+	NewLines int        `json:"newLines"`
+	Lines    []DiffLine `json:"lines"`
+}
+
+type DiffFile struct {
+	TargetID     string     `json:"targetId"`
+	TargetName   string     `json:"targetName"`
+	TargetBranch string     `json:"targetBranch,omitempty"`
+	Path         string     `json:"path"`
+	Status       string     `json:"status"`
+	Additions    int        `json:"additions"`
+	Deletions    int        `json:"deletions"`
+	Hunks        []DiffHunk `json:"hunks"`
+}
+
+type IssueSeverity string
+
+const (
+	SeverityHigh   IssueSeverity = "high"
+	SeverityMedium IssueSeverity = "medium"
+	SeverityLow    IssueSeverity = "low"
+)
+
+func ValidIssueSeverity(s IssueSeverity) bool {
+	return s == SeverityHigh || s == SeverityMedium || s == SeverityLow
+}
+
+type IssueStatus string
+
+const (
+	IssueStatusOpen      IssueStatus = "open"
+	IssueStatusFixed     IssueStatus = "fixed"
+	IssueStatusDismissed IssueStatus = "dismissed"
+)
+
+func ValidIssueStatus(s IssueStatus) bool {
+	return s == IssueStatusOpen || s == IssueStatusFixed || s == IssueStatusDismissed
+}
+
+type ReviewIssue struct {
+	ID         string        `json:"id"`
+	AgentID    string        `json:"agentId"`
+	TargetID   string        `json:"targetId"`
+	TargetName string        `json:"targetName"`
+	FilePath   string        `json:"filePath"`
+	LineNumber int           `json:"lineNumber"`
+	Severity   IssueSeverity `json:"severity"`
+	Category   string        `json:"category"`
+	Title      string        `json:"title"`
+	Detail     string        `json:"detail"`
+	Suggestion string        `json:"suggestion,omitempty"`
+	Status     IssueStatus   `json:"status"`
+	CreatedAt  string        `json:"createdAt"`
+}
+
+type CICheck struct {
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Duration string `json:"duration,omitempty"`
+}
+
+type PRThread struct {
+	ID          string `json:"id"`
+	Author      string `json:"author"`
+	FilePath    string `json:"filePath"`
+	LineNumber  int    `json:"lineNumber"`
+	Body        string `json:"body"`
+	CodeSnippet string `json:"codeSnippet"`
+	Resolved    bool   `json:"resolved"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+type PullRequest struct {
+	TargetID     string     `json:"targetId"`
+	TargetName   string     `json:"targetName"`
+	TargetBranch string     `json:"targetBranch,omitempty"`
+	Number       int        `json:"number"`
+	Title        string     `json:"title"`
+	URL          string     `json:"url"`
+	State        string     `json:"state"`
+	Checks       []CICheck  `json:"checks"`
+	Threads      []PRThread `json:"threads"`
+}
+
+type PlanStatus string
+
+const (
+	PlanStatusDraft     PlanStatus = "draft"
+	PlanStatusApproved  PlanStatus = "approved"
+	PlanStatusExecuting PlanStatus = "executing"
+	PlanStatusCompleted PlanStatus = "completed"
+)
+
+func ValidPlanStatus(s PlanStatus) bool {
+	switch s {
+	case PlanStatusDraft, PlanStatusApproved, PlanStatusExecuting, PlanStatusCompleted:
+		return true
+	default:
+		return false
+	}
+}
+
+func ValidPlanStepStatus(s string) bool {
+	switch s {
+	case "pending", "in_progress", "done", "skipped":
+		return true
+	default:
+		return false
+	}
+}
+
+type PlanStepFile struct {
+	TargetName string `json:"targetName"`
+	FilePath   string `json:"filePath"`
+	LineNumber *int   `json:"lineNumber,omitempty"`
+}
+
+type PlanStep struct {
+	ID     string         `json:"id"`
+	Title  string         `json:"title"`
+	Detail string         `json:"detail"`
+	Files  []PlanStepFile `json:"files,omitempty"`
+	Status string         `json:"status"`
+}
+
+type AgentPlan struct {
+	ID        string     `json:"id"`
+	AgentID   string     `json:"agentId"`
+	Title     string     `json:"title"`
+	Summary   string     `json:"summary"`
+	Version   int        `json:"version"`
+	Status    PlanStatus `json:"status"`
+	Questions []string   `json:"questions"`
+	Risks     []string   `json:"risks"`
+	Steps     []PlanStep `json:"steps"`
+	UpdatedAt string     `json:"updatedAt"`
+}
+
+type CreateTargetInput struct {
+	Name       string     `json:"name"`
+	Path       string     `json:"path"`
+	Kind       TargetKind `json:"kind"`
+	Branch     string     `json:"branch,omitempty"`
+	BaseBranch string     `json:"baseBranch,omitempty"`
+}
+
+type CreateAgentInput struct {
+	Name          string              `json:"name"`
+	Cwd           string              `json:"cwd"`
+	Targets       []CreateTargetInput `json:"targets"`
+	InitialPrompt string              `json:"initialPrompt,omitempty"`
+}
+
+type UpdateAgentInput struct {
+	Name         *string      `json:"name,omitempty"`
+	Status       *AgentStatus `json:"status,omitempty"`
+	StatusDetail *string      `json:"statusDetail,omitempty"`
+}
+
+type FeedbackItem struct {
+	Source      string `json:"source"`
+	TargetID    string `json:"targetId"`
+	TargetName  string `json:"targetName"`
+	FilePath    string `json:"filePath"`
+	LineNumber  *int   `json:"lineNumber,omitempty"`
+	CodeSnippet string `json:"codeSnippet,omitempty"`
+	Body        string `json:"body"`
+	Author      string `json:"author,omitempty"`
+}
+
+type HookEventInput struct {
+	Status        AgentStatus `json:"status"`
+	Detail        string      `json:"detail,omitempty"`
+	Message       string      `json:"message,omitempty"`
+	Event         string      `json:"event,omitempty"`
+	HookEventName string      `json:"hook_event_name,omitempty"`
+}
+
+type UpdateStepStatusInput struct {
+	Status string `json:"status"`
+}
+
+type UpdateIssueStatusInput struct {
+	Status IssueStatus `json:"status"`
+}
+
+type RaiseIssuesInput struct {
+	Issues []ReviewIssue `json:"issues"`
+}
+
+func FormatFeedbackPrompt(items []FeedbackItem) string {
+	var b strings.Builder
+	b.WriteString("Please address these review notes:\n")
+	for _, item := range items {
+		loc := item.FilePath
+		if item.LineNumber != nil {
+			loc = fmt.Sprintf("%s:%d", item.FilePath, *item.LineNumber)
+		}
+		if item.Author != "" {
+			fmt.Fprintf(&b, "- [%s] %s (PR @%s): %s\n", item.TargetName, loc, item.Author, item.Body)
+		} else {
+			fmt.Fprintf(&b, "- [%s] %s: %s\n", item.TargetName, loc, item.Body)
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
