@@ -1,0 +1,743 @@
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"unicode"
+
+	"harbor/internal/model"
+)
+
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrInvalidInput = errors.New("invalid input")
+)
+
+type snapshot struct {
+	Agents []model.Agent                                 `json:"agents"`
+	Diffs  map[string]map[model.DiffMode][]model.DiffFile `json:"diffs"`
+	Plans  map[string]*model.AgentPlan                   `json:"plans"`
+	Issues map[string][]model.ReviewIssue                `json:"issues"`
+	PRs    map[string][]model.PullRequest                `json:"prs"`
+}
+
+type Store struct {
+	mu       sync.RWMutex
+	dataPath string
+	snap     snapshot
+}
+
+func New(dataPath string) (*Store, error) {
+	st := &Store{
+		dataPath: strings.TrimSpace(dataPath),
+		snap: snapshot{
+			Agents: []model.Agent{},
+			Diffs:  make(map[string]map[model.DiffMode][]model.DiffFile),
+			Plans:  make(map[string]*model.AgentPlan),
+			Issues: make(map[string][]model.ReviewIssue),
+			PRs:    make(map[string][]model.PullRequest),
+		},
+	}
+
+	if st.dataPath == "" {
+		return st, nil
+	}
+
+	raw, err := os.ReadFile(st.dataPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return st, nil
+		}
+		return nil, fmt.Errorf("read store file: %w", err)
+	}
+
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return st, nil
+	}
+
+	var loaded snapshot
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return nil, fmt.Errorf("decode store file: %w", err)
+	}
+	if loaded.Agents != nil {
+		st.snap.Agents = loaded.Agents
+	}
+	if loaded.Diffs != nil {
+		st.snap.Diffs = loaded.Diffs
+	}
+	if loaded.Plans != nil {
+		st.snap.Plans = loaded.Plans
+	}
+	if loaded.Issues != nil {
+		st.snap.Issues = loaded.Issues
+	}
+	if loaded.PRs != nil {
+		st.snap.PRs = loaded.PRs
+	}
+
+	return st, nil
+}
+
+func (s *Store) saveLocked() error {
+	if s.dataPath == "" {
+		return nil
+	}
+
+	dir := filepath.Dir(s.dataPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create store dir: %w", err)
+	}
+
+	data, err := json.MarshalIndent(s.snap, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal store snapshot: %w", err)
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(dir, "state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp state file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp state file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp state file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp state file: %w", err)
+	}
+	if err := os.Rename(tmpName, s.dataPath); err != nil {
+		return fmt.Errorf("rename temp state file: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+func (s *Store) agentIndexLocked(id string) int {
+	return slices.IndexFunc(s.snap.Agents, func(a model.Agent) bool {
+		return a.ID == id
+	})
+}
+
+func (s *Store) ListAgents() []model.Agent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneAgents(s.snap.Agents)
+}
+
+func (s *Store) GetAgent(id string) (model.Agent, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	idx := s.agentIndexLocked(id)
+	if idx == -1 {
+		return model.Agent{}, false
+	}
+	return cloneAgent(s.snap.Agents[idx]), true
+}
+
+func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return model.Agent{}, fmt.Errorf("%w: agent name is required", ErrInvalidInput)
+	}
+
+	slug := slugify(name, "agent")
+	targets := make([]model.WorkspaceTarget, 0, len(in.Targets))
+	for _, t := range in.Targets {
+		targets = append(targets, buildTarget(t, slug))
+	}
+
+	cwd := strings.TrimSpace(in.Cwd)
+	if cwd == "" {
+		if len(targets) > 0 {
+			cwd = targets[0].Path
+		} else {
+			cwd = filepath.Join("/Users/dev/work", slug)
+		}
+	}
+
+	status := model.AgentStatusIdle
+	detail := "Ready"
+	if len(targets) > 0 {
+		suffix := ""
+		if len(targets) > 1 {
+			suffix = "s"
+		}
+		detail = fmt.Sprintf("Ready (%d target%s)", len(targets), suffix)
+	}
+	if strings.TrimSpace(in.InitialPrompt) != "" {
+		status = model.AgentStatusWorking
+		detail = "Starting task from initial prompt"
+	}
+
+	agent := model.Agent{
+		ID:           fmt.Sprintf("agent-%s-%s", slug, shortRand()),
+		Name:         name,
+		Cwd:          cwd,
+		Targets:      targets,
+		Status:       status,
+		StatusDetail: detail,
+		UpdatedAt:    "just now",
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.snap.Agents = append([]model.Agent{agent}, s.snap.Agents...)
+	s.snap.Diffs[agent.ID] = map[model.DiffMode][]model.DiffFile{
+		model.DiffModeWorking: {},
+		model.DiffModeBranch:  {},
+	}
+	s.snap.Issues[agent.ID] = []model.ReviewIssue{}
+	s.snap.PRs[agent.ID] = []model.PullRequest{}
+
+	if err := s.saveLocked(); err != nil {
+		return model.Agent{}, err
+	}
+	return cloneAgent(agent), nil
+}
+
+func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, error) {
+	if in.Name == nil && in.Status == nil && in.StatusDetail == nil {
+		return model.Agent{}, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(id)
+	if idx == -1 {
+		return model.Agent{}, ErrNotFound
+	}
+
+	agent := s.snap.Agents[idx]
+	if in.Name != nil {
+		trimmed := strings.TrimSpace(*in.Name)
+		if trimmed == "" {
+			return model.Agent{}, fmt.Errorf("%w: agent name cannot be empty", ErrInvalidInput)
+		}
+		agent.Name = trimmed
+	}
+	if in.Status != nil {
+		if !model.ValidAgentStatus(*in.Status) {
+			return model.Agent{}, fmt.Errorf("%w: invalid agent status %q", ErrInvalidInput, *in.Status)
+		}
+		agent.Status = *in.Status
+	}
+	if in.StatusDetail != nil {
+		agent.StatusDetail = strings.TrimSpace(*in.StatusDetail)
+	}
+	agent.UpdatedAt = "just now"
+	s.snap.Agents[idx] = agent
+
+	if err := s.saveLocked(); err != nil {
+		return model.Agent{}, err
+	}
+	return cloneAgent(agent), nil
+}
+
+func (s *Store) DeleteAgent(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(id)
+	if idx == -1 {
+		return ErrNotFound
+	}
+
+	s.snap.Agents = slices.Delete(s.snap.Agents, idx, idx+1)
+	delete(s.snap.Diffs, id)
+	delete(s.snap.Plans, id)
+	delete(s.snap.Issues, id)
+	delete(s.snap.PRs, id)
+
+	return s.saveLocked()
+}
+
+func (s *Store) AddTarget(agentID string, in model.CreateTargetInput) (model.WorkspaceTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(agentID)
+	if idx == -1 {
+		return model.WorkspaceTarget{}, ErrNotFound
+	}
+	if strings.TrimSpace(in.Name) == "" && strings.TrimSpace(in.Path) == "" {
+		return model.WorkspaceTarget{}, fmt.Errorf("%w: target name or path is required", ErrInvalidInput)
+	}
+
+	target := buildTarget(in, "target")
+	s.snap.Agents[idx].Targets = append(s.snap.Agents[idx].Targets, target)
+	s.snap.Agents[idx].UpdatedAt = "just now"
+
+	if err := s.saveLocked(); err != nil {
+		return model.WorkspaceTarget{}, err
+	}
+	return cloneTarget(target), nil
+}
+
+func (s *Store) RemoveTarget(agentID, targetID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(agentID)
+	if idx == -1 {
+		return ErrNotFound
+	}
+
+	targets := s.snap.Agents[idx].Targets
+	tIdx := slices.IndexFunc(targets, func(t model.WorkspaceTarget) bool {
+		return t.ID == targetID
+	})
+	if tIdx == -1 {
+		return ErrNotFound
+	}
+
+	s.snap.Agents[idx].Targets = slices.Delete(targets, tIdx, tIdx+1)
+	s.snap.Agents[idx].UpdatedAt = "just now"
+
+	return s.saveLocked()
+}
+
+func (s *Store) GetDiff(agentID string, mode model.DiffMode) ([]model.DiffFile, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+	byMode, ok := s.snap.Diffs[agentID]
+	if !ok {
+		return []model.DiffFile{}, nil
+	}
+	return cloneDiffFiles(byMode[mode]), nil
+}
+
+func (s *Store) GetPlan(agentID string) (*model.AgentPlan, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+	plan := s.snap.Plans[agentID]
+	if plan == nil {
+		return nil, nil
+	}
+	cp := clonePlan(*plan)
+	return &cp, nil
+}
+
+func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPlan, error) {
+	if strings.TrimSpace(plan.Title) == "" {
+		return model.AgentPlan{}, fmt.Errorf("%w: plan title is required", ErrInvalidInput)
+	}
+	if plan.Status == "" {
+		plan.Status = model.PlanStatusDraft
+	} else if !model.ValidPlanStatus(plan.Status) {
+		return model.AgentPlan{}, fmt.Errorf("%w: invalid plan status %q", ErrInvalidInput, plan.Status)
+	}
+	for i := range plan.Steps {
+		if plan.Steps[i].Status == "" {
+			plan.Steps[i].Status = "pending"
+		} else if !model.ValidPlanStepStatus(plan.Steps[i].Status) {
+			return model.AgentPlan{}, fmt.Errorf("%w: invalid step status %q", ErrInvalidInput, plan.Steps[i].Status)
+		}
+		if plan.Steps[i].ID == "" {
+			plan.Steps[i].ID = fmt.Sprintf("step-%d", i+1)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(agentID)
+	if idx == -1 {
+		return model.AgentPlan{}, ErrNotFound
+	}
+
+	existing := s.snap.Plans[agentID]
+	if plan.ID == "" {
+		if existing != nil && existing.ID != "" {
+			plan.ID = existing.ID
+		} else {
+			plan.ID = fmt.Sprintf("plan-%s", shortRand())
+		}
+	}
+	plan.AgentID = agentID
+	if plan.Version <= 0 {
+		if existing != nil {
+			plan.Version = existing.Version + 1
+		} else {
+			plan.Version = 1
+		}
+	}
+	if plan.Questions == nil {
+		plan.Questions = []string{}
+	}
+	if plan.Risks == nil {
+		plan.Risks = []string{}
+	}
+	if plan.Steps == nil {
+		plan.Steps = []model.PlanStep{}
+	}
+	plan.UpdatedAt = "just now"
+
+	stored := clonePlan(plan)
+	s.snap.Plans[agentID] = &stored
+
+	if plan.Status == model.PlanStatusDraft {
+		s.snap.Agents[idx].Status = model.AgentStatusNeedsAttention
+		s.snap.Agents[idx].StatusDetail = fmt.Sprintf("Plan v%d ready for review", plan.Version)
+	} else if plan.Status == model.PlanStatusExecuting {
+		s.snap.Agents[idx].Status = model.AgentStatusWorking
+		s.snap.Agents[idx].StatusDetail = fmt.Sprintf("Executing Plan v%d", plan.Version)
+	}
+	s.snap.Agents[idx].UpdatedAt = "just now"
+
+	if err := s.saveLocked(); err != nil {
+		return model.AgentPlan{}, err
+	}
+	return clonePlan(stored), nil
+}
+
+func (s *Store) UpdatePlanStep(agentID, stepID, status string) (model.AgentPlan, error) {
+	if !model.ValidPlanStepStatus(status) {
+		return model.AgentPlan{}, fmt.Errorf("%w: invalid step status %q", ErrInvalidInput, status)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return model.AgentPlan{}, ErrNotFound
+	}
+	plan := s.snap.Plans[agentID]
+	if plan == nil {
+		return model.AgentPlan{}, ErrNotFound
+	}
+
+	sIdx := slices.IndexFunc(plan.Steps, func(st model.PlanStep) bool {
+		return st.ID == stepID
+	})
+	if sIdx == -1 {
+		return model.AgentPlan{}, ErrNotFound
+	}
+	plan.Steps[sIdx].Status = status
+	plan.UpdatedAt = "just now"
+
+	if err := s.saveLocked(); err != nil {
+		return model.AgentPlan{}, err
+	}
+	return clonePlan(*plan), nil
+}
+
+func (s *Store) GetIssues(agentID string) ([]model.ReviewIssue, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+	return cloneIssues(s.snap.Issues[agentID]), nil
+}
+
+func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]model.ReviewIssue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(agentID)
+	if idx == -1 {
+		return nil, ErrNotFound
+	}
+
+	agent := s.snap.Agents[idx]
+	existingStatusByID := make(map[string]model.IssueStatus)
+	for _, old := range s.snap.Issues[agentID] {
+		existingStatusByID[old.ID] = old.Status
+	}
+
+	resolved := make([]model.ReviewIssue, 0, len(incoming))
+	for i, iss := range incoming {
+		if strings.TrimSpace(iss.Title) == "" {
+			return nil, fmt.Errorf("%w: issue title is required", ErrInvalidInput)
+		}
+		if iss.Severity == "" {
+			iss.Severity = model.SeverityMedium
+		} else if !model.ValidIssueSeverity(iss.Severity) {
+			return nil, fmt.Errorf("%w: invalid issue severity %q", ErrInvalidInput, iss.Severity)
+		}
+		if iss.Status != "" && !model.ValidIssueStatus(iss.Status) {
+			return nil, fmt.Errorf("%w: invalid issue status %q", ErrInvalidInput, iss.Status)
+		}
+		if iss.ID == "" {
+			iss.ID = fmt.Sprintf("iss-%s-%d", shortRand(), i+1)
+		}
+		iss.AgentID = agentID
+		if iss.TargetID == "" {
+			for _, tgt := range agent.Targets {
+				if tgt.Name == iss.TargetName {
+					iss.TargetID = tgt.ID
+					break
+				}
+			}
+			if iss.TargetID == "" && len(agent.Targets) > 0 {
+				iss.TargetID = agent.Targets[0].ID
+				if iss.TargetName == "" {
+					iss.TargetName = agent.Targets[0].Name
+				}
+			}
+		}
+		if iss.Category == "" {
+			iss.Category = "bug"
+		}
+		if prevStatus, ok := existingStatusByID[iss.ID]; ok && prevStatus != model.IssueStatusOpen {
+			iss.Status = prevStatus
+		} else if iss.Status == "" {
+			iss.Status = model.IssueStatusOpen
+		}
+		if iss.CreatedAt == "" {
+			iss.CreatedAt = "just now"
+		}
+		resolved = append(resolved, iss)
+	}
+
+	s.snap.Issues[agentID] = resolved
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	return cloneIssues(resolved), nil
+}
+
+func (s *Store) UpdateIssueStatus(agentID, issueID string, status model.IssueStatus) (model.ReviewIssue, error) {
+	if !model.ValidIssueStatus(status) {
+		return model.ReviewIssue{}, fmt.Errorf("%w: invalid issue status %q", ErrInvalidInput, status)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return model.ReviewIssue{}, ErrNotFound
+	}
+
+	issues := s.snap.Issues[agentID]
+	iIdx := slices.IndexFunc(issues, func(iss model.ReviewIssue) bool {
+		return iss.ID == issueID
+	})
+	if iIdx == -1 {
+		return model.ReviewIssue{}, ErrNotFound
+	}
+	issues[iIdx].Status = status
+
+	if err := s.saveLocked(); err != nil {
+		return model.ReviewIssue{}, err
+	}
+	return issues[iIdx], nil
+}
+
+func (s *Store) GetPRs(agentID string) ([]model.PullRequest, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+	return clonePRs(s.snap.PRs[agentID]), nil
+}
+
+func buildTarget(in model.CreateTargetInput, fallbackSlug string) model.WorkspaceTarget {
+	kind := in.Kind
+	if kind == "" {
+		kind = model.TargetKindWorktree
+	}
+	slug := slugify(in.Name, fallbackSlug)
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = slug
+	}
+	path := strings.TrimSpace(in.Path)
+	if path == "" {
+		if kind == model.TargetKindWorktree {
+			path = filepath.Join("/Users/dev/work/.harbor/worktrees", slug)
+		} else {
+			path = filepath.Join("/Users/dev/work", slug)
+		}
+	}
+
+	var branch, baseBranch string
+	if kind != model.TargetKindFolder {
+		branch = strings.TrimSpace(in.Branch)
+		if branch == "" {
+			branch = "agent/" + slug
+		}
+		baseBranch = strings.TrimSpace(in.BaseBranch)
+		if baseBranch == "" {
+			baseBranch = "main"
+		}
+	}
+
+	return model.WorkspaceTarget{
+		ID:         fmt.Sprintf("tgt-%s-%s", slug, shortRand()),
+		Name:       name,
+		Path:       path,
+		Kind:       kind,
+		Branch:     branch,
+		BaseBranch: baseBranch,
+	}
+}
+
+func slugify(value, fallback string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(value)) {
+		if (r >= 'a' && r <= 'z') || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return fallback
+	}
+	return out
+}
+
+func shortRand() string {
+	var buf [4]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "00000000"
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+func cloneTarget(t model.WorkspaceTarget) model.WorkspaceTarget {
+	if t.PRNumber != nil {
+		n := *t.PRNumber
+		t.PRNumber = &n
+	}
+	return t
+}
+
+func cloneAgent(a model.Agent) model.Agent {
+	targets := make([]model.WorkspaceTarget, len(a.Targets))
+	for i, t := range a.Targets {
+		targets[i] = cloneTarget(t)
+	}
+	a.Targets = targets
+	return a
+}
+
+func cloneAgents(list []model.Agent) []model.Agent {
+	out := make([]model.Agent, len(list))
+	for i, a := range list {
+		out[i] = cloneAgent(a)
+	}
+	return out
+}
+
+func cloneDiffFiles(files []model.DiffFile) []model.DiffFile {
+	if len(files) == 0 {
+		return []model.DiffFile{}
+	}
+	out := make([]model.DiffFile, len(files))
+	for i, f := range files {
+		hunks := make([]model.DiffHunk, len(f.Hunks))
+		for j, h := range f.Hunks {
+			lines := make([]model.DiffLine, len(h.Lines))
+			for k, l := range h.Lines {
+				if l.OldLine != nil {
+					v := *l.OldLine
+					l.OldLine = &v
+				}
+				if l.NewLine != nil {
+					v := *l.NewLine
+					l.NewLine = &v
+				}
+				lines[k] = l
+			}
+			h.Lines = lines
+			hunks[j] = h
+		}
+		f.Hunks = hunks
+		out[i] = f
+	}
+	return out
+}
+
+func clonePlan(p model.AgentPlan) model.AgentPlan {
+	p.Questions = slices.Clone(p.Questions)
+	if p.Questions == nil {
+		p.Questions = []string{}
+	}
+	p.Risks = slices.Clone(p.Risks)
+	if p.Risks == nil {
+		p.Risks = []string{}
+	}
+	steps := make([]model.PlanStep, len(p.Steps))
+	for i, st := range p.Steps {
+		if st.Files != nil {
+			files := make([]model.PlanStepFile, len(st.Files))
+			for j, f := range st.Files {
+				if f.LineNumber != nil {
+					v := *f.LineNumber
+					f.LineNumber = &v
+				}
+				files[j] = f
+			}
+			st.Files = files
+		}
+		steps[i] = st
+	}
+	p.Steps = steps
+	return p
+}
+
+func cloneIssues(list []model.ReviewIssue) []model.ReviewIssue {
+	if len(list) == 0 {
+		return []model.ReviewIssue{}
+	}
+	return slices.Clone(list)
+}
+
+func clonePRs(list []model.PullRequest) []model.PullRequest {
+	if len(list) == 0 {
+		return []model.PullRequest{}
+	}
+	out := make([]model.PullRequest, len(list))
+	for i, pr := range list {
+		pr.Checks = slices.Clone(pr.Checks)
+		if pr.Checks == nil {
+			pr.Checks = []model.CICheck{}
+		}
+		pr.Threads = slices.Clone(pr.Threads)
+		if pr.Threads == nil {
+			pr.Threads = []model.PRThread{}
+		}
+		out[i] = pr
+	}
+	return out
+}
