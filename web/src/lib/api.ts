@@ -17,15 +17,12 @@ import {
   INITIAL_DIFFS,
   INITIAL_PLANS,
   INITIAL_PRS,
+  INITIAL_REVIEW_ISSUES,
   MOCK_REVIEW_ISSUES,
 } from './mockData';
 
 /**
- * HarborAPI is the narrow contract between the SolidJS UI (Brick 1)
- * and the Go daemon (Brick 2+).
- *
- * In Brick 2, we implement `httpApi: HarborAPI` calling `fetch('/api/...')`
- * and swap the exported `api` instance without modifying UI components.
+ * HarborAPI is the narrow contract between the SolidJS UI and the Go daemon.
  */
 interface HarborAPI {
   listAgents(): Promise<Agent[]>;
@@ -34,8 +31,15 @@ interface HarborAPI {
   deleteAgent(id: string): Promise<void>;
   getDiff(agentId: string, mode: DiffMode): Promise<DiffFile[]>;
   getPlan(agentId: string): Promise<AgentPlan | null>;
+  submitPlan(agentId: string, plan: AgentPlan): Promise<AgentPlan>;
   getPRs(agentId: string): Promise<PullRequest[]>;
+  getIssues(agentId: string): Promise<ReviewIssue[]>;
   runCodeReview(agentId: string): Promise<ReviewIssue[]>;
+  updateIssueStatus(
+    agentId: string,
+    issueId: string,
+    status: 'open' | 'fixed' | 'dismissed',
+  ): Promise<void>;
   sendFeedback(
     agentId: string,
     items: FeedbackItem[],
@@ -47,6 +51,9 @@ const mockDiffs: Record<string, Record<DiffMode, DiffFile[]>> =
   structuredClone(INITIAL_DIFFS);
 const mockPlans: Record<string, AgentPlan> = structuredClone(INITIAL_PLANS);
 const mockPRs: Record<string, PullRequest[]> = structuredClone(INITIAL_PRS);
+const mockIssues: Record<string, ReviewIssue[]> = structuredClone(
+  INITIAL_REVIEW_ISSUES,
+);
 
 function buildTarget(input: CreateTargetInput): WorkspaceTarget {
   const slug = slugify(input.name, `item-${Date.now()}`);
@@ -98,6 +105,7 @@ const mockApi: HarborAPI = {
     mockAgents = [agent, ...mockAgents];
     mockDiffs[agent.id] = { working: [], branch: [] };
     mockPRs[agent.id] = [];
+    mockIssues[agent.id] = [];
     return structuredClone(agent);
   },
 
@@ -118,7 +126,9 @@ const mockApi: HarborAPI = {
   async deleteAgent(id) {
     mockAgents = mockAgents.filter((a) => a.id !== id);
     delete mockDiffs[id];
+    delete mockPlans[id];
     delete mockPRs[id];
+    delete mockIssues[id];
   },
 
   async getDiff(agentId, mode) {
@@ -130,12 +140,31 @@ const mockApi: HarborAPI = {
     return plan ? structuredClone(plan) : null;
   },
 
+  async submitPlan(agentId, plan) {
+    mockPlans[agentId] = structuredClone(plan);
+    return structuredClone(plan);
+  },
+
   async getPRs(agentId) {
     return structuredClone(mockPRs[agentId] ?? []);
   },
 
+  async getIssues(agentId) {
+    return structuredClone(mockIssues[agentId] ?? []);
+  },
+
   async runCodeReview(agentId) {
-    return structuredClone(MOCK_REVIEW_ISSUES[agentId] ?? []);
+    const issues = structuredClone(MOCK_REVIEW_ISSUES[agentId] ?? []);
+    mockIssues[agentId] = issues;
+    return structuredClone(issues);
+  },
+
+  async updateIssueStatus(agentId, issueId, status) {
+    const list = mockIssues[agentId];
+    if (!list) return;
+    mockIssues[agentId] = list.map((iss) =>
+      iss.id === issueId ? { ...iss, status } : iss,
+    );
   },
 
   async sendFeedback(_agentId, items) {
@@ -145,4 +174,112 @@ const mockApi: HarborAPI = {
   },
 };
 
-export const api: HarborAPI = mockApi;
+async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const res = await fetch(url, {
+    ...init,
+    headers,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`${res.status} ${res.statusText}${text ? `: ${text}` : ''}`);
+  }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return (await res.json()) as T;
+}
+
+const httpApi: HarborAPI = {
+  listAgents() {
+    return jsonRequest<Agent[]>('/api/agents');
+  },
+
+  createAgent(input) {
+    return jsonRequest<Agent>('/api/agents', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  renameAgent(id, name) {
+    return jsonRequest<Agent>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    });
+  },
+
+  deleteAgent(id) {
+    return jsonRequest<void>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getDiff(agentId, mode) {
+    return jsonRequest<DiffFile[]>(
+      `/api/agents/${encodeURIComponent(agentId)}/diff?mode=${encodeURIComponent(mode)}`,
+    );
+  },
+
+  getPlan(agentId) {
+    return jsonRequest<AgentPlan | null>(
+      `/api/agents/${encodeURIComponent(agentId)}/plan`,
+    );
+  },
+
+  submitPlan(agentId, plan) {
+    return jsonRequest<AgentPlan>(
+      `/api/agents/${encodeURIComponent(agentId)}/plan`,
+      {
+        method: 'POST',
+        body: JSON.stringify(plan),
+      },
+    );
+  },
+
+  getPRs(agentId) {
+    return jsonRequest<PullRequest[]>(
+      `/api/agents/${encodeURIComponent(agentId)}/prs`,
+    );
+  },
+
+  getIssues(agentId) {
+    return jsonRequest<ReviewIssue[]>(
+      `/api/agents/${encodeURIComponent(agentId)}/issues`,
+    );
+  },
+
+  runCodeReview(agentId) {
+    return jsonRequest<ReviewIssue[]>(
+      `/api/agents/${encodeURIComponent(agentId)}/review`,
+      { method: 'POST' },
+    );
+  },
+
+  updateIssueStatus(agentId, issueId, status) {
+    return jsonRequest<void>(
+      `/api/agents/${encodeURIComponent(agentId)}/issues/${encodeURIComponent(issueId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    );
+  },
+
+  sendFeedback(agentId, items) {
+    return jsonRequest<{ formattedPrompt: string }>(
+      `/api/agents/${encodeURIComponent(agentId)}/feedback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ items }),
+      },
+    );
+  },
+};
+
+export const USE_MOCK_API = import.meta.env.VITE_MOCK === '1';
+
+export const api: HarborAPI = USE_MOCK_API ? mockApi : httpApi;

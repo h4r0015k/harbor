@@ -1,12 +1,11 @@
 import { createMemo, createSignal } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
-import { api } from '../lib/api';
+import { api, USE_MOCK_API } from '../lib/api';
 import {
   applyFeedbackToDiff,
   applyMockFixToDiff,
   createMockPlanForAgent,
   formatPlanFollowupPrompt,
-  INITIAL_REVIEW_ISSUES,
   INITIAL_TERMINAL_SCROLLBACK,
   reviseMockPlan,
 } from '../lib/mockData';
@@ -333,11 +332,12 @@ function syncTargetStatsFromDiff(agentId: string): void {
 }
 
 async function hydrateAgentReviewData(agentId: string): Promise<void> {
-  const [workingDiff, branchDiff, prs, plan] = await Promise.all([
+  const [workingDiff, branchDiff, prs, plan, issues] = await Promise.all([
     api.getDiff(agentId, 'working'),
     api.getDiff(agentId, 'branch'),
     api.getPRs(agentId),
     api.getPlan(agentId),
+    api.getIssues(agentId),
   ]);
   setState('diffsByAgent', agentId, {
     working: workingDiff,
@@ -345,36 +345,138 @@ async function hydrateAgentReviewData(agentId: string): Promise<void> {
   });
   setState('prsByAgent', agentId, prs);
   setState('plansByAgent', agentId, plan);
+  setState('issuesByAgent', agentId, issues);
+}
+
+function defaultBootScrollback(agent: Agent): string[] {
+  return (
+    INITIAL_TERMINAL_SCROLLBACK[agent.id] ?? [
+      `\x1b[90m╭─ harbor cwd: ${agent.cwd}\x1b[0m\r\n`,
+      '\x1b[1;32mclaude>\x1b[0m ',
+    ]
+  );
+}
+
+let eventSource: EventSource | null = null;
+
+function parseSSE<T>(e: Event): T | null {
+  try {
+    return JSON.parse((e as MessageEvent).data) as T;
+  } catch {
+    return null;
+  }
+}
+
+function connectEventStream(): void {
+  if (USE_MOCK_API || typeof EventSource === 'undefined' || eventSource) {
+    return;
+  }
+
+  eventSource = new EventSource('/api/events');
+
+  const upsertAgent = (incoming: Agent) => {
+    const exists = state.agents.some((a) => a.id === incoming.id);
+    if (exists) {
+      setState(
+        'agents',
+        (a) => a.id === incoming.id,
+        produce((target) => {
+          target.name = incoming.name;
+          target.cwd = incoming.cwd;
+          target.targets = incoming.targets;
+          target.status = incoming.status;
+          target.statusDetail = incoming.statusDetail;
+          target.updatedAt = incoming.updatedAt;
+        }),
+      );
+      return;
+    }
+
+    setState('agents', (prev) => [incoming, ...prev]);
+    if (!state.terminalBuffers[incoming.id]) {
+      setState('terminalBuffers', incoming.id, defaultBootScrollback(incoming));
+    }
+    if (!activeAgentId()) {
+      setActiveAgentId(incoming.id);
+    }
+    void hydrateAgentReviewData(incoming.id).catch(() => {});
+  };
+
+  eventSource.addEventListener('agent.created', (e) => {
+    const ev = parseSSE<{ payload?: Agent }>(e);
+    if (ev?.payload) upsertAgent(ev.payload);
+  });
+
+  eventSource.addEventListener('agent.updated', (e) => {
+    const ev = parseSSE<{ payload?: Agent }>(e);
+    if (ev?.payload) upsertAgent(ev.payload);
+  });
+
+  eventSource.addEventListener('agent.deleted', (e) => {
+    const ev = parseSSE<{ agentId?: string }>(e);
+    if (ev?.agentId) removeAgentLocalState(ev.agentId);
+  });
+
+  eventSource.addEventListener('plan.updated', (e) => {
+    const ev = parseSSE<{ agentId?: string; payload?: AgentPlan }>(e);
+    if (!ev?.agentId || !ev.payload) return;
+    setState('plansByAgent', ev.agentId, ev.payload);
+    setState('planPendingByAgent', ev.agentId, false);
+    announce(`Plan v${ev.payload.version} updated`);
+  });
+
+  eventSource.addEventListener('issues.updated', (e) => {
+    const ev = parseSSE<{ agentId?: string; payload?: ReviewIssue[] }>(e);
+    if (!ev?.agentId || !ev.payload) return;
+    setState('issuesByAgent', ev.agentId, ev.payload);
+    const openCount = ev.payload.filter((i) => i.status === 'open').length;
+    announce(`Issues updated: ${openCount} open`);
+  });
+
+  eventSource.addEventListener('diff.updated', (e) => {
+    const ev = parseSSE<{ agentId?: string }>(e);
+    if (!ev?.agentId) return;
+    const id = ev.agentId;
+    void Promise.all([
+      api.getDiff(id, 'working'),
+      api.getDiff(id, 'branch'),
+    ])
+      .then(([working, branch]) => {
+        if (!hasAgent(id)) return;
+        setState('diffsByAgent', id, { working, branch });
+        setState('lastDiffUpdateByAgent', id, 'Diff updated just now');
+        syncTargetStatsFromDiff(id);
+      })
+      .catch(() => {});
+  });
 }
 
 export async function loadInitialData(): Promise<void> {
-  const agents = await api.listAgents();
-  setState('agents', agents);
+  try {
+    const agents = await api.listAgents();
+    setState('agents', agents);
 
-  for (const agent of agents) {
-    const initialLines = INITIAL_TERMINAL_SCROLLBACK[agent.id] ?? [
-      `\x1b[90m╭─ harbor cwd: ${agent.cwd}\x1b[0m\r\n`,
-      '\x1b[1;32mclaude>\x1b[0m ',
-    ];
-    setState('terminalBuffers', agent.id, initialLines);
-    if (INITIAL_REVIEW_ISSUES[agent.id]) {
-      setState('issuesByAgent', agent.id, structuredClone(INITIAL_REVIEW_ISSUES[agent.id]));
+    for (const agent of agents) {
+      setState('terminalBuffers', agent.id, defaultBootScrollback(agent));
     }
+
+    if (agents.length > 0 && !activeAgentId()) {
+      setActiveAgentId(agents[0].id);
+    }
+
+    const currentMain = activeAgentId();
+    const others = agents.filter((a) => a.id !== currentMain);
+    setDockSlots([
+      others[0]?.id ?? null,
+      others[1]?.id ?? null,
+      others[2]?.id ?? null,
+    ]);
+
+    await Promise.all(agents.map((a) => hydrateAgentReviewData(a.id)));
+  } catch (err) {
+    console.warn('Unable to reach Harbor API:', err);
   }
-
-  if (agents.length > 0 && !activeAgentId()) {
-    setActiveAgentId(agents[0].id);
-  }
-
-  const currentMain = activeAgentId();
-  const others = agents.filter((a) => a.id !== currentMain);
-  setDockSlots([
-    others[0]?.id ?? null,
-    others[1]?.id ?? null,
-    others[2]?.id ?? null,
-  ]);
-
-  await Promise.all(agents.map((a) => hydrateAgentReviewData(a.id)));
+  connectEventStream();
 }
 
 export function assignDockSlot(
@@ -442,7 +544,9 @@ export function selectAgent(id: string): void {
 export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
   const previousMain = activeAgentId();
   const created = await api.createAgent(input);
-  setState('agents', (prev) => [created, ...prev]);
+  if (!state.agents.some((a) => a.id === created.id)) {
+    setState('agents', (prev) => [created, ...prev]);
+  }
 
   const bootLines = [
     `\x1b[90m╭─ harbor cwd: ${created.cwd}\x1b[0m\r\n`,
@@ -471,10 +575,18 @@ export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
   bootLines.push('\x1b[1;32mclaude>\x1b[0m ');
 
   setState('terminalBuffers', created.id, bootLines);
-  setState('diffsByAgent', created.id, { working: [], branch: [] });
-  setState('plansByAgent', created.id, null);
-  setState('prsByAgent', created.id, []);
-  setState('issuesByAgent', created.id, []);
+  if (!state.diffsByAgent[created.id]) {
+    setState('diffsByAgent', created.id, { working: [], branch: [] });
+  }
+  if (state.plansByAgent[created.id] === undefined) {
+    setState('plansByAgent', created.id, null);
+  }
+  if (!state.prsByAgent[created.id]) {
+    setState('prsByAgent', created.id, []);
+  }
+  if (!state.issuesByAgent[created.id]) {
+    setState('issuesByAgent', created.id, []);
+  }
 
   if (previousMain) {
     const slots: DockSlots = [...dockSlots()];
@@ -506,8 +618,13 @@ export async function renameAgent(id: string, name: string): Promise<void> {
 }
 
 export async function archiveAgent(id: string): Promise<void> {
-  const idx = state.agents.findIndex((a) => a.id === id);
   await api.deleteAgent(id);
+  removeAgentLocalState(id);
+}
+
+function removeAgentLocalState(id: string): void {
+  const idx = state.agents.findIndex((a) => a.id === id);
+  if (idx === -1) return;
 
   setState('agents', (prev) => prev.filter((a) => a.id !== id));
   setState('draftComments', (prev) => prev.filter((c) => c.agentId !== id));
@@ -616,6 +733,7 @@ export function dismissIssue(agentId: string, issueId: string): void {
       issue.status = 'dismissed';
     }),
   );
+  void api.updateIssueStatus(agentId, issueId, 'dismissed').catch(() => {});
 }
 
 export function queueIssueAsComment(issue: ReviewIssue): void {
@@ -781,6 +899,9 @@ function applyAllFixesToAgentDiffs(
         iss.status = 'fixed';
       }),
     );
+    for (const issueId of issuesToFix) {
+      void api.updateIssueStatus(agentId, issueId, 'fixed').catch(() => {});
+    }
   }
 
   syncTargetStatsFromDiff(agentId);
@@ -907,6 +1028,7 @@ export async function requestAgentPlan(
     const plan = createMockPlanForAgent(latestAgent, prompt);
     setState('plansByAgent', id, plan);
     setState('planPendingByAgent', id, false);
+    void api.submitPlan(id, plan).catch(() => {});
     appendTerminalOutput(
       id,
       `\x1b[32m✓ Submitted Plan v${plan.version} ("${plan.title}") to Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
@@ -980,6 +1102,7 @@ export async function sendPlanNotesToAgent(): Promise<void> {
     const revised = reviseMockPlan(current, notes);
     setState('plansByAgent', id, revised);
     setState('planPendingByAgent', id, false);
+    void api.submitPlan(id, revised).catch(() => {});
     appendTerminalOutput(
       id,
       `\x1b[32m✓ Updated Plan v${revised.version} in Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
@@ -998,11 +1121,13 @@ export function approveActivePlan(): void {
   const plan = activePlan();
   if (!id || !plan || !hasAgent(id) || state.planPendingByAgent[id]) return;
 
-  setState('plansByAgent', id, {
+  const executingPlan: AgentPlan = {
     ...plan,
     status: 'executing',
     updatedAt: 'just now',
-  });
+  };
+  setState('plansByAgent', id, executingPlan);
+  void api.submitPlan(id, executingPlan).catch(() => {});
   setAgentStatus(id, 'working', `Executing Plan v${plan.version}`);
   appendTerminalOutput(
     id,
