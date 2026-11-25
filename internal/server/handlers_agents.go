@@ -1,0 +1,115 @@
+package server
+
+import (
+	"net/http"
+
+	"harbor/internal/events"
+	"harbor/internal/model"
+)
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleListAgents(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.ListAgents())
+}
+
+func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
+	var in model.CreateAgentInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	agent, err := s.store.CreateAgent(in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	s.broker.Publish(events.Event{
+		Type:    "agent.created",
+		AgentID: agent.ID,
+		Payload: agent,
+	})
+	writeJSON(w, http.StatusCreated, agent)
+}
+
+func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in model.UpdateAgentInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	agent, err := s.store.UpdateAgent(id, in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	s.broker.Publish(events.Event{
+		Type:    "agent.updated",
+		AgentID: agent.ID,
+		Payload: agent,
+	})
+	writeJSON(w, http.StatusOK, agent)
+}
+
+func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteAgent(id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	s.broker.Publish(events.Event{
+		Type:    "agent.deleted",
+		AgentID: id,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAddTarget(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in model.CreateTargetInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	target, err := s.store.AddTarget(id, in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if agent, ok := s.store.GetAgent(id); ok {
+		s.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: id,
+			Payload: agent,
+		})
+	}
+	writeJSON(w, http.StatusCreated, target)
+}
+
+func (s *Server) handleRemoveTarget(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	targetID := r.PathValue("targetId")
+	if err := s.store.RemoveTarget(id, targetID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if agent, ok := s.store.GetAgent(id); ok {
+		s.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: id,
+			Payload: agent,
+		})
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

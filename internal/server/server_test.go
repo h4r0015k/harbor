@@ -1,0 +1,346 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"harbor/internal/events"
+	"harbor/internal/model"
+	"harbor/internal/store"
+)
+
+func newTestServer(t *testing.T, dataPath string) (*Server, *store.Store) {
+	t.Helper()
+	st, err := store.New(dataPath)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	return New(st, events.NewBroker()), st
+}
+
+func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestHealthAndAgentLifecycle(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+
+	rec := doJSON(t, srv, http.MethodGet, "/api/health", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status = %d, want 200", rec.Code)
+	}
+
+	rec = doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{
+		Name: "Billing Fix",
+		Targets: []model.CreateTargetInput{
+			{Name: "api-server", Kind: model.TargetKindWorktree, Branch: "agent/billing"},
+		},
+		InitialPrompt: "Fix invoice rounding",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create agent status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var created model.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created: %v", err)
+	}
+	if created.ID == "" || created.Status != model.AgentStatusWorking {
+		t.Fatalf("unexpected created agent: %+v", created)
+	}
+
+	newName := "billing-v2"
+	rec = doJSON(t, srv, http.MethodPatch, "/api/agents/"+created.ID, model.UpdateAgentInput{
+		Name: &newName,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename agent status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, srv, http.MethodPost, "/api/agents/"+created.ID+"/targets", model.CreateTargetInput{
+		Name: "docs",
+		Kind: model.TargetKindFolder,
+		Path: "/tmp/docs",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add target status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var addedTarget model.WorkspaceTarget
+	if err := json.Unmarshal(rec.Body.Bytes(), &addedTarget); err != nil {
+		t.Fatalf("unmarshal target: %v", err)
+	}
+
+	rec = doJSON(t, srv, http.MethodDelete, "/api/agents/"+created.ID+"/targets/"+addedTarget.ID, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("remove target status = %d, want 204", rec.Code)
+	}
+
+	rec = doJSON(t, srv, http.MethodDelete, "/api/agents/"+created.ID, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete agent status = %d, want 204", rec.Code)
+	}
+
+	rec = doJSON(t, srv, http.MethodGet, "/api/agents/"+created.ID+"/plan", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("deleted agent plan lookup = %d, want 404", rec.Code)
+	}
+}
+
+func TestPlanIssuesFeedbackAndHook(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+
+	rec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{
+		Name: "auth-refresh",
+		Targets: []model.CreateTargetInput{
+			{Name: "api-server", Kind: model.TargetKindWorktree},
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create agent = %d", rec.Code)
+	}
+	var agent model.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &agent); err != nil {
+		t.Fatalf("unmarshal agent: %v", err)
+	}
+
+	rec = doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan", model.AgentPlan{
+		Title:     "Single-flight refresh lock",
+		Summary:   "Coalesce parallel refresh requests.",
+		Questions: []string{"Revoke whole token family on reuse?"},
+		Steps: []model.PlanStep{
+			{ID: "step-1", Title: "Add mutex", Detail: "Guard token rotation", Status: "pending"},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit plan = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var plan model.AgentPlan
+	if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
+		t.Fatalf("unmarshal plan: %v", err)
+	}
+	if plan.Version != 1 || plan.Status != model.PlanStatusDraft {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+
+	rec = doJSON(t, srv, http.MethodPatch, "/api/agents/"+agent.ID+"/plan/steps/step-1", model.UpdateStepStatusInput{
+		Status: "done",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update plan step = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/issues", model.RaiseIssuesInput{
+		Issues: []model.ReviewIssue{
+			{
+				TargetName: "api-server",
+				FilePath:   "internal/auth/refresh.go",
+				LineNumber: 41,
+				Severity:   model.SeverityHigh,
+				Category:   "race",
+				Title:      "Uncancelled background context",
+				Detail:     "Use caller ctx with timeout.",
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("raise issues = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var issues []model.ReviewIssue
+	if err := json.Unmarshal(rec.Body.Bytes(), &issues); err != nil || len(issues) != 1 {
+		t.Fatalf("unexpected issues: err=%v len=%d", err, len(issues))
+	}
+
+	rec = doJSON(t, srv, http.MethodPatch, "/api/agents/"+agent.ID+"/issues/"+issues[0].ID, model.UpdateIssueStatusInput{
+		Status: model.IssueStatusFixed,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update issue status = %d", rec.Code)
+	}
+
+	line := 41
+	rec = doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/feedback", map[string]any{
+		"items": []model.FeedbackItem{
+			{
+				Source:     "local_diff",
+				TargetID:   agent.Targets[0].ID,
+				TargetName: "api-server",
+				FilePath:   "internal/auth/refresh.go",
+				LineNumber: &line,
+				Body:       "Drop WithoutCancel here",
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("feedback = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "[api-server] internal/auth/refresh.go:41") {
+		t.Fatalf("unexpected feedback prompt: %s", rec.Body.String())
+	}
+
+	rec = doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID, model.HookEventInput{
+		Status: model.AgentStatusWorking,
+		Detail: "Running go test -race",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hook = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSSEBroadcastAndDisconnect(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	agent, err := st.CreateAgent(model.CreateAgentInput{Name: "sse-agent"})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	ts := httptest.NewServer(srv)
+	defer func() {
+		ts.CloseClientConnections()
+		ts.Close()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/events: %v", err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, ": connected") {
+		t.Fatalf("expected connected comment, got %q (err=%v)", line, err)
+	}
+	_, _ = reader.ReadString('\n') // blank line after comment
+
+	rec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan", model.AgentPlan{
+		Title:   "Stream test plan",
+		Summary: "Verify live SSE",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit plan = %d", rec.Code)
+	}
+
+	type result struct {
+		eventLine string
+		err       error
+	}
+	gotCh := make(chan result, 1)
+	go func() {
+		evLine, readErr := reader.ReadString('\n')
+		gotCh <- result{eventLine: evLine, err: readErr}
+	}()
+
+	select {
+	case res := <-gotCh:
+		if res.err != nil {
+			t.Fatalf("reading SSE frame: %v", res.err)
+		}
+		if !strings.Contains(res.eventLine, "event: plan.updated") {
+			t.Fatalf("expected event: plan.updated, got %q", res.eventLine)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE plan.updated event")
+	}
+}
+
+func TestAtomicJSONPersistence(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	st1, err := store.New(stateFile)
+	if err != nil {
+		t.Fatalf("store.New #1: %v", err)
+	}
+	created, err := st1.CreateAgent(model.CreateAgentInput{Name: "persist-me"})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	if _, err := st1.UpsertPlan(created.ID, model.AgentPlan{
+		Title:   "Persisted plan",
+		Summary: "Survives restart",
+	}); err != nil {
+		t.Fatalf("UpsertPlan: %v", err)
+	}
+
+	st2, err := store.New(stateFile)
+	if err != nil {
+		t.Fatalf("store.New #2: %v", err)
+	}
+	agents := st2.ListAgents()
+	if len(agents) != 1 || agents[0].ID != created.ID {
+		t.Fatalf("reloaded agents = %+v, want %s", agents, created.ID)
+	}
+	plan, err := st2.GetPlan(created.ID)
+	if err != nil || plan == nil || plan.Title != "Persisted plan" {
+		t.Fatalf("reloaded plan = %+v, err=%v", plan, err)
+	}
+}
+
+func TestValidationAndClaudeHookPayloads(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	agent, err := st.CreateAgent(model.CreateAgentInput{Name: "validate-agent"})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	if rec := doJSON(t, srv, http.MethodPatch, "/api/agents/"+agent.ID, map[string]any{}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty patch status = %d, want 400", rec.Code)
+	}
+	if rec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan", model.AgentPlan{
+		Title:  "Bad status plan",
+		Status: "bogus",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid plan status = %d, want 400", rec.Code)
+	}
+	if rec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan", model.AgentPlan{
+		Title: "Bad step plan",
+		Steps: []model.PlanStep{{Title: "Step 1", Status: "unknown"}},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid step status = %d, want 400", rec.Code)
+	}
+	if rec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/issues", model.RaiseIssuesInput{
+		Issues: []model.ReviewIssue{{Title: "Bad sev", Severity: "critical"}},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid issue severity = %d, want 400", rec.Code)
+	}
+
+	rec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID, map[string]string{
+		"hook_event_name": "Notification",
+		"message":         "Need approval",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("claude hook status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var updated model.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal updated agent: %v", err)
+	}
+	if updated.Status != model.AgentStatusNeedsAttention || updated.StatusDetail != "Need approval" {
+		t.Fatalf("unexpected hook result: %+v", updated)
+	}
+}
