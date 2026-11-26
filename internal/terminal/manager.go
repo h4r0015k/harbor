@@ -237,7 +237,8 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 		m.mu.Unlock()
 	}
 
-	info, err := os.Stat(agent.Cwd)
+	cwd := model.ExpandHome(agent.Cwd)
+	info, err := os.Stat(cwd)
 	if err != nil || !info.IsDir() {
 		releaseGate()
 		return nil, fmt.Errorf("%w: %q", ErrInvalidCwd, agent.Cwd)
@@ -245,7 +246,7 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 
 	args := buildCommandArgs(m.opts.Command, agent)
 	cmd := exec.Command(m.opts.Command, args...)
-	cmd.Dir = agent.Cwd
+	cmd.Dir = cwd
 	cmd.Env = append(
 		os.Environ(),
 		"TERM=xterm-256color",
@@ -360,14 +361,14 @@ func buildCommandArgs(cmdName string, agent model.Agent) []string {
 	if filepath.Base(cmdName) != "claude" {
 		return nil
 	}
-	cleanCwd := filepath.Clean(agent.Cwd)
+	cleanCwd := filepath.Clean(model.ExpandHome(agent.Cwd))
 	seen := map[string]struct{}{cleanCwd: {}}
 	var args []string
 	for _, tgt := range agent.Targets {
 		if tgt.Path == "" {
 			continue
 		}
-		cleanPath := filepath.Clean(tgt.Path)
+		cleanPath := filepath.Clean(model.ExpandHome(tgt.Path))
 		if _, ok := seen[cleanPath]; ok {
 			continue
 		}

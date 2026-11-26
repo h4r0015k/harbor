@@ -2,8 +2,25 @@ package model
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
+
+func ExpandHome(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" || (p != "~" && !strings.HasPrefix(p, "~/")) {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, strings.TrimPrefix(p, "~/"))
+}
 
 type AgentStatus string
 
