@@ -4,6 +4,8 @@ import type { WorkspaceTarget } from '../types';
 import {
   activeAgent,
   activeAgentId,
+  getPrimaryDisplayTargets,
+  isProtectedBranch,
   mainSplitPercent,
   renameAgent,
   restartAgentSession,
@@ -118,8 +120,18 @@ export function TerminalPane() {
             }
           >
             {(agent) => {
-              const primaryTarget = () => agent().targets[0];
-              const extraCount = () => Math.max(0, agent().targets.length - 1);
+              const displayTargets = () => getPrimaryDisplayTargets(agent());
+              const primaryTarget = () => displayTargets()[0];
+              const extraCount = () => Math.max(0, displayTargets().length - 1);
+              const isWarnBranch = () => {
+                const t = primaryTarget();
+                return Boolean(
+                  t &&
+                    extraCount() === 0 &&
+                    t.filesChanged > 0 &&
+                    isProtectedBranch(t.branch),
+                );
+              };
 
               return (
                 <div class="flex items-center gap-2 min-w-0 flex-1">
@@ -191,8 +203,12 @@ export function TerminalPane() {
                           <button
                             type="button"
                             onClick={() => void handleCopyTarget(target())}
-                            title={`${target().kind} · ${target().path} (click to copy ${target().branch ? 'branch' : 'path'})`}
-                            class="inline-flex max-w-[220px] items-center gap-1.5 rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 font-mono-code text-[11px] text-fg-muted transition cursor-pointer min-w-0"
+                            title={`${target().kind} · ${target().path} (click to copy ${target().branch ? 'branch' : 'path'})${isWarnBranch() ? ' — editing directly on protected branch' : ''}`}
+                            class={`inline-flex max-w-[240px] items-center gap-1.5 rounded border px-2 py-0.5 font-mono-code text-[11px] transition cursor-pointer min-w-0 ${
+                              isWarnBranch()
+                                ? 'border-warn-border bg-warn-bg text-warn hover:brightness-110'
+                                : 'border-border bg-canvas hover:border-border-strong text-fg-muted'
+                            }`}
                           >
                             <Show
                               when={copiedTargetId() === target().id}
@@ -218,8 +234,8 @@ export function TerminalPane() {
                             class="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 font-mono-code text-[11px] text-fg-muted transition cursor-pointer min-w-0"
                           >
                             <TargetKindIcon kind={target().kind} />
-                            <span class="max-w-[110px] truncate">
-                              {target().name}
+                            <span class="max-w-[140px] truncate">
+                              {target().branch ?? target().name}
                             </span>
                             <span class="shrink-0 text-fg-subtle">+{extraCount()}</span>
                             <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
@@ -239,6 +255,9 @@ export function TerminalPane() {
                                   {(t) => {
                                     const copied = () =>
                                       copiedTargetId() === t.id;
+                                    const warnBranch = () =>
+                                      t.filesChanged > 0 &&
+                                      isProtectedBranch(t.branch);
                                     return (
                                       <button
                                         type="button"
@@ -266,9 +285,20 @@ export function TerminalPane() {
                                               <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[9.5px] text-fg-subtle">
                                                 {t.kind}
                                               </span>
+                                              <Show when={warnBranch()}>
+                                                <span class="rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[9.5px] text-warn">
+                                                  protected
+                                                </span>
+                                              </Show>
                                             </div>
                                             <Show when={t.branch}>
-                                              <div class="truncate font-mono-code text-[10.5px] text-fg-muted">
+                                              <div
+                                                class={`truncate font-mono-code text-[10.5px] ${
+                                                  warnBranch()
+                                                    ? 'text-warn'
+                                                    : 'text-fg-muted'
+                                                }`}
+                                              >
                                                 {copied() ? 'copied!' : t.branch}
                                               </div>
                                             </Show>
@@ -335,17 +365,17 @@ export function TerminalPane() {
 
           <button
             type="button"
+            aria-label="Toggle review panel"
             aria-pressed={reviewOpen()}
             onClick={() => setReviewOpen((v) => !v)}
             title="Toggle review panel (Alt+])"
-            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition cursor-pointer ${
+            class={`rounded p-1 transition cursor-pointer ${
               reviewOpen()
-                ? 'bg-surface-2 text-fg font-medium'
-                : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
+                ? 'bg-surface-2 text-fg'
+                : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
             }`}
           >
             <IconPanelRight class="h-3.5 w-3.5" />
-            <span>Review</span>
           </button>
         </div>
       </header>

@@ -9,6 +9,7 @@ import {
   activePRs,
   diffMode,
   diffViewStyle,
+  getAgentReviewSummary,
   isActiveReviewRunning,
   openIssueCount,
   reviewSize,
@@ -20,13 +21,20 @@ import {
   setReviewTab,
 } from '../store/harborStore';
 import { ISSUE_SEVERITY_META } from './AgentMeta';
-import { IconAlertCircle, IconColumns } from './Icons';
+import { IconAlertCircle, IconCheck, IconColumns } from './Icons';
 import { IssuesReviewView } from './IssuesReviewView';
 import { LocalDiffView } from './LocalDiffView';
 import { PlanReviewView } from './PlanReviewView';
 import { PRReviewView } from './PRReviewView';
 
 export function ReviewPanel() {
+  const reviewSummary = createMemo(() => {
+    const id = activeAgentId();
+    return id
+      ? getAgentReviewSummary(id)
+      : { total: 0, unreviewed: 0, outdated: 0, openIssues: 0 };
+  });
+
   const unresolvedPRCount = createMemo(() =>
     activePRs().reduce(
       (sum, pr) => sum + pr.threads.filter((t) => !t.resolved).length,
@@ -107,6 +115,21 @@ export function ReviewPanel() {
             <span class="tabular-nums text-[11px] text-fg-subtle">
               {activeDiffs().length}
             </span>
+            <Show when={reviewSummary().outdated > 0}>
+              <span
+                title={`${reviewSummary().outdated} file(s) changed since you reviewed them`}
+                class="h-1.5 w-1.5 rounded-full bg-warn"
+              />
+            </Show>
+            <Show
+              when={
+                reviewSummary().outdated === 0 &&
+                reviewSummary().total > 0 &&
+                reviewSummary().unreviewed === 0
+              }
+            >
+              <IconCheck class="h-3 w-3 text-ok" />
+            </Show>
             <Show when={activeDraftComments().length > 0}>
               <span class="rounded bg-primary-bg px-1.5 py-0.5 text-[10px] font-semibold text-primary-fg tabular-nums">
                 {activeDraftComments().length}
@@ -219,7 +242,7 @@ export function ReviewPanel() {
             <IconAlertCircle
               class={`h-3 w-3 ${isActiveReviewRunning() ? 'text-warn animate-pulse' : 'text-fg-subtle'}`}
             />
-            <span>{isActiveReviewRunning() ? 'Reviewing...' : 'Review'}</span>
+            <span>{isActiveReviewRunning() ? 'Reviewing...' : 'AI Review'}</span>
           </button>
 
           <div

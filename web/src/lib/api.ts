@@ -31,6 +31,12 @@ interface HarborAPI {
   deleteAgent(id: string): Promise<void>;
   restartAgent(id: string): Promise<Agent>;
   getDiff(agentId: string, mode: DiffMode): Promise<DiffFile[]>;
+  getSingleFileDiff(
+    agentId: string,
+    targetId: string,
+    path: string,
+    mode: DiffMode,
+  ): Promise<DiffFile>;
   getPlan(agentId: string): Promise<AgentPlan | null>;
   submitPlan(agentId: string, plan: AgentPlan): Promise<AgentPlan>;
   getPRs(agentId: string): Promise<PullRequest[]>;
@@ -144,6 +150,17 @@ const mockApi: HarborAPI = {
     return structuredClone(mockDiffs[agentId]?.[mode] ?? []);
   },
 
+  async getSingleFileDiff(agentId, targetId, path, mode) {
+    const list = mockDiffs[agentId]?.[mode] ?? [];
+    const found = list.find(
+      (f) => (!targetId || f.targetId === targetId) && f.path === path,
+    );
+    if (!found) {
+      throw new Error(`diff file ${path} not found`);
+    }
+    return structuredClone(found);
+  },
+
   async getPlan(agentId) {
     const plan = mockPlans[agentId];
     return plan ? structuredClone(plan) : null;
@@ -236,6 +253,17 @@ const httpApi: HarborAPI = {
   getDiff(agentId, mode) {
     return jsonRequest<DiffFile[]>(
       `/api/agents/${encodeURIComponent(agentId)}/diff?mode=${encodeURIComponent(mode)}`,
+    );
+  },
+
+  getSingleFileDiff(agentId, targetId, path, mode) {
+    const qs = new URLSearchParams({
+      targetId,
+      path,
+      mode,
+    });
+    return jsonRequest<DiffFile>(
+      `/api/agents/${encodeURIComponent(agentId)}/diff/file?${qs.toString()}`,
     );
   },
 

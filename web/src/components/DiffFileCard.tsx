@@ -2,6 +2,10 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import { fileBaseName } from '../lib/format';
 import { TOKEN_CLASS, tokenizeCodeLine } from '../lib/syntax';
 import { computeHunkWordDiffs, type DiffSegment } from '../lib/wordDiff';
+import {
+  type FileReviewState,
+  isProtectedBranch,
+} from '../store/harborStore';
 import type {
   DiffFile,
   DiffHunk,
@@ -82,10 +86,23 @@ function pairHunkLinesForSplit(lines: DiffLine[]): SplitPair[] {
   return pairs;
 }
 
-function splitHunkHeader(header: string): { range: string; context: string } {
-  const match = header.match(/^(@@[^@]+@@)\s*(.*)$/);
-  if (!match) return { range: header, context: '' };
-  return { range: match[1], context: match[2] };
+function splitFilePath(path: string): { dir: string; name: string } {
+  const slash = path.lastIndexOf('/');
+  if (slash === -1) return { dir: '', name: path };
+  return { dir: path.slice(0, slash + 1), name: path.slice(slash + 1) };
+}
+
+function splitHunkHeader(hunk: DiffHunk): { range: string; context: string } {
+  const match = hunk.header.match(/^(@@[^@]+@@)\s*(.*)$/);
+  const context = match ? match[2] : '';
+  const start = hunk.newLines > 0 ? hunk.newStart : hunk.oldStart;
+  const count = hunk.newLines > 0 ? hunk.newLines : hunk.oldLines;
+  const end = start + Math.max(0, count - 1);
+  const range =
+    count <= 1
+      ? `L${start}`
+      : `L${start}–${end}`;
+  return { range, context };
 }
 
 function renderCodeSegments(
@@ -134,6 +151,9 @@ interface DiffFileCardProps {
   hideComposer?: boolean;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
+  onLoadDiff?: () => Promise<void>;
+  reviewState?: FileReviewState;
+  cardFramed?: boolean;
   isMultiTarget: boolean;
   viewed: boolean;
   noteValue: string;
@@ -161,8 +181,26 @@ interface DiffFileCardProps {
 
 export function DiffFileCard(props: DiffFileCardProps) {
   const [noteFocused, setNoteFocused] = createSignal(false);
+  const [loadingDiff, setLoadingDiff] = createSignal(false);
+  const [composerOpen, setComposerOpen] = createSignal(false);
+
+  const handleLoadDiff = async () => {
+    if (!props.onLoadDiff || loadingDiff()) return;
+    setLoadingDiff(true);
+    try {
+      await props.onLoadDiff();
+    } finally {
+      setLoadingDiff(false);
+    }
+  };
 
   const badge = () => FILE_STATUS_META[props.file.status];
+  const pathParts = () => splitFilePath(props.file.path);
+  const isOutdated = () => props.reviewState === 'outdated';
+  const isProtected = () => isProtectedBranch(props.file.targetBranch);
+  const showComposer = () =>
+    !props.hideComposer &&
+    (composerOpen() || props.noteValue.trim().length > 0);
   const expandNote = () =>
     noteFocused() || props.noteValue.trim().length > 0;
 
@@ -330,7 +368,11 @@ export function DiffFileCard(props: DiffFileCardProps) {
   return (
     <div
       data-file-key={props.compositeKey}
-      class="bg-canvas border-b border-border"
+      class={
+        props.cardFramed
+          ? 'rounded-md border border-border bg-canvas overflow-hidden'
+          : 'bg-canvas border-b border-border'
+      }
     >
       {/* Optional slim file header (used in All mode; omitted in Step mode to avoid duplicating Bar 2) */}
       <Show when={!props.hideHeader}>
@@ -349,11 +391,30 @@ export function DiffFileCard(props: DiffFileCardProps) {
                     title={props.file.targetBranch ?? props.file.targetName}
                     class="shrink-0 font-mono-code text-[11px] text-fg-muted"
                   >
-                    {props.file.targetName} /
+                    {props.file.targetName}
                   </span>
                 </Show>
-                <span class="truncate font-mono-code text-xs text-fg">
-                  {props.file.path}
+                <Show when={props.file.targetBranch}>
+                  <span
+                    title={
+                      isProtected()
+                        ? `Editing directly on ${props.file.targetBranch}`
+                        : `Branch: ${props.file.targetBranch}`
+                    }
+                    class={`shrink-0 rounded border px-1.5 py-0.2 font-mono-code text-[10px] ${
+                      isProtected()
+                        ? 'border-warn-border bg-warn-bg text-warn'
+                        : 'border-border bg-canvas text-fg-subtle'
+                    }`}
+                  >
+                    {props.file.targetBranch}
+                  </span>
+                </Show>
+                <span class="truncate font-mono-code text-xs">
+                  <Show when={pathParts().dir}>
+                    <span class="text-fg-subtle">{pathParts().dir}</span>
+                  </Show>
+                  <span class="font-medium text-fg">{pathParts().name}</span>
                 </span>
               </div>
             }
@@ -383,20 +444,65 @@ export function DiffFileCard(props: DiffFileCardProps) {
                   title={props.file.targetBranch ?? props.file.targetName}
                   class="shrink-0 font-mono-code text-[11px] text-fg-muted"
                 >
-                  {props.file.targetName} /
+                  {props.file.targetName}
                 </span>
               </Show>
-              <span class="truncate font-mono-code text-xs text-fg">
-                {props.file.path}
+              <Show when={props.file.targetBranch}>
+                <span
+                  title={
+                    isProtected()
+                      ? `Editing directly on ${props.file.targetBranch}`
+                      : `Branch: ${props.file.targetBranch}`
+                  }
+                  class={`shrink-0 rounded border px-1.5 py-0.2 font-mono-code text-[10px] ${
+                    isProtected()
+                      ? 'border-warn-border bg-warn-bg text-warn'
+                      : 'border-border bg-canvas text-fg-subtle'
+                  }`}
+                >
+                  {props.file.targetBranch}
+                </span>
+              </Show>
+              <span class="truncate font-mono-code text-xs">
+                <Show when={pathParts().dir}>
+                  <span class="text-fg-subtle">{pathParts().dir}</span>
+                </Show>
+                <span class="font-medium text-fg">{pathParts().name}</span>
               </span>
             </button>
           </Show>
 
-          <div class="flex items-center gap-3 shrink-0">
+          <div class="flex items-center gap-2 shrink-0">
+            <Show when={isOutdated()}>
+              <span
+                title="Changed since you last marked this file viewed"
+                class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10px] font-medium text-warn"
+              >
+                Updated
+              </span>
+            </Show>
+
             <div class="flex items-center gap-1.5 font-mono-code tabular-nums text-[11px]">
               <span class="text-ok">+{props.file.additions}</span>
               <span class="text-danger">-{props.file.deletions}</span>
             </div>
+
+            <Show when={!props.hideComposer}>
+              <button
+                type="button"
+                aria-expanded={showComposer()}
+                title="Add review note for this file"
+                onClick={() => setComposerOpen((v) => !v)}
+                class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition cursor-pointer ${
+                  showComposer()
+                    ? 'border-border-strong bg-surface-2 text-fg'
+                    : 'border-border bg-canvas text-fg-muted hover:text-fg'
+                }`}
+              >
+                <IconMessage class="h-3 w-3" />
+                <span>Comment</span>
+              </button>
+            </Show>
 
             <button
               type="button"
@@ -404,18 +510,61 @@ export function DiffFileCard(props: DiffFileCardProps) {
               class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition cursor-pointer ${
                 props.viewed
                   ? 'border-ok-border bg-ok-bg text-ok'
-                  : 'border-border bg-canvas text-fg-muted hover:text-fg'
+                  : isOutdated()
+                    ? 'border-warn-border bg-warn-bg text-warn hover:brightness-110'
+                    : 'border-border bg-canvas text-fg-muted hover:text-fg'
               }`}
             >
               <IconCheck class="h-3 w-3" />
-              <span>{props.viewed ? 'Viewed' : 'Mark viewed'}</span>
+              <span>
+                {props.viewed
+                  ? 'Viewed'
+                  : isOutdated()
+                    ? 'Re-verify'
+                    : 'Mark viewed'}
+              </span>
             </button>
           </div>
         </div>
       </Show>
 
       <Show when={!props.collapsed}>
-        {/* Diff Hunks */}
+        <Show
+          when={!props.file.binary}
+          fallback={
+            <div class="px-4 py-6 text-center text-xs text-fg-subtle">
+              Binary file changed
+            </div>
+          }
+        >
+          <Show
+            when={
+              !(
+                (props.file.tooLarge || props.file.generated) &&
+                props.file.hunks.length === 0
+              )
+            }
+            fallback={
+              <div class="flex flex-col items-center justify-center gap-2.5 px-4 py-6 text-center">
+                <p class="text-xs text-fg-muted">
+                  {props.file.generated
+                    ? `Generated file diff collapsed (+${props.file.additions} -${props.file.deletions})`
+                    : `Large diff (+${props.file.additions} -${props.file.deletions}) collapsed`}
+                </p>
+                <Show when={props.onLoadDiff}>
+                  <button
+                    type="button"
+                    disabled={loadingDiff()}
+                    onClick={() => void handleLoadDiff()}
+                    class="rounded border border-border bg-surface-2 hover:border-border-strong disabled:opacity-50 px-3 py-1 text-[11px] font-medium text-fg transition cursor-pointer"
+                  >
+                    {loadingDiff() ? 'Loading diff...' : 'Load diff'}
+                  </button>
+                </Show>
+              </div>
+            }
+          >
+            {/* Diff Hunks */}
         <div class="divide-y divide-border bg-canvas">
           <For each={props.file.hunks}>
             {(hunk: DiffHunk) => {
@@ -429,14 +578,19 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 ? pairHunkLinesForSplit(hunk.lines)
                 : [],
             );
-            const hunkHdr = splitHunkHeader(hunk.header);
+            const hunkHdr = splitHunkHeader(hunk);
 
             return (
               <div>
-                <div class="flex items-center gap-2 border-b border-border bg-surface/70 px-3 py-1 font-mono-code text-[11px] truncate">
-                  <span class="text-fg-subtle shrink-0">{hunkHdr.range}</span>
+                <div
+                  title={hunk.header}
+                  class="flex items-center gap-2 border-b border-border bg-surface/70 px-3 py-1 font-mono-code text-[11px] truncate"
+                >
+                  <span class="rounded border border-border bg-canvas px-1.5 py-0.2 text-[10px] text-fg-muted shrink-0">
+                    {hunkHdr.range}
+                  </span>
                   <Show when={hunkHdr.context}>
-                    <span class="text-fg-muted truncate">{hunkHdr.context}</span>
+                    <span class="text-fg-subtle truncate">{hunkHdr.context}</span>
                   </Show>
                 </div>
 
@@ -691,6 +845,13 @@ export function DiffFileCard(props: DiffFileCardProps) {
           }}
         </For>
       </div>
+            <Show when={props.file.truncated}>
+              <div class="border-t border-border bg-surface px-3 py-1.5 text-center text-[11px] text-fg-muted">
+                Diff truncated · {props.file.omittedLines ?? 0} lines omitted
+              </div>
+            </Show>
+          </Show>
+        </Show>
 
       {/* Inline change-level messages & composer (used in All mode; Step mode uses Unified Bottom Dock) */}
       <Show when={props.changeMessages.length > 0}>
@@ -719,7 +880,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
         </div>
       </Show>
 
-      <Show when={!props.hideComposer}>
+      <Show when={showComposer()}>
         <div class="border-t border-border bg-surface px-3 py-2">
           <div class="flex items-end gap-2">
             <textarea
@@ -747,26 +908,17 @@ export function DiffFileCard(props: DiffFileCardProps) {
               >
                 Send now
               </button>
+              <button
+                type="button"
+                onClick={props.onQueueChange}
+                class="inline-flex shrink-0 items-center gap-1 rounded bg-primary-bg hover:bg-primary-hover px-2.5 py-1 text-[11px] font-medium text-primary-fg transition cursor-pointer"
+              >
+                <span>{props.showNextAction ? 'Queue & Next' : 'Queue'}</span>
+                <Show when={props.showNextAction}>
+                  <IconChevronRight class="h-3 w-3" />
+                </Show>
+              </button>
             </Show>
-
-            <button
-              type="button"
-              onClick={props.onQueueChange}
-              class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-[11px] font-medium text-fg transition cursor-pointer"
-            >
-              <span>
-                {props.noteValue.trim()
-                  ? props.showNextAction
-                    ? 'Queue & Next'
-                    : 'Queue'
-                  : props.showNextAction
-                    ? 'Viewed & Next'
-                    : 'Viewed'}
-              </span>
-              <Show when={props.showNextAction}>
-                <IconChevronRight class="h-3 w-3" />
-              </Show>
-            </button>
           </div>
         </div>
       </Show>

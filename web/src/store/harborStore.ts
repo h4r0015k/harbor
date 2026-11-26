@@ -30,6 +30,7 @@ import type {
   PullRequest,
   ReviewIssue,
   ReviewSize,
+  WorkspaceTarget,
 } from '../types';
 
 type ReviewTab = 'plan' | 'local' | 'issues' | 'pr';
@@ -56,10 +57,12 @@ interface HarborState {
   lastDiffUpdateByAgent: Record<string, string>;
   draftComments: DraftComment[];
   planNotes: PlanNote[];
-  viewedFilesByAgent: Record<string, Record<string, boolean>>;
+  viewedFilesByAgent: Record<string, Record<string, string>>;
   terminalBuffers: Record<string, string[]>;
   terminalEpochByAgent: Record<string, number>;
 }
+
+export type FileReviewState = 'unreviewed' | 'viewed' | 'outdated';
 
 const [state, setState] = createStore<HarborState>({
   agents: [],
@@ -80,7 +83,25 @@ const [state, setState] = createStore<HarborState>({
 // Scalar UI signals
 const [activeAgentId, setActiveAgentId] = createSignal<string | null>(null);
 const [reviewTab, setReviewTab] = createSignal<ReviewTab>('local');
-const [diffMode, setDiffMode] = createSignal<DiffMode>('working');
+const [diffMode, _setDiffMode] = createSignal<DiffMode>('working');
+function setDiffMode(
+  next: DiffMode | ((prev: DiffMode) => DiffMode),
+): void {
+  const resolved = typeof next === 'function' ? next(diffMode()) : next;
+  _setDiffMode(resolved);
+  const id = activeAgentId();
+  if (!id || USE_MOCK_API) return;
+  void api
+    .getDiff(id, resolved)
+    .then((files) => {
+      if (!hasAgent(id)) return;
+      setState('diffsByAgent', id, resolved, files);
+      if (resolved === 'working') {
+        syncTargetStatsFromDiff(id);
+      }
+    })
+    .catch(() => {});
+}
 const [diffViewStyle, setDiffViewStyle] =
   createSignal<DiffViewStyle>('unified');
 const [jumpTarget, setJumpTarget] = createSignal<DiffJumpTarget | null>(null);
@@ -288,14 +309,77 @@ export function setAgentStatus(
   );
 }
 
+export function isProtectedBranch(branch?: string): boolean {
+  return branch === 'main' || branch === 'master';
+}
+
+export function getPrimaryDisplayTargets(agent: Agent): WorkspaceTarget[] {
+  if (agent.targets.length <= 1) return agent.targets;
+  const nonContainers = agent.targets.filter((candidate) => {
+    const cleanCandidate = candidate.path.replace(/\/+$/, '');
+    const isParentContainer = agent.targets.some((other) => {
+      if (other.id === candidate.id) return false;
+      const cleanOther = other.path.replace(/\/+$/, '');
+      return cleanOther.startsWith(`${cleanCandidate}/`);
+    });
+    return !(candidate.kind === 'folder' || isParentContainer);
+  });
+  return nonContainers.length > 0 ? nonContainers : agent.targets;
+}
+
+export function diffFileFingerprint(file: DiffFile): string {
+  const hunkSig = file.hunks
+    .map((h) => {
+      const first = h.lines[0]?.content ?? '';
+      const last = h.lines[h.lines.length - 1]?.content ?? '';
+      return `${h.header}:${h.lines.length}:${first}:${last}`;
+    })
+    .join('|');
+  return `${file.status}:${file.additions}:${file.deletions}:${file.hunks.length}:${hunkSig}`;
+}
+
+export function getFileReviewState(
+  agentId: string,
+  file: DiffFile,
+): FileReviewState {
+  const saved =
+    state.viewedFilesByAgent[agentId]?.[diffFileKey(file.targetId, file.path)];
+  if (!saved) return 'unreviewed';
+  return saved === diffFileFingerprint(file) ? 'viewed' : 'outdated';
+}
+
+export function getAgentReviewSummary(agentId: string): {
+  total: number;
+  unreviewed: number;
+  outdated: number;
+  openIssues: number;
+} {
+  const files = state.diffsByAgent[agentId]?.working ?? [];
+  let unreviewed = 0;
+  let outdated = 0;
+  for (const file of files) {
+    const reviewState = getFileReviewState(agentId, file);
+    if (reviewState === 'outdated') outdated++;
+    else if (reviewState === 'unreviewed') unreviewed++;
+  }
+  const openIssues = (state.issuesByAgent[agentId] ?? []).filter(
+    (i) => i.status === 'open',
+  ).length;
+  return { total: files.length, unreviewed, outdated, openIssues };
+}
+
 export function isFileViewed(
   agentId: string,
   targetId: string,
   filePath: string,
 ): boolean {
-  return Boolean(
-    state.viewedFilesByAgent[agentId]?.[diffFileKey(targetId, filePath)],
-  );
+  const key = diffFileKey(targetId, filePath);
+  const saved = state.viewedFilesByAgent[agentId]?.[key];
+  if (!saved) return false;
+  const list = state.diffsByAgent[agentId]?.[diffMode()] ?? [];
+  const file = list.find((f) => f.targetId === targetId && f.path === filePath);
+  if (!file) return true;
+  return saved === diffFileFingerprint(file);
 }
 
 export function markFileViewed(
@@ -304,11 +388,14 @@ export function markFileViewed(
   filePath: string,
 ): void {
   const key = diffFileKey(targetId, filePath);
+  const list = state.diffsByAgent[agentId]?.[diffMode()] ?? [];
+  const file = list.find((f) => f.targetId === targetId && f.path === filePath);
+  const sig = file ? diffFileFingerprint(file) : 'viewed';
   if (!state.viewedFilesByAgent[agentId]) {
-    setState('viewedFilesByAgent', agentId, { [key]: true });
+    setState('viewedFilesByAgent', agentId, { [key]: sig });
     return;
   }
-  setState('viewedFilesByAgent', agentId, key, true);
+  setState('viewedFilesByAgent', agentId, key, sig);
 }
 
 export function toggleFileViewed(
@@ -318,11 +405,12 @@ export function toggleFileViewed(
 ): void {
   const key = diffFileKey(targetId, filePath);
   const current = isFileViewed(agentId, targetId, filePath);
-  if (!state.viewedFilesByAgent[agentId]) {
-    setState('viewedFilesByAgent', agentId, { [key]: !current });
+  if (current) {
+    if (!state.viewedFilesByAgent[agentId]) return;
+    setState('viewedFilesByAgent', agentId, key, '');
     return;
   }
-  setState('viewedFilesByAgent', agentId, key, !current);
+  markFileViewed(agentId, targetId, filePath);
 }
 
 function syncTargetStatsFromDiff(agentId: string): void {
@@ -448,17 +536,39 @@ function connectEventStream(): void {
     const ev = parseSSE<{ agentId?: string }>(e);
     if (!ev?.agentId) return;
     const id = ev.agentId;
-    void Promise.all([
-      api.getDiff(id, 'working'),
-      api.getDiff(id, 'branch'),
-    ])
-      .then(([working, branch]) => {
+    const mode = diffMode();
+    void api
+      .getDiff(id, mode)
+      .then((files) => {
         if (!hasAgent(id)) return;
-        setState('diffsByAgent', id, { working, branch });
+        setState('diffsByAgent', id, mode, files);
         setState('lastDiffUpdateByAgent', id, 'Diff updated just now');
-        syncTargetStatsFromDiff(id);
+        if (mode === 'working') {
+          syncTargetStatsFromDiff(id);
+        }
       })
       .catch(() => {});
+  });
+}
+
+export async function loadSingleFileDiff(
+  agentId: string,
+  targetId: string,
+  filePath: string,
+): Promise<void> {
+  const mode = diffMode();
+  const full = await api.getSingleFileDiff(agentId, targetId, filePath, mode);
+  if (!hasAgent(agentId)) return;
+  if (!state.diffsByAgent[agentId]) {
+    setState('diffsByAgent', agentId, { working: [], branch: [] });
+  }
+  setState('diffsByAgent', agentId, mode, (prev) => {
+    const current = prev ?? [];
+    const idx = current.findIndex(
+      (f) => f.targetId === targetId && f.path === filePath,
+    );
+    if (idx === -1) return [...current, full];
+    return current.map((f, i) => (i === idx ? full : f));
   });
 }
 

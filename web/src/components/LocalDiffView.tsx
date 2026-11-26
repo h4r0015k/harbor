@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js';
 import { fileBaseName } from '../lib/format';
 import { useDismissible } from '../lib/useDismissible';
 import type {
@@ -22,13 +30,18 @@ import {
   diffViewStyle,
   dismissIssue,
   fixIssuesNow,
+  getFileReviewState,
   isFileViewed,
+  isProtectedBranch,
   jumpTarget,
   jumpToDiffLocation,
+  loadSingleFileDiff,
   markFileViewed,
   openIssueCount,
   queueIssueAsComment,
   removeDraftComment,
+  reviewSize,
+  reviewTab,
   sendDraftCommentsToAgent,
   sendImmediateFeedback,
   setJumpTarget,
@@ -43,6 +56,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconSend,
+  IconSidebar,
   IconTrash,
 } from './Icons';
 
@@ -70,6 +84,7 @@ export function LocalDiffView() {
     Record<string, boolean>
   >({});
   const [fileFilter, setFileFilter] = createSignal('');
+  const [railOpen, setRailOpen] = createSignal(true);
 
   let scrollContainerRef: HTMLDivElement | undefined;
 
@@ -280,6 +295,87 @@ export function LocalDiffView() {
       .length;
   });
 
+  const outdatedCount = createMemo(() => {
+    const id = activeAgentId();
+    if (!id) return 0;
+    return filteredDiffs().filter(
+      (f) => getFileReviewState(id, f) === 'outdated',
+    ).length;
+  });
+
+  const unreviewedCount = createMemo(
+    () => Math.max(0, totals().files - viewedCount()),
+  );
+
+  const showFileRail = createMemo(
+    () => reviewSize() !== 'normal' && railOpen() && activeDiffs().length > 0,
+  );
+
+  const railGroups = createMemo(() => {
+    const q = fileFilter().trim().toLowerCase();
+    const groups: {
+      targetId: string;
+      targetName: string;
+      targetBranch?: string;
+      items: { file: DiffFile; index: number }[];
+    }[] = [];
+    const byTarget = new Map<string, number>();
+
+    filteredDiffs().forEach((file, index) => {
+      if (q && !file.path.toLowerCase().includes(q)) return;
+      let gIdx = byTarget.get(file.targetId);
+      if (gIdx === undefined) {
+        gIdx = groups.length;
+        byTarget.set(file.targetId, gIdx);
+        groups.push({
+          targetId: file.targetId,
+          targetName: file.targetName,
+          targetBranch: file.targetBranch,
+          items: [],
+        });
+      }
+      groups[gIdx].items.push({ file, index });
+    });
+
+    return groups;
+  });
+
+  onMount(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || reviewTab() !== 'local') {
+        return;
+      }
+      const tgt = e.target;
+      if (
+        tgt instanceof HTMLElement &&
+        (tgt.tagName === 'INPUT' ||
+          tgt.tagName === 'TEXTAREA' ||
+          tgt.isContentEditable ||
+          Boolean(tgt.closest('.xterm')))
+      ) {
+        return;
+      }
+      const list = filteredDiffs();
+      if (list.length === 0) return;
+      if (e.key === 'j') {
+        e.preventDefault();
+        goToChange(currentIndex() + 1);
+      } else if (e.key === 'k') {
+        e.preventDefault();
+        goToChange(currentIndex() - 1);
+      } else if (e.key === 'v') {
+        const file = activeFile();
+        const id = activeAgentId();
+        if (file && id) {
+          e.preventDefault();
+          toggleFileViewed(id, file.targetId, file.path);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+  });
+
   const progressPercent = createMemo(() => {
     const total = totals().files;
     if (total === 0) return 0;
@@ -449,6 +545,12 @@ export function LocalDiffView() {
     return id && file ? isFileViewed(id, file.targetId, file.path) : false;
   };
 
+  const activeFileReviewState = () => {
+    const id = activeAgentId();
+    const file = activeFile();
+    return id && file ? getFileReviewState(id, file) : 'unreviewed';
+  };
+
   const activeDockNote = () => {
     const file = activeFile();
     return file ? (changeNotes()[diffFileKey(file.targetId, file.path)] ?? '') : '';
@@ -461,55 +563,111 @@ export function LocalDiffView() {
     <div class="flex h-full flex-col min-h-0 bg-canvas">
       {/* Bar 2: Single Integrated File & Traversal Navigator (36px) */}
       <div class="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-canvas px-3">
-        {/* Left: Clickable File Checklist Trigger + Active File Issue Alert */}
-        <div class="relative flex items-center gap-1.5 min-w-0 flex-1" data-file-menu>
+        {/* Left: Readiness Summary (All mode) or Clickable File Checklist Trigger (Step mode) */}
+        <div class="relative flex items-center gap-2 min-w-0 flex-1" data-file-menu>
           <Show
-            when={activeFile()}
+            when={viewLayout() === 'step'}
             fallback={
-              <span class="text-xs text-fg-subtle">
-                No {diffMode() === 'working' ? 'uncommitted' : 'branch'} changes
-              </span>
+              <Show
+                when={filteredDiffs().length > 0}
+                fallback={
+                  <span class="text-xs text-fg-subtle">
+                    No {diffMode() === 'working' ? 'uncommitted' : 'branch'} changes
+                  </span>
+                }
+              >
+                <div class="flex items-center gap-2 min-w-0">
+                  <Show when={!showFileRail()}>
+                    <button
+                      type="button"
+                      aria-label="Open changed files checklist"
+                      aria-haspopup="menu"
+                      aria-expanded={fileMenuOpen()}
+                      onClick={() => setFileMenuOpen((v) => !v)}
+                      class="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-fg hover:border-border-strong transition cursor-pointer"
+                    >
+                      <span>{totals().files} files</span>
+                      <IconChevronDown class="h-3 w-3 text-fg-subtle" />
+                    </button>
+                  </Show>
+                  <Show when={showFileRail()}>
+                    <span class="text-xs font-medium text-fg tabular-nums">
+                      {totals().files} {totals().files === 1 ? 'file' : 'files'}
+                    </span>
+                  </Show>
+                  <Show
+                    when={outdatedCount() > 0}
+                    fallback={
+                      <Show
+                        when={unreviewedCount() > 0}
+                        fallback={
+                          <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[10.5px] font-medium text-ok">
+                            <IconCheck class="h-3 w-3" />
+                            <span>All reviewed</span>
+                          </span>
+                        }
+                      >
+                        <span class="rounded border border-border bg-surface px-1.5 py-0.5 text-[10.5px] text-fg-muted tabular-nums">
+                          {unreviewedCount()} to review
+                        </span>
+                      </Show>
+                    }
+                  >
+                    <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-medium text-warn tabular-nums">
+                      {outdatedCount()} updated
+                    </span>
+                  </Show>
+                </div>
+              </Show>
             }
           >
-            {(file) => {
-              const fKey = () => diffFileKey(file().targetId, file().path);
-              const statusMeta = () => FILE_STATUS_META[file().status];
-              const openSev = () => issueIndex().openSeverityByFile.get(fKey());
-              const fileIssues = () => activeFileOpenIssues();
+            <Show
+              when={activeFile()}
+              fallback={
+                <span class="text-xs text-fg-subtle">
+                  No {diffMode() === 'working' ? 'uncommitted' : 'branch'} changes
+                </span>
+              }
+            >
+              {(file) => {
+                const fKey = () => diffFileKey(file().targetId, file().path);
+                const statusMeta = () => FILE_STATUS_META[file().status];
+                const openSev = () => issueIndex().openSeverityByFile.get(fKey());
+                const fileIssues = () => activeFileOpenIssues();
 
-              return (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Open changed files checklist"
-                    aria-haspopup="menu"
-                    aria-expanded={fileMenuOpen()}
-                    onClick={() => setFileMenuOpen((v) => !v)}
-                    title="Open changed files checklist"
-                    class="inline-flex max-w-full items-center gap-1.5 rounded px-1.5 py-1 hover:bg-surface-2 transition cursor-pointer min-w-0"
-                  >
-                    <span
-                      class={`font-mono-code text-[11px] font-semibold shrink-0 ${statusMeta().textClass}`}
+                return (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Open changed files checklist"
+                      aria-haspopup="menu"
+                      aria-expanded={fileMenuOpen()}
+                      onClick={() => setFileMenuOpen((v) => !v)}
+                      title="Open changed files checklist"
+                      class="inline-flex max-w-full items-center gap-1.5 rounded px-1.5 py-1 hover:bg-surface-2 transition cursor-pointer min-w-0"
                     >
-                      {statusMeta().label}
-                    </span>
-                    <Show when={openSev()}>
-                      {(sev) => (
-                        <span
-                          class={`h-1.5 w-1.5 shrink-0 rounded-full ${ISSUE_SEVERITY_META[sev()].dot}`}
-                        />
-                      )}
-                    </Show>
-                    <Show when={isMultiTarget()}>
-                      <span class="shrink-0 font-mono-code text-[11px] text-fg-subtle">
-                        {file().targetName} /
+                      <span
+                        class={`font-mono-code text-[11px] font-semibold shrink-0 ${statusMeta().textClass}`}
+                      >
+                        {statusMeta().label}
                       </span>
-                    </Show>
-                    <span class="truncate font-mono-code text-xs text-fg">
-                      {file().path}
-                    </span>
-                    <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
-                  </button>
+                      <Show when={openSev()}>
+                        {(sev) => (
+                          <span
+                            class={`h-1.5 w-1.5 shrink-0 rounded-full ${ISSUE_SEVERITY_META[sev()].dot}`}
+                          />
+                        )}
+                      </Show>
+                      <Show when={isMultiTarget()}>
+                        <span class="shrink-0 font-mono-code text-[11px] text-fg-subtle">
+                          {file().targetName} /
+                        </span>
+                      </Show>
+                      <span class="truncate font-mono-code text-xs text-fg">
+                        {file().path}
+                      </span>
+                      <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
+                    </button>
 
                   <Show when={fileIssues().length > 0 && openSev()}>
                     {(sev) => {
@@ -544,6 +702,7 @@ export function LocalDiffView() {
                 </>
               );
             }}
+          </Show>
           </Show>
 
           {/* File Tree Checklist Popover */}
@@ -685,7 +844,7 @@ export function LocalDiffView() {
           </Show>
         </div>
 
-        {/* Right: Stats, Viewed toggle, Stepper, Step/All */}
+        {/* Right: Stats, Viewed toggle, Stepper, Rail, Collapse, Step/All */}
         <div class="flex items-center gap-2 shrink-0">
           <Show when={activeDiffUpdatedLabel()}>
             {(label) => (
@@ -714,9 +873,18 @@ export function LocalDiffView() {
                   <span class="text-ok">+{file().additions}</span>
                   <span class="text-danger">-{file().deletions}</span>
                 </div>
+                <Show when={activeFileReviewState() === 'outdated'}>
+                  <span
+                    title="Changed since you last marked this file viewed"
+                    class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10px] font-medium text-warn"
+                  >
+                    Updated
+                  </span>
+                </Show>
                 <button
                   type="button"
                   aria-pressed={activeFileViewed()}
+                  title="Mark file viewed (v)"
                   onClick={() => {
                     const id = activeAgentId();
                     if (id) toggleFileViewed(id, file().targetId, file().path);
@@ -724,22 +892,30 @@ export function LocalDiffView() {
                   class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition cursor-pointer ${
                     activeFileViewed()
                       ? 'border-ok-border bg-ok-bg text-ok'
-                      : 'border-border bg-surface text-fg-muted hover:text-fg'
+                      : activeFileReviewState() === 'outdated'
+                        ? 'border-warn-border bg-warn-bg text-warn hover:brightness-110'
+                        : 'border-border bg-surface text-fg-muted hover:text-fg'
                   }`}
                 >
                   <IconCheck class="h-3 w-3" />
-                  <span>{activeFileViewed() ? 'Viewed' : 'Mark viewed'}</span>
+                  <span>
+                    {activeFileViewed()
+                      ? 'Viewed'
+                      : activeFileReviewState() === 'outdated'
+                        ? 'Re-verify'
+                        : 'Mark viewed'}
+                  </span>
                 </button>
               </>
             )}
           </Show>
 
-          <Show when={filteredDiffs().length > 0}>
+          <Show when={viewLayout() === 'step' && filteredDiffs().length > 0}>
             <div class="flex items-center gap-0.5 rounded border border-border bg-surface px-1 py-0.5">
               <button
                 type="button"
                 aria-label="Previous change"
-                title="Previous change"
+                title="Previous change (k)"
                 disabled={currentIndex() === 0}
                 onClick={() => goToChange(currentIndex() - 1)}
                 class="rounded p-0.5 text-fg-muted hover:bg-surface-2 hover:text-fg disabled:opacity-30 cursor-pointer"
@@ -752,7 +928,7 @@ export function LocalDiffView() {
               <button
                 type="button"
                 aria-label="Next change"
-                title="Next change"
+                title="Next change (j)"
                 disabled={currentIndex() >= filteredDiffs().length - 1}
                 onClick={() => goToChange(currentIndex() + 1)}
                 class="rounded p-0.5 text-fg-muted hover:bg-surface-2 hover:text-fg disabled:opacity-30 cursor-pointer"
@@ -760,6 +936,23 @@ export function LocalDiffView() {
                 <IconChevronRight class="h-3 w-3" />
               </button>
             </div>
+          </Show>
+
+          <Show when={reviewSize() !== 'normal' && activeDiffs().length > 0}>
+            <button
+              type="button"
+              aria-label="Toggle file list rail"
+              aria-pressed={showFileRail()}
+              title="Toggle file list rail"
+              onClick={() => setRailOpen((v) => !v)}
+              class={`rounded p-1 transition cursor-pointer ${
+                showFileRail()
+                  ? 'bg-surface-2 text-fg'
+                  : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+              }`}
+            >
+              <IconSidebar class="h-3.5 w-3.5" />
+            </button>
           </Show>
 
           <Show when={viewLayout() === 'all' && filteredDiffs().length > 0}>
@@ -802,40 +995,202 @@ export function LocalDiffView() {
         />
       </div>
 
-      {/* Full-Bleed Diff Canvas */}
-      <div
-        ref={scrollContainerRef}
-        class="flex-1 min-h-0 overflow-y-auto select-text"
-      >
-        <Show
-          when={visibleFiles().length > 0}
-          fallback={
-            <div class="m-4 rounded-md border border-dashed border-border p-8 text-center text-xs text-fg-subtle">
-              No {diffMode() === 'working' ? 'uncommitted' : 'branch'} changes
-              for this selection.
-            </div>
-          }
-        >
-          <For each={visibleFiles()}>
-            {(file) => {
-              const compositeKey = () => diffFileKey(file.targetId, file.path);
-              const isLastChange = () =>
-                currentIndex() >= filteredDiffs().length - 1;
-              const showNextAction = () =>
-                viewLayout() === 'step' && !isLastChange();
+      {/* Two-Column Body: Persistent Grouped File Rail (Wide/Full) + Diff Canvas */}
+      <div class="flex flex-1 min-h-0">
+        <Show when={showFileRail()}>
+          <aside
+            aria-label="Changed files rail"
+            class="flex w-56 shrink-0 flex-col border-r border-border bg-surface/40 min-h-0"
+          >
+            <Show when={activeDiffs().length >= 5}>
+              <div class="border-b border-border p-2">
+                <input
+                  type="text"
+                  value={fileFilter()}
+                  onInput={(e) => setFileFilter(e.currentTarget.value)}
+                  placeholder="Filter files..."
+                  class="w-full rounded border border-border bg-canvas px-2 py-1 text-[11px] text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+                />
+              </div>
+            </Show>
 
-              return (
-                <DiffFileCard
-                  file={file}
-                  compositeKey={compositeKey()}
-                  viewStyle={diffViewStyle()}
-                  hideHeader={viewLayout() === 'step'}
-                  hideComposer={viewLayout() === 'step'}
-                  collapsed={
-                    viewLayout() === 'all' && isFileCollapsed(compositeKey())
-                  }
-                  onToggleCollapsed={() => toggleFileCollapsed(compositeKey())}
-                  isMultiTarget={isMultiTarget()}
+            <div class="flex-1 min-h-0 overflow-y-auto divide-y divide-border/70">
+              <For each={railGroups()}>
+                {(group) => {
+                  const protectedGrp = () =>
+                    isProtectedBranch(group.targetBranch);
+                  return (
+                    <div class="py-1.5">
+                      <div class="flex items-center justify-between gap-1.5 px-2.5 py-1 text-[10.5px]">
+                        <span
+                          title={group.targetName}
+                          class="truncate font-medium text-fg-muted"
+                        >
+                          {group.targetName}
+                        </span>
+                        <Show when={group.targetBranch}>
+                          <span
+                            class={`shrink-0 rounded border px-1 font-mono-code text-[9.5px] ${
+                              protectedGrp()
+                                ? 'border-warn-border bg-warn-bg text-warn'
+                                : 'border-border bg-canvas text-fg-subtle'
+                            }`}
+                          >
+                            {group.targetBranch}
+                          </span>
+                        </Show>
+                      </div>
+
+                      <div class="space-y-0.5 px-1.5">
+                        <For each={group.items}>
+                          {({ file, index }) => {
+                            const fKey = () =>
+                              diffFileKey(file.targetId, file.path);
+                            const isCurrent = () => currentIndex() === index;
+                            const rState = () => {
+                              const id = activeAgentId();
+                              return id
+                                ? getFileReviewState(id, file)
+                                : 'unreviewed';
+                            };
+                            const openSev = () =>
+                              issueIndex().openSeverityByFile.get(fKey());
+                            const queued = () =>
+                              commentIndex().countByFile.get(fKey()) ?? 0;
+                            const slash = file.path.lastIndexOf('/');
+                            const fileName =
+                              slash === -1
+                                ? file.path
+                                : file.path.slice(slash + 1);
+                            const dirName =
+                              slash === -1 ? '' : file.path.slice(0, slash);
+
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => goToChange(index)}
+                                title={file.path}
+                                class={`group flex w-full items-start justify-between gap-1.5 rounded px-2 py-1.5 text-left transition cursor-pointer ${
+                                  isCurrent()
+                                    ? 'bg-surface-2 text-fg'
+                                    : rState() === 'viewed'
+                                      ? 'text-fg-subtle hover:bg-surface-2/60 hover:text-fg-muted'
+                                      : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
+                                }`}
+                              >
+                                <div class="flex items-start gap-1.5 min-w-0">
+                                  <span
+                                    class={`mt-0.5 font-mono-code text-[10px] font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
+                                  >
+                                    {FILE_STATUS_META[file.status].label}
+                                  </span>
+                                  <div class="min-w-0">
+                                    <div class="truncate font-mono-code text-[11px] font-medium">
+                                      {fileName}
+                                    </div>
+                                    <Show when={dirName}>
+                                      <div class="truncate font-mono-code text-[9.5px] text-fg-subtle">
+                                        {dirName}
+                                      </div>
+                                    </Show>
+                                  </div>
+                                </div>
+
+                                <div class="flex items-center gap-1 shrink-0 pt-0.5">
+                                  <Show when={openSev()}>
+                                    {(sev) => (
+                                      <span
+                                        class={`h-1.5 w-1.5 rounded-full ${ISSUE_SEVERITY_META[sev()].dot}`}
+                                      />
+                                    )}
+                                  </Show>
+                                  <Show when={queued() > 0}>
+                                    <span class="rounded bg-primary-bg px-1 text-[9.5px] font-semibold text-primary-fg tabular-nums">
+                                      {queued()}
+                                    </span>
+                                  </Show>
+                                  <Show
+                                    when={rState() === 'viewed'}
+                                    fallback={
+                                      <span
+                                        title={
+                                          rState() === 'outdated'
+                                            ? 'Changed since viewed'
+                                            : 'Unreviewed'
+                                        }
+                                        class={`h-1.5 w-1.5 rounded-full ${
+                                          rState() === 'outdated'
+                                            ? 'bg-warn'
+                                            : 'bg-accent'
+                                        }`}
+                                      />
+                                    }
+                                  >
+                                    <IconCheck class="h-3 w-3 text-ok" />
+                                  </Show>
+                                </div>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </aside>
+        </Show>
+
+        {/* Diff Canvas */}
+        <div
+          ref={scrollContainerRef}
+          class="flex-1 min-w-0 overflow-y-auto select-text"
+        >
+          <Show
+            when={visibleFiles().length > 0}
+            fallback={
+              <div class="m-4 rounded-md border border-dashed border-border p-8 text-center text-xs text-fg-subtle">
+                No {diffMode() === 'working' ? 'uncommitted' : 'branch'} changes
+                made by this session yet.
+              </div>
+            }
+          >
+            <div class={viewLayout() === 'all' ? 'p-3 space-y-3' : ''}>
+              <For each={visibleFiles()}>
+                {(file) => {
+                  const compositeKey = () => diffFileKey(file.targetId, file.path);
+                  const isLastChange = () =>
+                    currentIndex() >= filteredDiffs().length - 1;
+                  const showNextAction = () =>
+                    viewLayout() === 'step' && !isLastChange();
+                  const fileReviewState = () => {
+                    const id = activeAgentId();
+                    return id ? getFileReviewState(id, file) : 'unreviewed';
+                  };
+
+                  return (
+                    <DiffFileCard
+                      file={file}
+                      compositeKey={compositeKey()}
+                      viewStyle={diffViewStyle()}
+                      hideHeader={viewLayout() === 'step'}
+                      hideComposer={viewLayout() === 'step'}
+                      cardFramed={viewLayout() === 'all'}
+                      reviewState={fileReviewState()}
+                      collapsed={
+                        viewLayout() === 'all' && isFileCollapsed(compositeKey())
+                      }
+                      onToggleCollapsed={() =>
+                        toggleFileCollapsed(compositeKey())
+                      }
+                      onLoadDiff={async () => {
+                        const id = activeAgentId();
+                        if (id) {
+                          await loadSingleFileDiff(id, file.targetId, file.path);
+                        }
+                      }}
+                      isMultiTarget={isMultiTarget()}
                   viewed={(() => {
                     const id = activeAgentId();
                     return id
@@ -878,7 +1233,9 @@ export function LocalDiffView() {
               );
             }}
           </For>
-        </Show>
+            </div>
+          </Show>
+        </div>
       </div>
 
       {/* Unified Bottom Review Dock */}
@@ -992,16 +1349,28 @@ export function LocalDiffView() {
 
         {/* Slim h-9 Status & Batch Send Row */}
         <div class="flex h-9 items-center justify-between gap-3 px-3">
-          <div class="flex items-center gap-2.5 text-[11px] min-w-0">
-            <span
-              class={`tabular-nums ${
-                totals().files > 0 && viewedCount() === totals().files
-                  ? 'text-ok'
-                  : 'text-fg-subtle'
-              }`}
+          <div class="flex items-center gap-2 text-[11px] min-w-0">
+            <Show
+              when={totals().files > 0 && viewedCount() === totals().files}
+              fallback={
+                <span class="inline-flex items-center gap-1.5 tabular-nums text-fg-muted">
+                  <span>
+                    {viewedCount()}/{totals().files} reviewed
+                  </span>
+                </span>
+              }
             >
-              Reviewed {viewedCount()}/{totals().files}
-            </span>
+              <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[10.5px] font-medium text-ok tabular-nums">
+                <IconCheck class="h-3 w-3" />
+                <span>All reviewed</span>
+              </span>
+            </Show>
+
+            <Show when={outdatedCount() > 0}>
+              <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-medium text-warn tabular-nums">
+                {outdatedCount()} updated
+              </span>
+            </Show>
 
             <Show when={openIssueCount() > 0}>
               <button

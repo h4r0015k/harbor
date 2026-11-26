@@ -77,6 +77,11 @@ export interface DiffFile {
   status: 'modified' | 'added' | 'deleted' | 'renamed';
   additions: number;
   deletions: number;
+  binary?: boolean;
+  generated?: boolean;
+  tooLarge?: boolean;
+  truncated?: boolean;
+  omittedLines?: number;
   hunks: DiffHunk[];
 }
 

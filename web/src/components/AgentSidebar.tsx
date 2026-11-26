@@ -7,7 +7,10 @@ import {
   archiveAgent,
   cycleTheme,
   getAgentPlacement,
+  getAgentReviewSummary,
   getAgentStats,
+  getPrimaryDisplayTargets,
+  isProtectedBranch,
   needsAttentionCount,
   renameAgent,
   selectAgent,
@@ -249,10 +252,18 @@ export function AgentSidebar() {
                   const isSelected = () => activeAgentId() === agent.id;
                   const meta = () => AGENT_STATUS_META[agent.status];
                   const stats = () => getAgentStats(agent);
-                  const primaryTarget = () => agent.targets[0];
-                  const isMultiTarget = () => agent.targets.length > 1;
+                  const displayTargets = () => getPrimaryDisplayTargets(agent);
+                  const primaryTarget = () => displayTargets()[0];
+                  const isMultiTarget = () => displayTargets().length > 1;
                   const targetSummary = () =>
-                    agent.targets.map((t) => t.name).join(', ');
+                    displayTargets()
+                      .map((t) => t.name)
+                      .join(', ');
+                  const protectedDirty = () =>
+                    displayTargets().find(
+                      (t) => t.filesChanged > 0 && isProtectedBranch(t.branch),
+                    );
+                  const reviewSummary = () => getAgentReviewSummary(agent.id);
                   const multiBadge = () => {
                     if (terminalLayout() !== 'multi') return null;
                     const place = getAgentPlacement(agent.id);
@@ -337,8 +348,19 @@ export function AgentSidebar() {
                                     {targetSummary()}
                                   </span>
                                   <span class="shrink-0 rounded border border-border bg-canvas px-1 text-[10px] text-fg-subtle tabular-nums">
-                                    {agent.targets.length}
+                                    {displayTargets().length}
                                   </span>
+                                </Show>
+
+                                <Show when={protectedDirty()}>
+                                  {(pt) => (
+                                    <span
+                                      title={`Editing directly on ${pt().branch}`}
+                                      class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[9.5px] text-warn"
+                                    >
+                                      {pt().branch}
+                                    </span>
+                                  )}
                                 </Show>
 
                                 <For each={stats().prNumbers}>
@@ -360,11 +382,46 @@ export function AgentSidebar() {
                               </div>
                             </div>
 
-                            {/* Row 3: only shown when agent is waiting for input */}
+                            {/* Row 3: high-signal attention strip */}
                             <Show
                               when={
                                 agent.status === 'needs_attention' &&
                                 agent.statusDetail
+                              }
+                              fallback={
+                                <Show
+                                  when={reviewSummary().outdated > 0}
+                                  fallback={
+                                    <Show
+                                      when={reviewSummary().openIssues > 0}
+                                      fallback={
+                                        <Show
+                                          when={reviewSummary().unreviewed > 0}
+                                        >
+                                          <p class="mt-1 pl-3.5 text-[10.5px] text-fg-muted">
+                                            {reviewSummary().unreviewed}{' '}
+                                            unreviewed file
+                                            {reviewSummary().unreviewed > 1
+                                              ? 's'
+                                              : ''}
+                                          </p>
+                                        </Show>
+                                      }
+                                    >
+                                      <p class="mt-1 pl-3.5 text-[10.5px] text-warn">
+                                        {reviewSummary().openIssues} open issue
+                                        {reviewSummary().openIssues > 1
+                                          ? 's'
+                                          : ''}
+                                      </p>
+                                    </Show>
+                                  }
+                                >
+                                  <p class="mt-1 pl-3.5 text-[10.5px] text-warn">
+                                    {reviewSummary().outdated} changed since
+                                    viewed
+                                  </p>
+                                </Show>
                               }
                             >
                               <p class="mt-1.5 pl-3.5 line-clamp-2 text-[11px] leading-snug text-warn">
