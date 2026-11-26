@@ -30,7 +30,7 @@ func defaultDataPath() string {
 }
 
 func refreshAgentDiff(ctx context.Context, st *store.Store, broker *events.Broker, agent model.Agent, publishDiff bool) {
-	files, hasReal, branches := git.CollectAgentDiffs(ctx, agent, model.DiffModeWorking)
+	files, hasReal, branches := git.CollectAgentDiffs(ctx, agent, model.DiffModeWorking, model.DiffScopeSession)
 	if !hasReal {
 		return
 	}

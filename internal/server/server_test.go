@@ -43,20 +43,32 @@ func runGitForTest(t *testing.T, dir string, args ...string) {
 }
 
 func TestLiveGitDiffEndpoint(t *testing.T) {
-	repoDir := t.TempDir()
+	workspace := t.TempDir()
+	repoDir := filepath.Join(workspace, "app")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir repoDir: %v", err)
+	}
 	runGitForTest(t, repoDir, "init")
 	runGitForTest(t, repoDir, "config", "user.email", "test@example.com")
 	runGitForTest(t, repoDir, "config", "user.name", "Test")
 
-	filePath := filepath.Join(repoDir, "main.go")
-	if err := os.WriteFile(filePath, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
-		t.Fatalf("write initial file: %v", err)
+	mainPath := filepath.Join(repoDir, "main.go")
+	otherPath := filepath.Join(repoDir, "other.go")
+	if err := os.WriteFile(mainPath, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write initial main.go: %v", err)
 	}
-	runGitForTest(t, repoDir, "add", "main.go")
+	if err := os.WriteFile(otherPath, []byte("package main\nfunc other() {}\n"), 0o644); err != nil {
+		t.Fatalf("write initial other.go: %v", err)
+	}
+	runGitForTest(t, repoDir, "add", ".")
 	runGitForTest(t, repoDir, "commit", "-m", "init")
 
-	if err := os.WriteFile(filePath, []byte("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"), 0o644); err != nil {
-		t.Fatalf("write modified file: %v", err)
+	// Pre-existing dirty change in other.go should NOT leak into an untouched session
+	if err := os.WriteFile(otherPath, []byte("package main\nfunc other() { _ = 1 }\n"), 0o644); err != nil {
+		t.Fatalf("dirty other.go: %v", err)
+	}
+	if err := os.WriteFile(mainPath, []byte("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"), 0o644); err != nil {
+		t.Fatalf("write modified main.go: %v", err)
 	}
 
 	srv, _ := newTestServer(t, "")
@@ -88,41 +100,284 @@ func TestLiveGitDiffEndpoint(t *testing.T) {
 		t.Fatalf("POST /api/agents status = %d, want 201", resp.StatusCode)
 	}
 
+	// 1. Before any hook/MCP touch, session diff is empty (no pre-existing dirty leak)
 	diffResp, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff?mode=working")
 	if err != nil {
-		t.Fatalf("GET diff: %v", err)
+		t.Fatalf("GET session diff: %v", err)
 	}
-	defer diffResp.Body.Close()
-	if diffResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET diff status = %d, want 200", diffResp.StatusCode)
+	var emptyFiles []model.DiffFile
+	if err := json.NewDecoder(diffResp.Body).Decode(&emptyFiles); err != nil {
+		diffResp.Body.Close()
+		t.Fatalf("decode empty diff: %v", err)
+	}
+	diffResp.Body.Close()
+	if len(emptyFiles) != 0 {
+		t.Fatalf("expected 0 session diffs before touches, got %+v", emptyFiles)
 	}
 
+	// Workspace scope still returns both dirty files when explicitly requested
+	wsResp, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff?mode=working&scope=workspace")
+	if err != nil {
+		t.Fatalf("GET workspace diff: %v", err)
+	}
+	var wsFiles []model.DiffFile
+	if err := json.NewDecoder(wsResp.Body).Decode(&wsFiles); err != nil {
+		wsResp.Body.Close()
+		t.Fatalf("decode workspace diff: %v", err)
+	}
+	wsResp.Body.Close()
+	if len(wsFiles) != 2 {
+		t.Fatalf("expected 2 workspace diffs, got %d (%+v)", len(wsFiles), wsFiles)
+	}
+
+	// 2. PostToolUse (Edit) records main.go -> session diff returns ONLY main.go
+	editHookBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PostToolUse",
+		"tool_name":       "Edit",
+		"cwd":             repoDir,
+		"tool_input":      map[string]any{"file_path": mainPath},
+	})
+	hookResp, err := http.Post(ts.URL+"/api/hooks/"+created.ID, "application/json", bytes.NewReader(editHookBody))
+	if err != nil {
+		t.Fatalf("POST edit hook: %v", err)
+	}
+	hookResp.Body.Close()
+	if hookResp.StatusCode != http.StatusOK {
+		t.Fatalf("hook status = %d, want 200", hookResp.StatusCode)
+	}
+
+	diffResp2, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff?mode=working")
+	if err != nil {
+		t.Fatalf("GET diff after edit hook: %v", err)
+	}
 	var files []model.DiffFile
-	if err := json.NewDecoder(diffResp.Body).Decode(&files); err != nil {
+	if err := json.NewDecoder(diffResp2.Body).Decode(&files); err != nil {
+		diffResp2.Body.Close()
 		t.Fatalf("decode diff files: %v", err)
 	}
-	if len(files) != 1 {
-		t.Fatalf("len(files) = %d, want 1 (%+v)", len(files), files)
-	}
-	if files[0].Path != "main.go" || files[0].Additions == 0 {
-		t.Fatalf("unexpected diff file: %+v", files[0])
+	diffResp2.Body.Close()
+	if len(files) != 1 || files[0].Path != "main.go" || files[0].Additions == 0 {
+		t.Fatalf("expected only main.go in session diff, got %+v", files)
 	}
 
+	// Target stats reflect ONLY main.go
 	agentsResp, err := http.Get(ts.URL + "/api/agents")
 	if err != nil {
 		t.Fatalf("GET /api/agents: %v", err)
 	}
-	defer agentsResp.Body.Close()
 	var agents []model.Agent
 	if err := json.NewDecoder(agentsResp.Body).Decode(&agents); err != nil {
+		agentsResp.Body.Close()
 		t.Fatalf("decode agents: %v", err)
 	}
-	if len(agents) != 1 || len(agents[0].Targets) != 1 {
-		t.Fatalf("unexpected agents payload: %+v", agents)
-	}
+	agentsResp.Body.Close()
 	tgt := agents[0].Targets[0]
 	if tgt.FilesChanged != 1 || tgt.Additions != files[0].Additions {
-		t.Fatalf("target stats not updated: %+v (diff additions=%d)", tgt, files[0].Additions)
+		t.Fatalf("target stats not updated cleanly: %+v (diff additions=%d)", tgt, files[0].Additions)
+	}
+
+	// 3. Single-file endpoint loads main.go on demand
+	singleResp, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff/file?targetId=" + tgt.ID + "&path=main.go&mode=working")
+	if err != nil {
+		t.Fatalf("GET single diff: %v", err)
+	}
+	var singleFile model.DiffFile
+	if err := json.NewDecoder(singleResp.Body).Decode(&singleFile); err != nil {
+		singleResp.Body.Close()
+		t.Fatalf("decode single diff: %v", err)
+	}
+	singleResp.Body.Close()
+	if singleFile.Path != "main.go" || len(singleFile.Hunks) == 0 {
+		t.Fatalf("unexpected single file diff: %+v", singleFile)
+	}
+
+	// 4. PreToolUse(Bash) -> create new script file -> PostToolUse(Bash) attributes ONLY bash-gen.txt (still ignores other.go)
+	preBashBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PreToolUse",
+		"tool_name":       "Bash",
+		"tool_use_id":     "tu-bash-1",
+		"cwd":             repoDir,
+	})
+	preResp, err := http.Post(ts.URL+"/api/hooks/"+created.ID, "application/json", bytes.NewReader(preBashBody))
+	if err != nil {
+		t.Fatalf("POST pre bash hook: %v", err)
+	}
+	preResp.Body.Close()
+
+	if err := os.WriteFile(filepath.Join(repoDir, "bash-gen.txt"), []byte("generated\n"), 0o644); err != nil {
+		t.Fatalf("write bash-gen.txt: %v", err)
+	}
+
+	postBashBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PostToolUse",
+		"tool_name":       "Bash",
+		"tool_use_id":     "tu-bash-1",
+		"cwd":             repoDir,
+	})
+	postResp, err := http.Post(ts.URL+"/api/hooks/"+created.ID, "application/json", bytes.NewReader(postBashBody))
+	if err != nil {
+		t.Fatalf("POST post bash hook: %v", err)
+	}
+	postResp.Body.Close()
+
+	diffResp3, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff?mode=working")
+	if err != nil {
+		t.Fatalf("GET diff after bash hook: %v", err)
+	}
+	var afterBashFiles []model.DiffFile
+	if err := json.NewDecoder(diffResp3.Body).Decode(&afterBashFiles); err != nil {
+		diffResp3.Body.Close()
+		t.Fatalf("decode diff after bash: %v", err)
+	}
+	diffResp3.Body.Close()
+	if len(afterBashFiles) != 2 {
+		t.Fatalf("expected main.go + bash-gen.txt, got %+v", afterBashFiles)
+	}
+
+	// 5. MCP POST /mcp/agents/{id} harbor_report_changes attaches an external repo
+	extRepo := filepath.Join(workspace, "external")
+	if err := os.MkdirAll(extRepo, 0o755); err != nil {
+		t.Fatalf("mkdir extRepo: %v", err)
+	}
+	runGitForTest(t, extRepo, "init")
+	runGitForTest(t, extRepo, "config", "user.email", "test@example.com")
+	runGitForTest(t, extRepo, "config", "user.name", "Test")
+	extFile := filepath.Join(extRepo, "ext.txt")
+	if err := os.WriteFile(extFile, []byte("v1\n"), 0o644); err != nil {
+		t.Fatalf("write extFile: %v", err)
+	}
+	runGitForTest(t, extRepo, "add", ".")
+	runGitForTest(t, extRepo, "commit", "-m", "init")
+	if err := os.WriteFile(extFile, []byte("v2\n"), 0o644); err != nil {
+		t.Fatalf("modify extFile: %v", err)
+	}
+
+	mcpBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      10,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "harbor_report_changes",
+			"arguments": map[string]any{"paths": []string{extFile}},
+		},
+	})
+	mcpResp, err := http.Post(ts.URL+"/mcp/agents/"+created.ID, "application/json", bytes.NewReader(mcpBody))
+	if err != nil {
+		t.Fatalf("POST mcp harbor_report_changes: %v", err)
+	}
+	mcpResp.Body.Close()
+	if mcpResp.StatusCode != http.StatusOK {
+		t.Fatalf("mcp status = %d, want 200", mcpResp.StatusCode)
+	}
+
+	diffResp4, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff?mode=working")
+	if err != nil {
+		t.Fatalf("GET diff after mcp report: %v", err)
+	}
+	var multiRepoFiles []model.DiffFile
+	if err := json.NewDecoder(diffResp4.Body).Decode(&multiRepoFiles); err != nil {
+		diffResp4.Body.Close()
+		t.Fatalf("decode multiRepoFiles: %v", err)
+	}
+	diffResp4.Body.Close()
+	if len(multiRepoFiles) != 3 {
+		t.Fatalf("expected 3 session diffs (main.go, bash-gen.txt, ext.txt), got %d (%+v)", len(multiRepoFiles), multiRepoFiles)
+	}
+}
+
+func TestContainerBashWorktreeDeltaHook(t *testing.T) {
+	container := t.TempDir()
+	dirtySibling := filepath.Join(container, "dirty-sibling")
+	restapi := filepath.Join(container, "restapi")
+	for _, dir := range []string{dirtySibling, restapi} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		runGitForTest(t, dir, "init")
+		runGitForTest(t, dir, "config", "user.email", "test@example.com")
+		runGitForTest(t, dir, "config", "user.name", "Test")
+	}
+
+	if err := os.WriteFile(filepath.Join(dirtySibling, "old.txt"), []byte("clean\n"), 0o644); err != nil {
+		t.Fatalf("write sibling file: %v", err)
+	}
+	runGitForTest(t, dirtySibling, "add", ".")
+	runGitForTest(t, dirtySibling, "commit", "-m", "init")
+	if err := os.WriteFile(filepath.Join(dirtySibling, "old.txt"), []byte("pre-existing dirty\n"), 0o644); err != nil {
+		t.Fatalf("dirty sibling file: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(restapi, "README.md"), []byte("# restapi\n"), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+	runGitForTest(t, restapi, "add", ".")
+	runGitForTest(t, restapi, "commit", "-m", "init")
+
+	srv, _ := newTestServer(t, "")
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	createBody, _ := json.Marshal(map[string]any{
+		"name": "container-agent",
+		"cwd":  container,
+		"targets": []map[string]any{
+			{"name": "dev", "path": container, "kind": "folder"},
+		},
+	})
+	resp, err := http.Post(ts.URL+"/api/agents", "application/json", bytes.NewReader(createBody))
+	if err != nil {
+		t.Fatalf("POST /api/agents: %v", err)
+	}
+	var created model.Agent
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode agent: %v", err)
+	}
+	resp.Body.Close()
+
+	// Fire PreToolUse(Bash) from the container cwd (not itself a git repo)
+	preBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PreToolUse",
+		"tool_name":       "Bash",
+		"tool_use_id":     "tu-wt-1",
+		"cwd":             container,
+	})
+	r1, err := http.Post(ts.URL+"/api/hooks/"+created.ID, "application/json", bytes.NewReader(preBody))
+	if err != nil {
+		t.Fatalf("POST PreToolUse: %v", err)
+	}
+	r1.Body.Close()
+
+	// Simulate Bash creating a new worktree inside container and editing README.md
+	wtDir := filepath.Join(container, "restapi-wt-dummy")
+	runGitForTest(t, restapi, "worktree", "add", "-b", "dummy-change", wtDir)
+	if err := os.WriteFile(filepath.Join(wtDir, "README.md"), []byte("# restapi\n\n"), 0o644); err != nil {
+		t.Fatalf("edit README.md in worktree: %v", err)
+	}
+
+	postBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PostToolUse",
+		"tool_name":       "Bash",
+		"tool_use_id":     "tu-wt-1",
+		"cwd":             container,
+	})
+	r2, err := http.Post(ts.URL+"/api/hooks/"+created.ID, "application/json", bytes.NewReader(postBody))
+	if err != nil {
+		t.Fatalf("POST PostToolUse: %v", err)
+	}
+	r2.Body.Close()
+
+	diffResp, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff?mode=working")
+	if err != nil {
+		t.Fatalf("GET session diff: %v", err)
+	}
+	defer diffResp.Body.Close()
+	var files []model.DiffFile
+	if err := json.NewDecoder(diffResp.Body).Decode(&files); err != nil {
+		t.Fatalf("decode session diff: %v", err)
+	}
+	if len(files) != 1 || files[0].Path != "README.md" {
+		t.Fatalf("expected only worktree README.md, got %+v", files)
 	}
 }
 

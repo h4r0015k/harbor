@@ -7,9 +7,11 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"harbor/internal/events"
+	"harbor/internal/mcp"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
 	"harbor/internal/watcher"
@@ -17,12 +19,22 @@ import (
 
 const maxRequestBodyBytes = 2 << 20 // 2 MiB
 
+type bashSnapEntry struct {
+	rootDir    string
+	extraRoots []string
+	repos      map[string]map[string]string
+	at         time.Time
+}
+
 type Server struct {
-	store   *store.Store
-	broker  *events.Broker
-	term    *terminal.Manager
-	watcher *watcher.Manager
-	mux     *http.ServeMux
+	store      *store.Store
+	broker     *events.Broker
+	term       *terminal.Manager
+	watcher    *watcher.Manager
+	mcpHandler *mcp.Handler
+	bashMu     sync.Mutex
+	bashSnaps  map[string]bashSnapEntry
+	mux        *http.ServeMux
 }
 
 func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *watcher.Manager) *Server {
@@ -30,12 +42,14 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 		term = terminal.NewManager(terminal.Options{})
 	}
 	s := &Server{
-		store:   st,
-		broker:  broker,
-		term:    term,
-		watcher: watch,
-		mux:     http.NewServeMux(),
+		store:     st,
+		broker:    broker,
+		term:      term,
+		watcher:   watch,
+		bashSnaps: make(map[string]bashSnapEntry),
+		mux:       http.NewServeMux(),
 	}
+	s.mcpHandler = mcp.NewHandler(st, broker, watch, s.refreshAgentDiff)
 	s.registerRoutes()
 	return s
 }
@@ -59,6 +73,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/agents/{id}/plan/steps/{stepId}", s.handleUpdatePlanStep)
 
 	s.mux.HandleFunc("GET /api/agents/{id}/diff", s.handleGetDiff)
+	s.mux.HandleFunc("GET /api/agents/{id}/diff/file", s.handleGetSingleFileDiff)
 
 	s.mux.HandleFunc("GET /api/agents/{id}/issues", s.handleGetIssues)
 	s.mux.HandleFunc("POST /api/agents/{id}/issues", s.handleRaiseIssues)
@@ -68,6 +83,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/feedback", s.handleSendFeedback)
 	s.mux.HandleFunc("GET /api/agents/{id}/prs", s.handleGetPRs)
 	s.mux.HandleFunc("POST /api/hooks/{id}", s.handleHook)
+
+	s.mux.Handle("/mcp/agents/{id}", s.mcpHandler)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

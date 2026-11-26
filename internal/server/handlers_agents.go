@@ -68,7 +68,7 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	if s.watcher != nil {
 		s.watcher.RemoveAgent(id)
 	}
-	s.term.CloseSession(id)
+	s.term.CleanupAgent(id)
 	if err := s.store.DeleteAgent(id); err != nil {
 		writeStoreError(w, err)
 		return

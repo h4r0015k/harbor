@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"harbor/internal/events"
@@ -93,8 +95,8 @@ func (s *Server) handleUpsertPlan(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if saved.Status == model.PlanStatusExecuting {
-		msg := fmt.Sprintf("Plan v%d (%s) approved. Execute the approved steps and report progress via harbor_update_plan_step.\r", saved.Version, saved.Title)
-		_ = s.term.Write(id, []byte(msg))
+		msg := fmt.Sprintf("Plan v%d (%s) approved. Execute the approved steps and report progress via harbor_update_plan_step.", saved.Version, saved.Title)
+		_ = s.term.SubmitPrompt(id, msg)
 	}
 	writeJSON(w, http.StatusOK, saved)
 }
@@ -131,7 +133,7 @@ func (s *Server) refreshAgentDiff(agentID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	files, hasReal, branches := git.CollectAgentDiffs(ctx, agent, model.DiffModeWorking)
+	files, hasReal, branches := git.CollectAgentDiffs(ctx, agent, model.DiffModeWorking, model.DiffScopeSession)
 	if !hasReal {
 		return
 	}
@@ -162,15 +164,27 @@ func (s *Server) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	rawScope := r.URL.Query().Get("scope")
+	scope := model.DiffScopeSession
+	if rawScope != "" {
+		switch model.DiffScope(rawScope) {
+		case model.DiffScopeSession, model.DiffScopeWorkspace:
+			scope = model.DiffScope(rawScope)
+		default:
+			writeError(w, http.StatusBadRequest, "scope must be session or workspace")
+			return
+		}
+	}
+
 	agent, ok := s.store.GetAgent(id)
 	if !ok {
 		writeError(w, http.StatusNotFound, "agent not found")
 		return
 	}
 
-	files, hasReal, branches := git.CollectAgentDiffs(r.Context(), agent, mode)
+	files, hasReal, branches := git.CollectAgentDiffs(r.Context(), agent, mode, scope)
 	if hasReal {
-		if mode == model.DiffModeWorking {
+		if mode == model.DiffModeWorking && scope == model.DiffScopeSession {
 			if updated, changed := s.store.UpdateTargetStats(id, files, branches); changed {
 				s.broker.Publish(events.Event{
 					Type:    "agent.updated",
@@ -192,6 +206,53 @@ func (s *Server) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, files)
+}
+
+func (s *Server) handleGetSingleFileDiff(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	targetID := r.URL.Query().Get("targetId")
+	reqPath := r.URL.Query().Get("path")
+	if strings.TrimSpace(reqPath) == "" {
+		writeError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+
+	rawMode := r.URL.Query().Get("mode")
+	mode := model.DiffModeWorking
+	if rawMode != "" {
+		switch model.DiffMode(rawMode) {
+		case model.DiffModeWorking, model.DiffModeBranch:
+			mode = model.DiffMode(rawMode)
+		default:
+			writeError(w, http.StatusBadRequest, "mode must be working or branch")
+			return
+		}
+	}
+
+	agent, ok := s.store.GetAgent(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found")
+		return
+	}
+
+	if file, found := git.CollectSingleFileDiff(r.Context(), agent, targetID, reqPath, mode); found {
+		writeJSON(w, http.StatusOK, file)
+		return
+	}
+
+	// Fallback to stored/demo diff entry if available
+	stored, err := s.store.GetDiff(id, mode)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	for _, f := range stored {
+		if (targetID == "" || f.TargetID == targetID) && f.Path == reqPath {
+			writeJSON(w, http.StatusOK, f)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "diff file not found")
 }
 
 func (s *Server) handleGetIssues(w http.ResponseWriter, r *http.Request) {
@@ -288,7 +349,7 @@ func (s *Server) handleSendFeedback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prompt := model.FormatFeedbackPrompt(payload.Items)
-	injected := s.term.Write(id, []byte(prompt+"\r")) == nil
+	injected := s.term.SubmitPrompt(id, prompt) == nil
 	if injected {
 		status := model.AgentStatusWorking
 		detail := fmt.Sprintf("Addressing %d review point(s)", len(payload.Items))
@@ -320,6 +381,28 @@ func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, prs)
 }
 
+func (s *Server) saveBashSnapshot(key string, entry bashSnapEntry) {
+	s.bashMu.Lock()
+	defer s.bashMu.Unlock()
+	cutoff := time.Now().Add(-10 * time.Minute)
+	for k, v := range s.bashSnaps {
+		if v.at.Before(cutoff) {
+			delete(s.bashSnaps, k)
+		}
+	}
+	s.bashSnaps[key] = entry
+}
+
+func (s *Server) popBashSnapshot(key string) (bashSnapEntry, bool) {
+	s.bashMu.Lock()
+	defer s.bashMu.Unlock()
+	entry, ok := s.bashSnaps[key]
+	if ok {
+		delete(s.bashSnaps, key)
+	}
+	return entry, ok
+}
+
 func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in model.HookEventInput
@@ -328,9 +411,126 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	curAgent, ok := s.store.GetAgent(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found")
+		return
+	}
+
 	eventName := in.Event
 	if eventName == "" {
 		eventName = in.HookEventName
+	}
+
+	hookCwd := strings.TrimSpace(in.Cwd)
+	if hookCwd == "" {
+		hookCwd = curAgent.Cwd
+	}
+
+	snapKey := id + ":bash"
+	if strings.TrimSpace(in.ToolUseID) != "" {
+		snapKey = id + ":" + strings.TrimSpace(in.ToolUseID)
+	}
+
+	extraRoots := make([]string, 0, len(curAgent.Targets)+len(curAgent.TouchedRepos))
+	for _, tgt := range curAgent.Targets {
+		if strings.TrimSpace(tgt.Path) != "" {
+			extraRoots = append(extraRoots, tgt.Path)
+		}
+	}
+	for root := range curAgent.TouchedRepos {
+		extraRoots = append(extraRoots, root)
+	}
+
+	targetAdded := false
+	touchUpdated := false
+	refreshDiff := false
+
+	switch eventName {
+	case "PreToolUse":
+		if strings.EqualFold(in.ToolName, "Bash") {
+			snaps := git.SnapshotWorkspaceDirty(r.Context(), hookCwd, extraRoots)
+			s.saveBashSnapshot(snapKey, bashSnapEntry{
+				rootDir:    hookCwd,
+				extraRoots: extraRoots,
+				repos:      snaps,
+				at:         time.Now(),
+			})
+		}
+
+	case "PostToolUse":
+		switch in.ToolName {
+		case "Edit", "Write", "MultiEdit", "NotebookEdit":
+			var args struct {
+				FilePath     string `json:"file_path"`
+				NotebookPath string `json:"notebook_path"`
+			}
+			_ = json.Unmarshal(in.ToolInput, &args)
+			editedPath := strings.TrimSpace(args.FilePath)
+			if editedPath == "" {
+				editedPath = strings.TrimSpace(args.NotebookPath)
+			}
+			if editedPath != "" {
+				if repoRoot, relPath, ok := git.ResolveRepoFile(editedPath, hookCwd); ok {
+					if updated, added, changed, err := s.store.RecordSessionTouch(id, repoRoot, relPath, relPath == ""); err == nil {
+						curAgent = updated
+						if added {
+							targetAdded = true
+						}
+						if changed {
+							touchUpdated = true
+						}
+						refreshDiff = true
+					}
+				}
+			}
+
+		case "Bash":
+			snap, ok := s.popBashSnapshot(snapKey)
+			if !ok && snapKey != id+":bash" {
+				snap, ok = s.popBashSnapshot(id + ":bash")
+			}
+			if ok {
+				after := git.SnapshotWorkspaceDirty(r.Context(), snap.rootDir, snap.extraRoots)
+				fileTouches, newRepos := git.DiffWorkspaceSnapshots(snap.repos, after)
+				for _, repoRoot := range newRepos {
+					if updated, added, changed, err := s.store.RecordSessionTouch(id, repoRoot, "", true); err == nil {
+						curAgent = updated
+						if added {
+							targetAdded = true
+						}
+						if changed {
+							touchUpdated = true
+						}
+					}
+				}
+				for repoRoot, relPaths := range fileTouches {
+					for _, rel := range relPaths {
+						if updated, added, changed, err := s.store.RecordSessionTouch(id, repoRoot, rel, false); err == nil {
+							curAgent = updated
+							if added {
+								targetAdded = true
+							}
+							if changed {
+								touchUpdated = true
+							}
+						}
+					}
+				}
+			}
+			refreshDiff = true
+		}
+
+	case "Stop":
+		refreshDiff = true
+	}
+
+	if eventName == "PreToolUse" || eventName == "PostToolUse" {
+		log.Printf("hook agent=%s event=%s tool=%s cwd=%q targetAdded=%v changed=%v", id, eventName, in.ToolName, hookCwd, targetAdded, touchUpdated)
+	}
+
+	if targetAdded && s.watcher != nil {
+		s.watcher.SyncAgent(curAgent)
 	}
 
 	status := in.Status
@@ -350,6 +550,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if detail == "" {
 		detail = in.Message
 	}
+	if detail == "" && eventName == "PostToolUse" && in.ToolName != "" {
+		detail = "Used " + in.ToolName
+	}
 	if detail != "" {
 		update.StatusDetail = &detail
 	}
@@ -360,10 +563,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.broker.Publish(events.Event{
-		Type:    "agent.updated",
-		AgentID: id,
-		Payload: agent,
-	})
+	if touchUpdated || agent.ID != "" {
+		s.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: id,
+			Payload: agent,
+		})
+	}
+	if refreshDiff {
+		go s.refreshAgentDiff(id)
+	}
 	writeJSON(w, http.StatusOK, agent)
 }
