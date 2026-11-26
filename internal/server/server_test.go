@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,7 +30,100 @@ func newTestServer(t *testing.T, dataPath string) (*Server, *store.Store) {
 	}
 	termMgr := terminal.NewManager(terminal.Options{Command: "/bin/sh"})
 	t.Cleanup(termMgr.CloseAll)
-	return New(st, events.NewBroker(), termMgr), st
+	return New(st, events.NewBroker(), termMgr, nil), st
+}
+
+func runGitForTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, out)
+	}
+}
+
+func TestLiveGitDiffEndpoint(t *testing.T) {
+	repoDir := t.TempDir()
+	runGitForTest(t, repoDir, "init")
+	runGitForTest(t, repoDir, "config", "user.email", "test@example.com")
+	runGitForTest(t, repoDir, "config", "user.name", "Test")
+
+	filePath := filepath.Join(repoDir, "main.go")
+	if err := os.WriteFile(filePath, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write initial file: %v", err)
+	}
+	runGitForTest(t, repoDir, "add", "main.go")
+	runGitForTest(t, repoDir, "commit", "-m", "init")
+
+	if err := os.WriteFile(filePath, []byte("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"), 0o644); err != nil {
+		t.Fatalf("write modified file: %v", err)
+	}
+
+	srv, _ := newTestServer(t, "")
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	createBody, err := json.Marshal(map[string]any{
+		"name": "live-diff-agent",
+		"cwd":  repoDir,
+		"targets": []map[string]any{
+			{"name": "repo", "path": repoDir, "kind": "repo"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal create request: %v", err)
+	}
+
+	resp, err := http.Post(ts.URL+"/api/agents", "application/json", bytes.NewReader(createBody))
+	if err != nil {
+		t.Fatalf("POST /api/agents: %v", err)
+	}
+	var created model.Agent
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode created agent: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/agents status = %d, want 201", resp.StatusCode)
+	}
+
+	diffResp, err := http.Get(ts.URL + "/api/agents/" + created.ID + "/diff?mode=working")
+	if err != nil {
+		t.Fatalf("GET diff: %v", err)
+	}
+	defer diffResp.Body.Close()
+	if diffResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET diff status = %d, want 200", diffResp.StatusCode)
+	}
+
+	var files []model.DiffFile
+	if err := json.NewDecoder(diffResp.Body).Decode(&files); err != nil {
+		t.Fatalf("decode diff files: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("len(files) = %d, want 1 (%+v)", len(files), files)
+	}
+	if files[0].Path != "main.go" || files[0].Additions == 0 {
+		t.Fatalf("unexpected diff file: %+v", files[0])
+	}
+
+	agentsResp, err := http.Get(ts.URL + "/api/agents")
+	if err != nil {
+		t.Fatalf("GET /api/agents: %v", err)
+	}
+	defer agentsResp.Body.Close()
+	var agents []model.Agent
+	if err := json.NewDecoder(agentsResp.Body).Decode(&agents); err != nil {
+		t.Fatalf("decode agents: %v", err)
+	}
+	if len(agents) != 1 || len(agents[0].Targets) != 1 {
+		t.Fatalf("unexpected agents payload: %+v", agents)
+	}
+	tgt := agents[0].Targets[0]
+	if tgt.FilesChanged != 1 || tgt.Additions != files[0].Additions {
+		t.Fatalf("target stats not updated: %+v (diff additions=%d)", tgt, files[0].Additions)
+	}
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {

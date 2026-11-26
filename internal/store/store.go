@@ -175,6 +175,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 			cwd = filepath.Join("/Users/dev/work", slug)
 		}
 	}
+	cwd = model.ExpandHome(cwd)
 
 	status := model.AgentStatusIdle
 	detail := "Ready"
@@ -317,6 +318,52 @@ func (s *Store) RemoveTarget(agentID, targetID string) error {
 	s.snap.Agents[idx].UpdatedAt = "just now"
 
 	return s.saveLocked()
+}
+
+func (s *Store) UpdateTargetStats(agentID string, files []model.DiffFile, branchByTarget map[string]string) (model.Agent, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(agentID)
+	if idx == -1 {
+		return model.Agent{}, false
+	}
+
+	addByTarget := make(map[string]int)
+	delByTarget := make(map[string]int)
+	countByTarget := make(map[string]int)
+	for _, f := range files {
+		addByTarget[f.TargetID] += f.Additions
+		delByTarget[f.TargetID] += f.Deletions
+		countByTarget[f.TargetID]++
+	}
+
+	changed := false
+	targets := s.snap.Agents[idx].Targets
+	for i := range targets {
+		tgt := &targets[i]
+		add := addByTarget[tgt.ID]
+		del := delByTarget[tgt.ID]
+		cnt := countByTarget[tgt.ID]
+		branch := branchByTarget[tgt.ID]
+		if tgt.Additions != add || tgt.Deletions != del || tgt.FilesChanged != cnt || (branch != "" && tgt.Branch != branch) {
+			tgt.Additions = add
+			tgt.Deletions = del
+			tgt.FilesChanged = cnt
+			if branch != "" {
+				tgt.Branch = branch
+			}
+			changed = true
+		}
+	}
+
+	if !changed {
+		return model.Agent{}, false
+	}
+
+	s.snap.Agents[idx].UpdatedAt = "just now"
+	_ = s.saveLocked()
+	return cloneAgent(s.snap.Agents[idx]), true
 }
 
 func (s *Store) GetDiff(agentID string, mode model.DiffMode) ([]model.DiffFile, error) {
@@ -584,6 +631,7 @@ func buildTarget(in model.CreateTargetInput, fallbackSlug string) model.Workspac
 			path = filepath.Join("/Users/dev/work", slug)
 		}
 	}
+	path = model.ExpandHome(path)
 
 	var branch, baseBranch string
 	if kind != model.TargetKindFolder {

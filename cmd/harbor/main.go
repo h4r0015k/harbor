@@ -9,15 +9,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
 	"harbor/internal/events"
+	"harbor/internal/git"
 	"harbor/internal/model"
 	"harbor/internal/server"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
+	"harbor/internal/watcher"
 )
 
 func defaultDataPath() string {
@@ -28,15 +29,24 @@ func defaultDataPath() string {
 	return filepath.Join(home, ".harbor", "state.json")
 }
 
-func expandHome(p string) string {
-	if p == "" || !strings.HasPrefix(p, "~/") {
-		return p
+func refreshAgentDiff(ctx context.Context, st *store.Store, broker *events.Broker, agent model.Agent, publishDiff bool) {
+	files, hasReal, branches := git.CollectAgentDiffs(ctx, agent, model.DiffModeWorking)
+	if !hasReal {
+		return
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return p
+	if updated, changed := st.UpdateTargetStats(agent.ID, files, branches); changed {
+		broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: agent.ID,
+			Payload: updated,
+		})
 	}
-	return filepath.Join(home, strings.TrimPrefix(p, "~/"))
+	if publishDiff {
+		broker.Publish(events.Event{
+			Type:    "diff.updated",
+			AgentID: agent.ID,
+		})
+	}
 }
 
 func main() {
@@ -46,7 +56,7 @@ func main() {
 	demo := flag.Bool("demo", false, "seed sample agents, diffs, plans, and issues if state is empty")
 	flag.Parse()
 
-	st, err := store.New(expandHome(*dataPath))
+	st, err := store.New(model.ExpandHome(*dataPath))
 	if err != nil {
 		log.Fatalf("init store: %v", err)
 	}
@@ -79,7 +89,26 @@ func main() {
 		},
 	})
 
-	srv := server.New(st, broker, termMgr)
+	watchMgr, err := watcher.New(250*time.Millisecond, func(agentID string) {
+		if ag, ok := st.GetAgent(agentID); ok {
+			refreshAgentDiff(context.Background(), st, broker, ag, true)
+		}
+	})
+	if err != nil {
+		log.Printf("warning: file watcher disabled: %v", err)
+	}
+
+	initialAgents := st.ListAgents()
+	if watchMgr != nil {
+		watchMgr.SyncAll(initialAgents)
+	}
+	go func(list []model.Agent) {
+		for _, ag := range list {
+			refreshAgentDiff(context.Background(), st, broker, ag, true)
+		}
+	}(initialAgents)
+
+	srv := server.New(st, broker, termMgr, watchMgr)
 
 	// No global WriteTimeout because SSE /api/events and WebSocket streams stay open indefinitely.
 	httpSrv := &http.Server{
@@ -101,6 +130,9 @@ func main() {
 	<-ctx.Done()
 	log.Printf("shutting down harbor...")
 
+	if watchMgr != nil {
+		watchMgr.Close()
+	}
 	termMgr.CloseAll()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

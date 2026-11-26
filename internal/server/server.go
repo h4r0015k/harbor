@@ -12,26 +12,29 @@ import (
 	"harbor/internal/events"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
+	"harbor/internal/watcher"
 )
 
 const maxRequestBodyBytes = 2 << 20 // 2 MiB
 
 type Server struct {
-	store  *store.Store
-	broker *events.Broker
-	term   *terminal.Manager
-	mux    *http.ServeMux
+	store   *store.Store
+	broker  *events.Broker
+	term    *terminal.Manager
+	watcher *watcher.Manager
+	mux     *http.ServeMux
 }
 
-func New(st *store.Store, broker *events.Broker, term *terminal.Manager) *Server {
+func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *watcher.Manager) *Server {
 	if term == nil {
 		term = terminal.NewManager(terminal.Options{})
 	}
 	s := &Server{
-		store:  st,
-		broker: broker,
-		term:   term,
-		mux:    http.NewServeMux(),
+		store:   st,
+		broker:  broker,
+		term:    term,
+		watcher: watch,
+		mux:     http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s

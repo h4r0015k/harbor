@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
 
 	"harbor/internal/events"
+	"harbor/internal/git"
 	"harbor/internal/model"
 )
 
@@ -121,6 +123,31 @@ func (s *Server) handleUpdatePlanStep(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, saved)
 }
 
+func (s *Server) refreshAgentDiff(agentID string) {
+	agent, ok := s.store.GetAgent(agentID)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	files, hasReal, branches := git.CollectAgentDiffs(ctx, agent, model.DiffModeWorking)
+	if !hasReal {
+		return
+	}
+	if updated, changed := s.store.UpdateTargetStats(agent.ID, files, branches); changed {
+		s.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: agent.ID,
+			Payload: updated,
+		})
+	}
+	s.broker.Publish(events.Event{
+		Type:    "diff.updated",
+		AgentID: agent.ID,
+	})
+}
+
 func (s *Server) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rawMode := r.URL.Query().Get("mode")
@@ -133,6 +160,30 @@ func (s *Server) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "mode must be working or branch")
 			return
 		}
+	}
+
+	agent, ok := s.store.GetAgent(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found")
+		return
+	}
+
+	files, hasReal, branches := git.CollectAgentDiffs(r.Context(), agent, mode)
+	if hasReal {
+		if mode == model.DiffModeWorking {
+			if updated, changed := s.store.UpdateTargetStats(id, files, branches); changed {
+				s.broker.Publish(events.Event{
+					Type:    "agent.updated",
+					AgentID: id,
+					Payload: updated,
+				})
+			}
+		}
+		if files == nil {
+			files = []model.DiffFile{}
+		}
+		writeJSON(w, http.StatusOK, files)
+		return
 	}
 
 	files, err := s.store.GetDiff(id, mode)

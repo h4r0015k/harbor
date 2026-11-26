@@ -28,6 +28,11 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.watcher != nil {
+		s.watcher.SyncAgent(agent)
+	}
+	go s.refreshAgentDiff(agent.ID)
+
 	s.broker.Publish(events.Event{
 		Type:    "agent.created",
 		AgentID: agent.ID,
@@ -60,6 +65,9 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.watcher != nil {
+		s.watcher.RemoveAgent(id)
+	}
 	s.term.CloseSession(id)
 	if err := s.store.DeleteAgent(id); err != nil {
 		writeStoreError(w, err)
@@ -88,6 +96,10 @@ func (s *Server) handleAddTarget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if agent, ok := s.store.GetAgent(id); ok {
+		if s.watcher != nil {
+			s.watcher.SyncAgent(agent)
+		}
+		go s.refreshAgentDiff(id)
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",
 			AgentID: id,
@@ -106,6 +118,10 @@ func (s *Server) handleRemoveTarget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if agent, ok := s.store.GetAgent(id); ok {
+		if s.watcher != nil {
+			s.watcher.SyncAgent(agent)
+		}
+		go s.refreshAgentDiff(id)
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",
 			AgentID: id,
