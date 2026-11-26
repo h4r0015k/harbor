@@ -32,6 +32,7 @@ export interface Agent {
 
 export type DiffMode = 'working' | 'branch';
 export type DiffViewStyle = 'unified' | 'split';
+export type ReviewSize = 'normal' | 'wide' | 'full';
 type DiffLineType = 'context' | 'add' | 'del';
 export type IssueSeverity = 'high' | 'medium' | 'low';
 type IssueStatus = 'open' | 'fixed' | 'dismissed';

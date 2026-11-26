@@ -11,16 +11,16 @@ import {
   diffViewStyle,
   isActiveReviewRunning,
   openIssueCount,
-  reviewExpanded,
+  reviewSize,
   reviewTab,
   runAgentCodeReview,
   setDiffMode,
   setDiffViewStyle,
-  setReviewExpanded,
+  setReviewSize,
   setReviewTab,
 } from '../store/harborStore';
 import { ISSUE_SEVERITY_META } from './AgentMeta';
-import { IconAlertCircle, IconColumns, IconExpand } from './Icons';
+import { IconAlertCircle, IconColumns } from './Icons';
 import { IssuesReviewView } from './IssuesReviewView';
 import { LocalDiffView } from './LocalDiffView';
 import { PlanReviewView } from './PlanReviewView';
@@ -222,24 +222,37 @@ export function ReviewPanel() {
             <span>{isActiveReviewRunning() ? 'Reviewing...' : 'Review'}</span>
           </button>
 
-          <button
-            type="button"
-            aria-label={
-              reviewExpanded() ? 'Restore review width' : 'Widen review panel'
-            }
-            aria-pressed={reviewExpanded()}
-            title={
-              reviewExpanded() ? 'Restore review width' : 'Widen review panel'
-            }
-            onClick={() => setReviewExpanded((v) => !v)}
-            class={`rounded p-1 transition cursor-pointer ${
-              reviewExpanded()
-                ? 'bg-surface-2 text-fg'
-                : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
-            }`}
+          <div
+            role="group"
+            aria-label="Review panel width"
+            class="inline-flex items-center rounded border border-border bg-canvas p-0.5 text-[10.5px]"
           >
-            <IconExpand class="h-3.5 w-3.5" />
-          </button>
+            {(
+              [
+                { id: 'normal', label: 'Std', title: 'Standard side review panel' },
+                { id: 'wide', label: 'Wide', title: 'Widen review panel' },
+                {
+                  id: 'full',
+                  label: 'Full',
+                  title: 'Expand review to full width (Esc to exit)',
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                type="button"
+                title={opt.title}
+                aria-pressed={reviewSize() === opt.id}
+                onClick={() => setReviewSize(opt.id)}
+                class={`rounded px-1.5 py-0.5 font-medium transition cursor-pointer ${
+                  reviewSize() === opt.id
+                    ? 'bg-surface-2 text-fg'
+                    : 'text-fg-subtle hover:text-fg-muted'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

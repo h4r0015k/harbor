@@ -29,6 +29,7 @@ import type {
   PlanNoteKind,
   PullRequest,
   ReviewIssue,
+  ReviewSize,
 } from '../types';
 
 type ReviewTab = 'plan' | 'local' | 'issues' | 'pr';
@@ -86,7 +87,12 @@ const [jumpTarget, setJumpTarget] = createSignal<DiffJumpTarget | null>(null);
 const [sidebarOpen, setSidebarOpen] = createSignal(true);
 const [sidebarCompact, setSidebarCompact] = createSignal(false);
 const [reviewOpen, setReviewOpen] = createSignal(true);
-const [reviewExpanded, setReviewExpanded] = createSignal(true);
+const [reviewSize, setReviewSize] = createSignal<ReviewSize>('wide');
+export function cycleReviewSize(): void {
+  setReviewSize((s) =>
+    s === 'normal' ? 'wide' : s === 'wide' ? 'full' : 'normal',
+  );
+}
 const [terminalLayout, setTerminalLayout] =
   createSignal<TerminalLayout>('single');
 const [mainSplitPercent, setMainSplitPercent] = createSignal(58);
@@ -328,7 +334,6 @@ function syncTargetStatsFromDiff(agentId: string): void {
     produce((agent) => {
       for (const target of agent.targets) {
         const files = working.filter((f) => f.targetId === target.id);
-        if (files.length === 0) continue;
         target.additions = files.reduce((s, f) => s + f.additions, 0);
         target.deletions = files.reduce((s, f) => s + f.deletions, 0);
         target.filesChanged = files.length;
@@ -1004,12 +1009,12 @@ export async function sendPRThreadsToAgent(threadIds: string[]): Promise<void> {
   await dispatchFeedbackToAgent(id, items);
 }
 
-let wasReviewExpandedBeforeMulti = true;
+let reviewSizeBeforeMulti: ReviewSize = 'wide';
 
 export function toggleTerminalLayout(): void {
   if (terminalLayout() === 'single') {
-    wasReviewExpandedBeforeMulti = reviewExpanded();
-    setReviewExpanded(false);
+    reviewSizeBeforeMulti = reviewSize();
+    setReviewSize('normal');
     if (reviewWidth() > 440) {
       setReviewWidth(420);
     }
@@ -1018,7 +1023,7 @@ export function toggleTerminalLayout(): void {
   }
 
   setTerminalLayout('single');
-  setReviewExpanded(wasReviewExpandedBeforeMulti);
+  setReviewSize(reviewSizeBeforeMulti);
 }
 
 export async function requestAgentPlan(
@@ -1192,8 +1197,8 @@ export {
   setSidebarCompact,
   reviewOpen,
   setReviewOpen,
-  reviewExpanded,
-  setReviewExpanded,
+  reviewSize,
+  setReviewSize,
   terminalLayout,
   mainSplitPercent,
   setMainSplitPercent,

@@ -6,11 +6,11 @@ import { TerminalPane } from './components/TerminalPane';
 import {
   cycleTheme,
   loadInitialData,
-  reviewExpanded,
   reviewOpen,
+  reviewSize,
   reviewWidth,
-  setReviewExpanded,
   setReviewOpen,
+  setReviewSize,
   setReviewWidth,
   setSidebarCompact,
   setSidebarOpen,
@@ -62,6 +62,17 @@ export function App() {
         return;
       }
 
+      if (
+        e.key === 'Escape' &&
+        !isTypingContext(e.target) &&
+        reviewOpen() &&
+        reviewSize() === 'full'
+      ) {
+        e.preventDefault();
+        setReviewSize('wide');
+        return;
+      }
+
       if (!e.metaKey && !e.ctrlKey && !e.altKey && !isTypingContext(e.target)) {
         if (e.key === '[') {
           e.preventDefault();
@@ -86,12 +97,15 @@ export function App() {
           ? 52
           : sidebarWidth()
         : reviewWidth();
-    if (side === 'right' && reviewExpanded()) {
+    if (side === 'right' && reviewSize() !== 'normal') {
       if (reviewPaneRef) {
-        initialWidth = Math.round(reviewPaneRef.getBoundingClientRect().width);
+        initialWidth = Math.min(
+          880,
+          Math.max(360, Math.round(reviewPaneRef.getBoundingClientRect().width)),
+        );
         setReviewWidth(initialWidth);
       }
-      setReviewExpanded(false);
+      setReviewSize('normal');
     }
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -125,8 +139,10 @@ export function App() {
   const activeSidebarWidth = () =>
     sidebarCompact() ? '52px' : `${sidebarWidth()}px`;
 
+  const isReviewFull = () => reviewOpen() && reviewSize() === 'full';
+
   const activeReviewWidth = () =>
-    reviewExpanded() ? 'min(56vw, 880px)' : `${reviewWidth()}px`;
+    reviewSize() === 'wide' ? 'min(56vw, 880px)' : `${reviewWidth()}px`;
 
   return (
     <main class="flex h-screen w-screen overflow-hidden bg-canvas text-fg">
@@ -154,25 +170,33 @@ export function App() {
       </Show>
 
       {/* Middle Pane: Active Agent Terminal */}
-      <div class="flex-1 min-w-[320px] h-full overflow-hidden">
+      <div
+        class={
+          isReviewFull()
+            ? 'hidden'
+            : 'flex-1 min-w-[320px] h-full overflow-hidden'
+        }
+      >
         <TerminalPane />
       </div>
 
       {/* Right Pane: Code & PR Review */}
       <Show when={reviewOpen()}>
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize review panel"
-          onPointerDown={(e) => startResize('right', e)}
-          class="group relative w-0 shrink-0 cursor-col-resize"
-        >
-          <div class="absolute inset-y-0 -left-1 w-1.5 hover:bg-border-strong active:bg-accent transition-colors z-20" />
-        </div>
+        <Show when={!isReviewFull()}>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize review panel"
+            onPointerDown={(e) => startResize('right', e)}
+            class="group relative w-0 shrink-0 cursor-col-resize"
+          >
+            <div class="absolute inset-y-0 -left-1 w-1.5 hover:bg-border-strong active:bg-accent transition-colors z-20" />
+          </div>
+        </Show>
         <div
           ref={reviewPaneRef}
-          class="h-full shrink-0"
-          style={{ width: activeReviewWidth() }}
+          class={isReviewFull() ? 'flex-1 min-w-0 h-full' : 'h-full shrink-0'}
+          style={isReviewFull() ? undefined : { width: activeReviewWidth() }}
         >
           <ReviewPanel />
         </div>
