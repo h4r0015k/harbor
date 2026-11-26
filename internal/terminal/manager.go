@@ -1,0 +1,382 @@
+package terminal
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/creack/pty"
+
+	"harbor/internal/model"
+)
+
+var (
+	ErrInvalidCwd        = errors.New("invalid working directory")
+	ErrSessionNotRunning = errors.New("terminal session not running")
+)
+
+type ExitHandler func(agentID string, err error)
+
+type Options struct {
+	Command   string
+	HarborURL string
+	OnExit    ExitHandler
+}
+
+type Session struct {
+	mu               sync.Mutex
+	agentID          string
+	cmd              *exec.Cmd
+	ptmx             *os.File
+	ring             *ringBuffer
+	subs             map[chan []byte]struct{}
+	closed           bool
+	intentionalClose bool
+	done             chan struct{}
+}
+
+func (s *Session) Subscribe() ([]byte, <-chan []byte, func()) {
+	s.mu.Lock()
+	snapshot := s.ring.Bytes()
+	if s.closed {
+		s.mu.Unlock()
+		ch := make(chan []byte)
+		close(ch)
+		return snapshot, ch, func() {}
+	}
+
+	ch := make(chan []byte, 64)
+	s.subs[ch] = struct{}{}
+	s.mu.Unlock()
+
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if _, ok := s.subs[ch]; ok {
+				delete(s.subs, ch)
+				close(ch)
+			}
+			s.mu.Unlock()
+		})
+	}
+	return snapshot, ch, unsubscribe
+}
+
+func (s *Session) Write(p []byte) error {
+	if len(p) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	if s.closed || s.ptmx == nil {
+		s.mu.Unlock()
+		return ErrSessionNotRunning
+	}
+	f := s.ptmx
+	s.mu.Unlock()
+
+	if _, err := f.Write(p); err != nil {
+		return fmt.Errorf("%w: %v", ErrSessionNotRunning, err)
+	}
+	return nil
+}
+
+func (s *Session) Resize(cols, rows uint16) error {
+	if cols < 10 {
+		cols = 10
+	} else if cols > 500 {
+		cols = 500
+	}
+	if rows < 4 {
+		rows = 4
+	} else if rows > 200 {
+		rows = 200
+	}
+
+	s.mu.Lock()
+	if s.closed || s.ptmx == nil {
+		s.mu.Unlock()
+		return ErrSessionNotRunning
+	}
+	f := s.ptmx
+	s.mu.Unlock()
+
+	return pty.Setsize(f, &pty.Winsize{Rows: rows, Cols: cols})
+}
+
+func (s *Session) signalGroup(proc *os.Process, sig syscall.Signal) {
+	if proc == nil || proc.Pid <= 0 {
+		return
+	}
+	if err := syscall.Kill(-proc.Pid, sig); err != nil {
+		_ = proc.Signal(sig)
+	}
+}
+
+func (s *Session) Close() {
+	s.mu.Lock()
+	s.intentionalClose = true
+	if s.closed {
+		done := s.done
+		s.mu.Unlock()
+		<-done
+		return
+	}
+	proc := s.cmd.Process
+	f := s.ptmx
+	done := s.done
+	s.mu.Unlock()
+
+	s.signalGroup(proc, syscall.SIGHUP)
+	s.signalGroup(proc, syscall.SIGTERM)
+	if f != nil {
+		_ = f.Close()
+	}
+
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		s.signalGroup(proc, syscall.SIGKILL)
+		<-done
+	}
+}
+
+func (s *Session) broadcast(chunk []byte) {
+	s.mu.Lock()
+	s.ring.Write(chunk)
+	if !s.closed {
+		for ch := range s.subs {
+			cp := make([]byte, len(chunk))
+			copy(cp, chunk)
+			select {
+			case ch <- cp:
+			default:
+			}
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) markClosed() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		for ch := range s.subs {
+			delete(s.subs, ch)
+			close(ch)
+		}
+	}
+	f := s.ptmx
+	s.ptmx = nil
+	s.mu.Unlock()
+
+	if f != nil {
+		_ = f.Close()
+	}
+}
+
+func (s *Session) wasIntentionalClose() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.intentionalClose
+}
+
+type Manager struct {
+	mu       sync.Mutex
+	opts     Options
+	sessions map[string]*Session
+	starting map[string]chan struct{}
+}
+
+func NewManager(opts Options) *Manager {
+	if opts.Command == "" {
+		opts.Command = "claude"
+	}
+	return &Manager{
+		opts:     opts,
+		sessions: make(map[string]*Session),
+		starting: make(map[string]chan struct{}),
+	}
+}
+
+func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
+	m.mu.Lock()
+	for {
+		if existing, ok := m.sessions[agent.ID]; ok {
+			existing.mu.Lock()
+			isClosed := existing.closed
+			existing.mu.Unlock()
+			if !isClosed {
+				m.mu.Unlock()
+				return existing, nil
+			}
+			delete(m.sessions, agent.ID)
+		}
+		if waitCh, ok := m.starting[agent.ID]; ok {
+			m.mu.Unlock()
+			<-waitCh
+			m.mu.Lock()
+			continue
+		}
+		break
+	}
+
+	gate := make(chan struct{})
+	m.starting[agent.ID] = gate
+	m.mu.Unlock()
+
+	releaseGate := func() {
+		m.mu.Lock()
+		delete(m.starting, agent.ID)
+		close(gate)
+		m.mu.Unlock()
+	}
+
+	info, err := os.Stat(agent.Cwd)
+	if err != nil || !info.IsDir() {
+		releaseGate()
+		return nil, fmt.Errorf("%w: %q", ErrInvalidCwd, agent.Cwd)
+	}
+
+	args := buildCommandArgs(m.opts.Command, agent)
+	cmd := exec.Command(m.opts.Command, args...)
+	cmd.Dir = agent.Cwd
+	cmd.Env = append(
+		os.Environ(),
+		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"HARBOR_AGENT_ID="+agent.ID,
+		"HARBOR_URL="+m.opts.HarborURL,
+	)
+
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 120})
+	if err != nil {
+		releaseGate()
+		return nil, fmt.Errorf("start pty %q: %w", m.opts.Command, err)
+	}
+
+	sess := &Session{
+		agentID: agent.ID,
+		cmd:     cmd,
+		ptmx:    ptmx,
+		ring:    newRingBuffer(defaultScrollbackBytes),
+		subs:    make(map[chan []byte]struct{}),
+		done:    make(chan struct{}),
+	}
+
+	m.mu.Lock()
+	m.sessions[agent.ID] = sess
+	delete(m.starting, agent.ID)
+	close(gate)
+	m.mu.Unlock()
+
+	go m.readLoop(sess, ptmx)
+	return sess, nil
+}
+
+func (m *Manager) readLoop(sess *Session, ptmx *os.File) {
+	defer close(sess.done)
+
+	buf := make([]byte, 4096)
+	for {
+		n, err := ptmx.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			sess.broadcast(chunk)
+		}
+		if err != nil {
+			break
+		}
+	}
+
+	waitErr := sess.cmd.Wait()
+	sess.markClosed()
+
+	m.mu.Lock()
+	if cur, ok := m.sessions[sess.agentID]; ok && cur == sess {
+		delete(m.sessions, sess.agentID)
+	}
+	m.mu.Unlock()
+
+	if m.opts.OnExit != nil && !sess.wasIntentionalClose() {
+		m.opts.OnExit(sess.agentID, waitErr)
+	}
+}
+
+func (m *Manager) Write(agentID string, data []byte) error {
+	m.mu.Lock()
+	sess := m.sessions[agentID]
+	m.mu.Unlock()
+	if sess == nil {
+		return ErrSessionNotRunning
+	}
+	return sess.Write(data)
+}
+
+func (m *Manager) Restart(agent model.Agent) (*Session, error) {
+	m.CloseSession(agent.ID)
+	return m.Ensure(agent)
+}
+
+func (m *Manager) CloseSession(agentID string) {
+	m.mu.Lock()
+	sess := m.sessions[agentID]
+	if sess != nil {
+		delete(m.sessions, agentID)
+	}
+	m.mu.Unlock()
+	if sess != nil {
+		sess.Close()
+	}
+}
+
+func (m *Manager) CloseAll() {
+	m.mu.Lock()
+	list := make([]*Session, 0, len(m.sessions))
+	for id, sess := range m.sessions {
+		list = append(list, sess)
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, sess := range list {
+		wg.Add(1)
+		go func(s *Session) {
+			defer wg.Done()
+			s.Close()
+		}(sess)
+	}
+	wg.Wait()
+}
+
+func buildCommandArgs(cmdName string, agent model.Agent) []string {
+	if filepath.Base(cmdName) != "claude" {
+		return nil
+	}
+	cleanCwd := filepath.Clean(agent.Cwd)
+	seen := map[string]struct{}{cleanCwd: {}}
+	var args []string
+	for _, tgt := range agent.Targets {
+		if tgt.Path == "" {
+			continue
+		}
+		cleanPath := filepath.Clean(tgt.Path)
+		if _, ok := seen[cleanPath]; ok {
+			continue
+		}
+		info, err := os.Stat(cleanPath)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		seen[cleanPath] = struct{}{}
+		args = append(args, "--add-dir", cleanPath)
+	}
+	return args
+}

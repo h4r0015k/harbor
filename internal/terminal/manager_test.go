@@ -1,0 +1,145 @@
+package terminal
+
+import (
+	"bytes"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"harbor/internal/model"
+)
+
+func TestRingBufferWrap(t *testing.T) {
+	r := newRingBuffer(8)
+	if got := r.Bytes(); got != nil {
+		t.Fatalf("empty Bytes() = %q, want nil", got)
+	}
+
+	r.Write([]byte("abcd"))
+	if got := string(r.Bytes()); got != "abcd" {
+		t.Fatalf("before wrap = %q, want %q", got, "abcd")
+	}
+
+	r.Write([]byte("efghij"))
+	if got := string(r.Bytes()); got != "cdefghij" {
+		t.Fatalf("after wrap = %q, want %q", got, "cdefghij")
+	}
+
+	r.Write([]byte("0123456789xyz"))
+	if got := string(r.Bytes()); got != "56789xyz" {
+		t.Fatalf("overwrite > cap = %q, want %q", got, "56789xyz")
+	}
+}
+
+func TestManagerShellPTY(t *testing.T) {
+	var exitCount atomic.Int32
+	mgr := NewManager(Options{
+		Command:   "/bin/sh",
+		HarborURL: "http://127.0.0.1:7777",
+		OnExit: func(_ string, _ error) {
+			exitCount.Add(1)
+		},
+	})
+	defer mgr.CloseAll()
+
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	if _, err := mgr.Ensure(model.Agent{ID: "bad", Cwd: missingDir}); !errors.Is(err, ErrInvalidCwd) {
+		t.Fatalf("Ensure(missing) = %v, want ErrInvalidCwd", err)
+	}
+
+	workDir := t.TempDir()
+	agent := model.Agent{
+		ID:   "sh-1",
+		Name: "shell-test",
+		Cwd:  workDir,
+		Targets: []model.WorkspaceTarget{
+			{ID: "t1", Name: "root", Path: workDir, Kind: model.TargetKindFolder},
+		},
+	}
+
+	// Concurrent Ensure calls for the same agent must share one PTY session.
+	const callers = 5
+	sessions := make([]*Session, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sessions[idx], errs[idx] = mgr.Ensure(agent)
+		}(i)
+	}
+	wg.Wait()
+
+	for i := 0; i < callers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent Ensure[%d]: %v", i, errs[i])
+		}
+		if sessions[i] != sessions[0] {
+			t.Fatalf("concurrent Ensure[%d] returned distinct session pointer", i)
+		}
+	}
+	sess := sessions[0]
+
+	if err := sess.Resize(100, 32); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+
+	_, ch1, unsub1 := sess.Subscribe()
+	defer unsub1()
+
+	if err := mgr.Write(agent.ID, []byte("echo hello-harbor\n")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	var buf bytes.Buffer
+	deadline := time.After(3 * time.Second)
+	for !strings.Contains(buf.String(), "hello-harbor") {
+		select {
+		case chunk, ok := <-ch1:
+			if !ok {
+				t.Fatalf("channel closed before output; got %q", buf.String())
+			}
+			buf.Write(chunk)
+		case <-deadline:
+			t.Fatalf("timed out waiting for PTY echo; got %q", buf.String())
+		}
+	}
+
+	// Late subscriber receives scrollback snapshot containing hello-harbor.
+	snap, _, unsub2 := sess.Subscribe()
+	unsub2()
+	if !strings.Contains(string(snap), "hello-harbor") {
+		t.Fatalf("late snapshot %q missing hello-harbor", string(snap))
+	}
+
+	// Natural exit fires OnExit once.
+	if err := mgr.Write(agent.ID, []byte("exit 0\n")); err != nil {
+		t.Fatalf("Write exit: %v", err)
+	}
+	waitDeadline := time.After(2 * time.Second)
+	for exitCount.Load() == 0 {
+		select {
+		case <-waitDeadline:
+			t.Fatal("timed out waiting for OnExit on natural shell exit")
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Intentional CloseSession should NOT invoke OnExit.
+	agent2 := model.Agent{ID: "sh-2", Name: "close-test", Cwd: workDir}
+	if _, err := mgr.Ensure(agent2); err != nil {
+		t.Fatalf("Ensure(sh-2): %v", err)
+	}
+	before := exitCount.Load()
+	mgr.CloseSession(agent2.ID)
+	time.Sleep(50 * time.Millisecond)
+	if after := exitCount.Load(); after != before {
+		t.Fatalf("intentional CloseSession triggered OnExit (%d -> %d)", before, after)
+	}
+}
