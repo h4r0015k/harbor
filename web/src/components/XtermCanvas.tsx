@@ -1,9 +1,11 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { createEffect, onCleanup, onMount } from 'solid-js';
+import { USE_MOCK_API } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
 import {
   appendTerminalOutput,
+  getTerminalEpoch,
   getTerminalScrollback,
   hasAgent,
   recordTerminalHistoryOnly,
@@ -20,13 +22,106 @@ interface XtermCanvasProps {
   compact?: boolean;
 }
 
+function attachMockTerminal(
+  term: Terminal,
+  getAgentId: () => string,
+): () => void {
+  let lineBuffer = '';
+
+  for (const chunk of getTerminalScrollback(getAgentId())) {
+    term.write(chunk);
+  }
+
+  const unsubscribe = subscribeTerminalOutput((agentId, chunk) => {
+    if (agentId === getAgentId()) {
+      term.write(chunk);
+    }
+  });
+
+  const dataSub = term.onData((data) => {
+    const currentId = getAgentId();
+    if (!currentId) return;
+
+    for (const ch of data) {
+      if (ch === '\r') {
+        const submitted = lineBuffer.trim();
+        const rawLine = lineBuffer;
+        lineBuffer = '';
+        if (rawLine) {
+          recordTerminalHistoryOnly(currentId, rawLine);
+        }
+        appendTerminalOutput(currentId, '\r\n');
+
+        if (!submitted) {
+          appendTerminalOutput(currentId, '\x1b[1;32mclaude>\x1b[0m ');
+          continue;
+        }
+
+        if (submitted === 'y' || submitted === 'a') {
+          setAgentStatus(currentId, 'working', 'Permission granted · running tests');
+          appendTerminalOutput(
+            currentId,
+            '\x1b[32m✓ Allowed. Running command in worktree...\x1b[0m\r\n',
+          );
+          setTimeout(() => {
+            if (!hasAgent(currentId)) return;
+            appendTerminalOutput(
+              currentId,
+              '\x1b[32mPASS ok  harbor/internal/git  0.29s\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+            );
+            setAgentStatus(currentId, 'idle', 'Tests passing · ready for review');
+          }, 900);
+        } else if (/\breview\b/i.test(submitted)) {
+          void runAgentCodeReview(currentId);
+        } else if (/\bplan\b/i.test(submitted)) {
+          void requestAgentPlan(currentId, submitted);
+        } else {
+          setAgentStatus(currentId, 'working', `Running: ${submitted}`);
+          appendTerminalOutput(
+            currentId,
+            `\x1b[32m✻ [mock claude] Working on: "${submitted}"...\x1b[0m\r\n`,
+          );
+          setTimeout(() => {
+            if (!hasAgent(currentId)) return;
+            appendTerminalOutput(
+              currentId,
+              '\x1b[90m(Mock session — VITE_MOCK=1)\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+            );
+            setAgentStatus(currentId, 'idle', 'Awaiting next instruction');
+          }, 800);
+        }
+      } else if (ch === '\x7f') {
+        if (lineBuffer.length > 0) {
+          lineBuffer = lineBuffer.slice(0, -1);
+          term.write('\b \b');
+        }
+      } else if (ch === '\x03') {
+        lineBuffer = '';
+        appendTerminalOutput(currentId, '^C\r\n\x1b[1;32mclaude>\x1b[0m ');
+        setAgentStatus(currentId, 'idle', 'Interrupted');
+      } else if (ch >= ' ') {
+        lineBuffer += ch;
+        term.write(ch);
+      }
+    }
+  });
+
+  return () => {
+    dataSub.dispose();
+    unsubscribe();
+  };
+}
+
 export function XtermCanvas(props: XtermCanvasProps) {
   let containerRef: HTMLDivElement | undefined;
   let term: Terminal | undefined;
   let fitAddon: FitAddon | undefined;
-  let lineBuffer = '';
-  let lastAgentId: string | null = null;
+  let ws: WebSocket | null = null;
+  let lastSessionKey: string | null = null;
   let fitFrameId: number | null = null;
+
+  const sessionKey = () =>
+    `${props.agentId}:${getTerminalEpoch(props.agentId)}`;
 
   const safeFit = () => {
     if (!containerRef || !fitAddon) return;
@@ -50,6 +145,57 @@ export function XtermCanvas(props: XtermCanvasProps) {
     });
   };
 
+  const closeWS = () => {
+    if (!ws) return;
+    const target = ws;
+    ws = null;
+    target.onopen = null;
+    target.onmessage = null;
+    target.onclose = null;
+    target.onerror = null;
+    if (
+      target.readyState === WebSocket.OPEN ||
+      target.readyState === WebSocket.CONNECTING
+    ) {
+      target.close();
+    }
+  };
+
+  const connectWS = (agentId: string) => {
+    closeWS();
+    if (!term) return;
+    safeFit();
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${window.location.host}/ws/agents/${encodeURIComponent(agentId)}/terminal`;
+    const socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+    ws = socket;
+
+    socket.onopen = () => {
+      if (ws !== socket || !term) return;
+      safeFit();
+      socket.send(
+        JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
+      );
+    };
+
+    socket.onmessage = (event) => {
+      if (ws !== socket || !term) return;
+      if (event.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(event.data));
+      } else {
+        term.write(String(event.data));
+      }
+    };
+
+    socket.onclose = () => {
+      if (ws !== socket) return;
+      ws = null;
+      term?.write('\r\n\x1b[90m[terminal disconnected]\x1b[0m\r\n');
+    };
+  };
+
   onMount(() => {
     if (!containerRef) return;
 
@@ -68,84 +214,35 @@ export function XtermCanvas(props: XtermCanvasProps) {
     term.open(containerRef);
     safeFit();
 
-    lastAgentId = props.agentId;
-    for (const chunk of getTerminalScrollback(props.agentId)) {
-      term.write(chunk);
-    }
+    lastSessionKey = sessionKey();
 
-    const unsubscribe = subscribeTerminalOutput((agentId, chunk) => {
-      if (agentId === props.agentId) {
-        term?.write(chunk);
-      }
-    });
+    let cleanupIO: () => void;
 
-    const dataSub = term.onData((data) => {
-      const currentId = props.agentId;
-      if (!currentId || !term) return;
+    if (USE_MOCK_API) {
+      cleanupIO = attachMockTerminal(term, () => props.agentId);
+    } else {
+      connectWS(props.agentId);
 
-      for (const ch of data) {
-        if (ch === '\r') {
-          const submitted = lineBuffer.trim();
-          const rawLine = lineBuffer;
-          lineBuffer = '';
-          if (rawLine) {
-            recordTerminalHistoryOnly(currentId, rawLine);
-          }
-          appendTerminalOutput(currentId, '\r\n');
-
-          if (!submitted) {
-            appendTerminalOutput(currentId, '\x1b[1;32mclaude>\x1b[0m ');
-            continue;
-          }
-
-          if (submitted === 'y' || submitted === 'a') {
-            setAgentStatus(currentId, 'working', 'Permission granted · running tests');
-            appendTerminalOutput(
-              currentId,
-              '\x1b[32m✓ Allowed. Running command in worktree...\x1b[0m\r\n',
-            );
-            setTimeout(() => {
-              if (!hasAgent(currentId)) return;
-              appendTerminalOutput(
-                currentId,
-                '\x1b[32mPASS ok  harbor/internal/git  0.29s\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
-              );
-              setAgentStatus(currentId, 'idle', 'Tests passing · ready for review');
-            }, 900);
-          } else if (/\breview\b/i.test(submitted)) {
-            void runAgentCodeReview(currentId);
-          } else if (/\bplan\b/i.test(submitted)) {
-            void requestAgentPlan(currentId, submitted);
-          } else {
-            setAgentStatus(currentId, 'working', `Running: ${submitted}`);
-            appendTerminalOutput(
-              currentId,
-              `\x1b[32m✻ [mock claude] Working on: "${submitted}"...\x1b[0m\r\n`,
-            );
-            setTimeout(() => {
-              if (!hasAgent(currentId)) return;
-              appendTerminalOutput(
-                currentId,
-                '\x1b[90m(Mock session — connect Go PTY backend for live claude I/O.)\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
-              );
-              setAgentStatus(currentId, 'idle', 'Awaiting next instruction');
-            }, 800);
-          }
-        } else if (ch === '\x7f') {
-          if (lineBuffer.length > 0) {
-            lineBuffer = lineBuffer.slice(0, -1);
-            term.write('\b \b');
-          }
-        } else if (ch === '\x03') {
-          lineBuffer = '';
-          appendTerminalOutput(currentId, '^C\r\n\x1b[1;32mclaude>\x1b[0m ');
-          setAgentStatus(currentId, 'idle', 'Interrupted');
-        } else if (ch >= ' ') {
-          lineBuffer += ch;
-          term.write(ch);
+      const dataSub = term.onData((data) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'input', data }));
         }
-      }
-    });
+      });
+
+      const resizeSub = term.onResize((e) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({ type: 'resize', cols: e.cols, rows: e.rows }),
+          );
+        }
+      });
+
+      cleanupIO = () => {
+        resizeSub.dispose();
+        dataSub.dispose();
+        closeWS();
+      };
+    }
 
     const resizeObserver = new ResizeObserver(() => {
       scheduleFit();
@@ -157,8 +254,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
         cancelAnimationFrame(fitFrameId);
       }
       resizeObserver.disconnect();
-      dataSub.dispose();
-      unsubscribe();
+      cleanupIO();
       term?.dispose();
     });
   });
@@ -171,13 +267,18 @@ export function XtermCanvas(props: XtermCanvasProps) {
   });
 
   createEffect(() => {
+    const key = sessionKey();
     const id = props.agentId;
-    if (!term || id === lastAgentId) return;
-    lastAgentId = id;
-    lineBuffer = '';
+    if (!term || key === lastSessionKey) return;
+    lastSessionKey = key;
     term.reset();
-    for (const chunk of getTerminalScrollback(id)) {
-      term.write(chunk);
+
+    if (USE_MOCK_API) {
+      for (const chunk of getTerminalScrollback(id)) {
+        term.write(chunk);
+      }
+    } else {
+      connectWS(id);
     }
     queueMicrotask(() => safeFit());
   });

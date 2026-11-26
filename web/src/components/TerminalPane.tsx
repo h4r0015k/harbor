@@ -6,7 +6,7 @@ import {
   activeAgentId,
   mainSplitPercent,
   renameAgent,
-  restartMockSession,
+  restartAgentSession,
   reviewOpen,
   selectAgent,
   setMainSplitPercent,
@@ -309,7 +309,7 @@ export function TerminalPane() {
                 type="button"
                 aria-label="Restart Claude session"
                 title="Restart Claude session"
-                onClick={() => restartMockSession(agent().id)}
+                onClick={() => void restartAgentSession(agent().id)}
                 class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
               >
                 <IconRotate class="h-3.5 w-3.5" />

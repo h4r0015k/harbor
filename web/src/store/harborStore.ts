@@ -57,6 +57,7 @@ interface HarborState {
   planNotes: PlanNote[];
   viewedFilesByAgent: Record<string, Record<string, boolean>>;
   terminalBuffers: Record<string, string[]>;
+  terminalEpochByAgent: Record<string, number>;
 }
 
 const [state, setState] = createStore<HarborState>({
@@ -72,6 +73,7 @@ const [state, setState] = createStore<HarborState>({
   planNotes: [],
   viewedFilesByAgent: {},
   terminalBuffers: {},
+  terminalEpochByAgent: {},
 });
 
 // Scalar UI signals
@@ -258,6 +260,10 @@ export function getTerminalScrollback(agentId: string): string[] {
   return state.terminalBuffers[agentId] ?? [];
 }
 
+export function getTerminalEpoch(agentId: string): number {
+  return state.terminalEpochByAgent[agentId] ?? 0;
+}
+
 export function setAgentStatus(
   agentId: string,
   status: AgentStatus,
@@ -393,7 +399,7 @@ function connectEventStream(): void {
     }
 
     setState('agents', (prev) => [incoming, ...prev]);
-    if (!state.terminalBuffers[incoming.id]) {
+    if (USE_MOCK_API && !state.terminalBuffers[incoming.id]) {
       setState('terminalBuffers', incoming.id, defaultBootScrollback(incoming));
     }
     if (!activeAgentId()) {
@@ -456,8 +462,10 @@ export async function loadInitialData(): Promise<void> {
     const agents = await api.listAgents();
     setState('agents', agents);
 
-    for (const agent of agents) {
-      setState('terminalBuffers', agent.id, defaultBootScrollback(agent));
+    if (USE_MOCK_API) {
+      for (const agent of agents) {
+        setState('terminalBuffers', agent.id, defaultBootScrollback(agent));
+      }
     }
 
     if (agents.length > 0 && !activeAgentId()) {
@@ -548,33 +556,34 @@ export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
     setState('agents', (prev) => [created, ...prev]);
   }
 
-  const bootLines = [
-    `\x1b[90m╭─ harbor cwd: ${created.cwd}\x1b[0m\r\n`,
-    ...created.targets
-      .slice(1)
-      .map(
-        (t) =>
-          `\x1b[90m│  --add-dir ${t.path} (${t.kind}${t.branch ? ` · ${t.branch}` : ''})\x1b[0m\r\n`,
-      ),
-    '\x1b[1;36mclaude\x1b[0m \x1b[90mv1.0 · Ready\x1b[0m\r\n\r\n',
-  ];
-  if (input.initialPrompt?.trim()) {
-    bootLines.push(
-      `\x1b[34m❯\x1b[0m ${input.initialPrompt.trim()}\r\n`,
-      '\x1b[32m✻ Planning changes across attached targets...\x1b[0m\r\n\r\n',
-    );
-    setTimeout(() => {
-      if (!hasAgent(created.id)) return;
-      setAgentStatus(created.id, 'idle', 'Awaiting next instruction');
-      appendTerminalOutput(
-        created.id,
-        '\x1b[90mReady. Inspect diffs in the right pane anytime.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+  if (USE_MOCK_API) {
+    const bootLines = [
+      `\x1b[90m╭─ harbor cwd: ${created.cwd}\x1b[0m\r\n`,
+      ...created.targets
+        .slice(1)
+        .map(
+          (t) =>
+            `\x1b[90m│  --add-dir ${t.path} (${t.kind}${t.branch ? ` · ${t.branch}` : ''})\x1b[0m\r\n`,
+        ),
+      '\x1b[1;36mclaude\x1b[0m \x1b[90mv1.0 · Ready\x1b[0m\r\n\r\n',
+    ];
+    if (input.initialPrompt?.trim()) {
+      bootLines.push(
+        `\x1b[34m❯\x1b[0m ${input.initialPrompt.trim()}\r\n`,
+        '\x1b[32m✻ Planning changes across attached targets...\x1b[0m\r\n\r\n',
       );
-    }, 1800);
+      setTimeout(() => {
+        if (!hasAgent(created.id)) return;
+        setAgentStatus(created.id, 'idle', 'Awaiting next instruction');
+        appendTerminalOutput(
+          created.id,
+          '\x1b[90mReady. Inspect diffs in the right pane anytime.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+        );
+      }, 1800);
+    }
+    bootLines.push('\x1b[1;32mclaude>\x1b[0m ');
+    setState('terminalBuffers', created.id, bootLines);
   }
-  bootLines.push('\x1b[1;32mclaude>\x1b[0m ');
-
-  setState('terminalBuffers', created.id, bootLines);
   if (!state.diffsByAgent[created.id]) {
     setState('diffsByAgent', created.id, { working: [], branch: [] });
   }
@@ -638,6 +647,7 @@ function removeAgentLocalState(id: string): void {
   setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
   setState('viewedFilesByAgent', produce((m) => { delete m[id]; }));
   setState('terminalBuffers', produce((m) => { delete m[id]; }));
+  setState('terminalEpochByAgent', produce((m) => { delete m[id]; }));
 
   const nextSlots: DockSlots = [
     dockSlots()[0] === id ? null : dockSlots()[0],
@@ -915,16 +925,21 @@ async function dispatchFeedbackToAgent(
 ): Promise<void> {
   if (items.length === 0) return;
 
-  const { formattedPrompt } = await api.sendFeedback(agentId, items);
+  const { formattedPrompt, injected } = await api.sendFeedback(agentId, items);
   if (!hasAgent(agentId)) return;
-
-  const terminalFormatted = formattedPrompt.replace(/\n/g, '\r\n');
 
   setAgentStatus(
     agentId,
     'working',
     `Addressing ${items.length} review point${items.length > 1 ? 's' : ''}`,
   );
+
+  if (!USE_MOCK_API && injected) {
+    announce(`Sent ${items.length} review point${items.length > 1 ? 's' : ''} to Claude`);
+    return;
+  }
+
+  const terminalFormatted = formattedPrompt.replace(/\n/g, '\r\n');
 
   appendTerminalOutput(
     agentId,
@@ -1129,21 +1144,35 @@ export function approveActivePlan(): void {
   setState('plansByAgent', id, executingPlan);
   void api.submitPlan(id, executingPlan).catch(() => {});
   setAgentStatus(id, 'working', `Executing Plan v${plan.version}`);
-  appendTerminalOutput(
-    id,
-    `\r\n\x1b[34m❯ [harbor plan approved]\x1b[0m Executing Plan v${plan.version}: ${plan.title}\r\n\x1b[32m✻ Running approved steps (reporting progress via harbor_update_plan_step)...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-  );
+  if (USE_MOCK_API) {
+    appendTerminalOutput(
+      id,
+      `\r\n\x1b[34m❯ [harbor plan approved]\x1b[0m Executing Plan v${plan.version}: ${plan.title}\r\n\x1b[32m✻ Running approved steps (reporting progress via harbor_update_plan_step)...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+    );
+  }
   announce(`Approved and started Plan v${plan.version}`);
 }
 
-export function restartMockSession(agentId: string): void {
+export async function restartAgentSession(agentId: string): Promise<void> {
   const agent = state.agents.find((a) => a.id === agentId);
   if (!agent) return;
-  setAgentStatus(agentId, 'idle', 'Session restarted');
-  appendTerminalOutput(
-    agentId,
-    `\r\n\x1b[90m─── Restarted Claude session in ${agent.cwd} ───\x1b[0m\r\n\x1b[1;32mclaude>\x1b[0m `,
-  );
+
+  if (USE_MOCK_API) {
+    setAgentStatus(agentId, 'idle', 'Session restarted');
+    appendTerminalOutput(
+      agentId,
+      `\r\n\x1b[90m─── Restarted Claude session in ${agent.cwd} ───\x1b[0m\r\n\x1b[1;32mclaude>\x1b[0m `,
+    );
+    return;
+  }
+
+  try {
+    const updated = await api.restartAgent(agentId);
+    setAgentStatus(agentId, updated.status, updated.statusDetail);
+    setState('terminalEpochByAgent', agentId, (n) => (n ?? 0) + 1);
+  } catch (err) {
+    console.warn('Restart session failed:', err);
+  }
 }
 
 export {

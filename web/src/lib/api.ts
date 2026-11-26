@@ -29,6 +29,7 @@ interface HarborAPI {
   createAgent(input: CreateAgentInput): Promise<Agent>;
   renameAgent(id: string, name: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
+  restartAgent(id: string): Promise<Agent>;
   getDiff(agentId: string, mode: DiffMode): Promise<DiffFile[]>;
   getPlan(agentId: string): Promise<AgentPlan | null>;
   submitPlan(agentId: string, plan: AgentPlan): Promise<AgentPlan>;
@@ -43,7 +44,7 @@ interface HarborAPI {
   sendFeedback(
     agentId: string,
     items: FeedbackItem[],
-  ): Promise<{ formattedPrompt: string }>;
+  ): Promise<{ formattedPrompt: string; injected?: boolean }>;
 }
 
 let mockAgents: Agent[] = structuredClone(INITIAL_AGENTS);
@@ -129,6 +130,14 @@ const mockApi: HarborAPI = {
     delete mockPlans[id];
     delete mockPRs[id];
     delete mockIssues[id];
+  },
+
+  async restartAgent(id) {
+    const found = mockAgents.find((a) => a.id === id);
+    if (!found) {
+      throw new Error(`agent ${id} not found`);
+    }
+    return structuredClone({ ...found, status: 'idle', statusDetail: 'Session restarted' });
   },
 
   async getDiff(agentId, mode) {
@@ -218,6 +227,12 @@ const httpApi: HarborAPI = {
     });
   },
 
+  restartAgent(id) {
+    return jsonRequest<Agent>(`/api/agents/${encodeURIComponent(id)}/restart`, {
+      method: 'POST',
+    });
+  },
+
   getDiff(agentId, mode) {
     return jsonRequest<DiffFile[]>(
       `/api/agents/${encodeURIComponent(agentId)}/diff?mode=${encodeURIComponent(mode)}`,
@@ -270,7 +285,7 @@ const httpApi: HarborAPI = {
   },
 
   sendFeedback(agentId, items) {
-    return jsonRequest<{ formattedPrompt: string }>(
+    return jsonRequest<{ formattedPrompt: string; injected?: boolean }>(
       `/api/agents/${encodeURIComponent(agentId)}/feedback`,
       {
         method: 'POST',
