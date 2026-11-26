@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,14 +63,20 @@ type WorkspaceTarget struct {
 	PRNumber     *int       `json:"prNumber,omitempty"`
 }
 
+type SessionRepoTouch struct {
+	Files    []string `json:"files,omitempty"`
+	AllFiles bool     `json:"allFiles,omitempty"`
+}
+
 type Agent struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Cwd          string            `json:"cwd"`
-	Targets      []WorkspaceTarget `json:"targets"`
-	Status       AgentStatus       `json:"status"`
-	StatusDetail string            `json:"statusDetail,omitempty"`
-	UpdatedAt    string            `json:"updatedAt"`
+	ID           string                      `json:"id"`
+	Name         string                      `json:"name"`
+	Cwd          string                      `json:"cwd"`
+	Targets      []WorkspaceTarget           `json:"targets"`
+	TouchedRepos map[string]SessionRepoTouch `json:"touchedRepos,omitempty"`
+	Status       AgentStatus                 `json:"status"`
+	StatusDetail string                      `json:"statusDetail,omitempty"`
+	UpdatedAt    string                      `json:"updatedAt"`
 }
 
 type DiffMode string
@@ -77,6 +84,13 @@ type DiffMode string
 const (
 	DiffModeWorking DiffMode = "working"
 	DiffModeBranch  DiffMode = "branch"
+)
+
+type DiffScope string
+
+const (
+	DiffScopeSession   DiffScope = "session"
+	DiffScopeWorkspace DiffScope = "workspace"
 )
 
 type DiffLine struct {
@@ -103,6 +117,11 @@ type DiffFile struct {
 	Status       string     `json:"status"`
 	Additions    int        `json:"additions"`
 	Deletions    int        `json:"deletions"`
+	Binary       bool       `json:"binary,omitempty"`
+	Generated    bool       `json:"generated,omitempty"`
+	TooLarge     bool       `json:"tooLarge,omitempty"`
+	Truncated    bool       `json:"truncated,omitempty"`
+	OmittedLines int        `json:"omittedLines,omitempty"`
 	Hunks        []DiffHunk `json:"hunks"`
 }
 
@@ -262,11 +281,15 @@ type FeedbackItem struct {
 }
 
 type HookEventInput struct {
-	Status        AgentStatus `json:"status"`
-	Detail        string      `json:"detail,omitempty"`
-	Message       string      `json:"message,omitempty"`
-	Event         string      `json:"event,omitempty"`
-	HookEventName string      `json:"hook_event_name,omitempty"`
+	Status        AgentStatus     `json:"status"`
+	Detail        string          `json:"detail,omitempty"`
+	Message       string          `json:"message,omitempty"`
+	Event         string          `json:"event,omitempty"`
+	HookEventName string          `json:"hook_event_name,omitempty"`
+	ToolName      string          `json:"tool_name,omitempty"`
+	ToolInput     json.RawMessage `json:"tool_input,omitempty"`
+	ToolUseID     string          `json:"tool_use_id,omitempty"`
+	Cwd           string          `json:"cwd,omitempty"`
 }
 
 type UpdateStepStatusInput struct {

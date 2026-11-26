@@ -3,6 +3,7 @@ package watcher
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -290,13 +291,35 @@ func collectAgentWatchDirs(agent model.Agent) []string {
 		}
 	}
 
-	for _, t := range agent.Targets {
-		if p := model.ExpandHome(t.Path); p != "" {
-			walk(p, 0)
+	walkRoot := func(p string) {
+		if expanded := model.ExpandHome(p); expanded != "" {
+			walk(expanded, 0)
 		}
 	}
-	if len(agent.Targets) == 0 && agent.Cwd != "" {
-		walk(model.ExpandHome(agent.Cwd), 0)
+
+	if len(agent.TouchedRepos) > 0 {
+		touched := make([]string, 0, len(agent.TouchedRepos))
+		for repoRoot := range agent.TouchedRepos {
+			touched = append(touched, repoRoot)
+		}
+		sort.Strings(touched)
+		for _, repoRoot := range touched {
+			walkRoot(repoRoot)
+		}
+	}
+
+	for _, t := range agent.Targets {
+		if t.Kind != model.TargetKindFolder {
+			walkRoot(t.Path)
+		}
+	}
+	for _, t := range agent.Targets {
+		if t.Kind == model.TargetKindFolder {
+			walkRoot(t.Path)
+		}
+	}
+	if len(agent.Targets) == 0 && len(agent.TouchedRepos) == 0 && agent.Cwd != "" {
+		walkRoot(agent.Cwd)
 	}
 	return dirs
 }

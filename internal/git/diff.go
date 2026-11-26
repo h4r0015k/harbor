@@ -4,21 +4,31 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"harbor/internal/model"
 )
 
 const (
-	gitCmdTimeout        = 5 * time.Second
-	maxChildRepos        = 32
-	maxUntrackedFileSize = 200 * 1024
-	maxUntrackedLines    = 1000
+	gitCmdTimeout         = 5 * time.Second
+	maxChildRepos         = 512
+	maxConcurrentRepos    = 8
+	maxUntrackedFileSize  = 200 * 1024
+	maxUntrackedSingleCap = 4 * 1024 * 1024
+	maxUntrackedLines     = 1000
+	maxInlineFileLines    = 1000
+	maxInlineTotalLines   = 3500
+	maxSingleFileLines    = 5000
+	maxLineDisplayChars   = 2000
 )
 
 type RepoInfo struct {
@@ -27,35 +37,81 @@ type RepoInfo struct {
 	Branch string
 }
 
-func DiscoverRepos(rootPath string) ([]RepoInfo, bool) {
+type numstatEntry struct {
+	additions int
+	deletions int
+	binary    bool
+}
+
+type repoTask struct {
+	repo       RepoInfo
+	targetID   string
+	targetName string
+	baseBranch string
+	branchHint string
+	limitFiles []string // non-empty restricts diff to these repo-relative files
+}
+
+var generatedFileNames = map[string]bool{
+	"package-lock.json": true,
+	"pnpm-lock.yaml":    true,
+	"yarn.lock":         true,
+	"go.sum":            true,
+	"cargo.lock":        true,
+	"composer.lock":     true,
+	"gemfile.lock":      true,
+	"poetry.lock":       true,
+	"uv.lock":           true,
+	"bun.lockb":         true,
+}
+
+var generatedFileSuffixes = []string{
+	".min.js",
+	".min.css",
+	".map",
+	".svg",
+	".snap",
+	".pb.go",
+}
+
+func isGeneratedFile(relPath string) bool {
+	base := strings.ToLower(filepath.Base(relPath))
+	if generatedFileNames[base] {
+		return true
+	}
+	for _, suf := range generatedFileSuffixes {
+		if strings.HasSuffix(base, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func discoverRepoRoots(rootPath string) ([]string, bool, bool) {
 	dir := model.ExpandHome(rootPath)
 	if dir == "" {
-		return nil, false
+		return nil, false, false
 	}
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
-		return nil, false
+		return nil, false, false
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), gitCmdTimeout)
 	defer cancel()
 
 	if top, ok := gitTopLevel(ctx, dir); ok {
-		return []RepoInfo{{
-			Root:   top,
-			Prefix: "",
-			Branch: currentBranch(ctx, top),
-		}}, true
+		return []string{filepath.Clean(top)}, true, true
 	}
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, true
+		return nil, false, true
 	}
 
-	var repos []RepoInfo
+	var roots []string
 	for _, entry := range entries {
-		if len(repos) >= maxChildRepos {
+		if len(roots) >= maxChildRepos {
 			break
 		}
 		name := entry.Name()
@@ -65,89 +121,870 @@ func DiscoverRepos(rootPath string) ([]RepoInfo, bool) {
 		}
 		childPath := filepath.Join(dir, name)
 		if _, err := os.Stat(filepath.Join(childPath, ".git")); err == nil {
-			repos = append(repos, RepoInfo{
-				Root:   childPath,
-				Prefix: name + "/",
-				Branch: currentBranch(ctx, childPath),
-			})
+			roots = append(roots, childPath)
 		}
+	}
+	return roots, false, true
+}
+
+func DiscoverRepoRoots(rootPath string) ([]string, bool) {
+	roots, _, ok := discoverRepoRoots(rootPath)
+	return roots, ok
+}
+
+func DiscoverRepos(rootPath string) ([]RepoInfo, bool) {
+	roots, direct, ok := discoverRepoRoots(rootPath)
+	if !ok {
+		return nil, false
+	}
+	if len(roots) == 0 {
+		return nil, true
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), gitCmdTimeout)
+	defer cancel()
+
+	repos := make([]RepoInfo, 0, len(roots))
+	for _, root := range roots {
+		prefix := ""
+		if !direct {
+			prefix = filepath.Base(root) + "/"
+		}
+		repos = append(repos, RepoInfo{
+			Root:   root,
+			Prefix: prefix,
+			Branch: currentBranch(ctx, root),
+		})
 	}
 	return repos, true
 }
 
-func CollectAgentDiffs(ctx context.Context, agent model.Agent, mode model.DiffMode) ([]model.DiffFile, bool, map[string]string) {
-	targets := agent.Targets
-	if len(targets) == 0 && strings.TrimSpace(agent.Cwd) != "" {
-		targets = []model.WorkspaceTarget{{
+// ResolveRepoFile maps rawPath (file or directory, existing or newly deleted)
+// to its enclosing git repository root and repo-relative slash path.
+func ResolveRepoFile(rawPath, fallbackCwd string) (repoRoot string, relPath string, ok bool) {
+	p := model.ExpandHome(rawPath)
+	if p == "" {
+		return "", "", false
+	}
+	fallback := model.ExpandHome(fallbackCwd)
+	if !filepath.IsAbs(p) && fallback != "" {
+		p = filepath.Join(fallback, p)
+	}
+	p = filepath.Clean(p)
+
+	isDir := false
+	probeDir := ""
+	if info, err := os.Stat(p); err == nil {
+		if info.IsDir() {
+			isDir = true
+			probeDir = p
+		} else {
+			probeDir = filepath.Dir(p)
+		}
+	} else {
+		probeDir = findExistingParentDir(filepath.Dir(p))
+	}
+	if probeDir == "" {
+		return "", "", false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), gitCmdTimeout)
+	defer cancel()
+
+	top, found := gitTopLevel(ctx, probeDir)
+	if !found {
+		return "", "", false
+	}
+	cleanRoot := filepath.Clean(top)
+	if isDir || p == cleanRoot {
+		return cleanRoot, "", true
+	}
+
+	rel, err := filepath.Rel(cleanRoot, p)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		if realRoot, err1 := filepath.EvalSymlinks(cleanRoot); err1 == nil {
+			if realFile, err2 := filepath.EvalSymlinks(p); err2 == nil {
+				if r2, err3 := filepath.Rel(realRoot, realFile); err3 == nil && !strings.HasPrefix(r2, "..") {
+					if r2 == "." {
+						return realRoot, "", true
+					}
+					return realRoot, filepath.ToSlash(r2), true
+				}
+			}
+		}
+		return cleanRoot, "", true
+	}
+	if rel == "." {
+		return cleanRoot, "", true
+	}
+	return cleanRoot, filepath.ToSlash(rel), true
+}
+
+func findExistingParentDir(dir string) string {
+	cur := filepath.Clean(dir)
+	for {
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+}
+
+// SnapshotRepoDirty captures current dirty & untracked file fingerprints for Bash delta tracking.
+func SnapshotRepoDirty(ctx context.Context, repoRoot string) map[string]string {
+	out := make(map[string]string)
+	cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
+	if cleanRoot == "" {
+		return out
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
+	defer cancel()
+
+	raw, err := execGitBytes(cmdCtx, cleanRoot, "status", "--porcelain", "-z")
+	if err != nil || len(raw) == 0 {
+		return out
+	}
+
+	parts := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(parts); i++ {
+		entry := parts[i]
+		if len(entry) < 4 {
+			continue
+		}
+		xy := string(entry[:2])
+		rel := filepath.ToSlash(string(entry[3:]))
+		if strings.TrimSpace(rel) == "" {
+			continue
+		}
+		if xy[0] == 'R' || xy[0] == 'C' || xy[1] == 'R' || xy[1] == 'C' {
+			// Skip the source path emitted as the next NUL record in -z output.
+			i++
+		}
+
+		abs := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+		if info, err := os.Stat(abs); err == nil {
+			out[rel] = fmt.Sprintf("%s|%d|%d", xy, info.Size(), info.ModTime().UnixNano())
+		} else {
+			out[rel] = xy + "|missing"
+		}
+	}
+	return out
+}
+
+// DiffDirtySnapshots returns sorted paths newly added or modified between before and after.
+func DiffDirtySnapshots(before, after map[string]string) []string {
+	var changed []string
+	for path, sig := range after {
+		if prev, ok := before[path]; !ok || prev != sig {
+			changed = append(changed, path)
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+// SnapshotWorkspaceDirty captures dirty file fingerprints for all repos in rootDir
+// (single repo or child repos in a container dir) plus any extraRepoRoots.
+func SnapshotWorkspaceDirty(ctx context.Context, rootDir string, extraRepoRoots []string) map[string]map[string]string {
+	seen := make(map[string]struct{})
+	var roots []string
+	addRoot := func(r string) {
+		clean := filepath.Clean(model.ExpandHome(r))
+		if clean == "" || clean == "." {
+			return
+		}
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+
+	if repoRoots, ok := DiscoverRepoRoots(rootDir); ok {
+		for _, r := range repoRoots {
+			addRoot(r)
+		}
+	}
+	for _, extra := range extraRepoRoots {
+		if repoRoots, ok := DiscoverRepoRoots(extra); ok {
+			for _, r := range repoRoots {
+				addRoot(r)
+			}
+		}
+	}
+
+	out := make(map[string]map[string]string, len(roots))
+	if len(roots) == 0 {
+		return out
+	}
+
+	type snapRes struct {
+		root string
+		snap map[string]string
+	}
+	results := make([]snapRes, len(roots))
+	sem := make(chan struct{}, maxConcurrentRepos)
+	var wg sync.WaitGroup
+
+	for i, root := range roots {
+		wg.Add(1)
+		go func(idx int, r string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[idx] = snapRes{
+				root: r,
+				snap: SnapshotRepoDirty(ctx, r),
+			}
+		}(i, root)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		out[res.root] = res.snap
+	}
+	return out
+}
+
+// DiffWorkspaceSnapshots finds newly created repos/worktrees and newly dirty/modified files across repos.
+func DiffWorkspaceSnapshots(before, after map[string]map[string]string) (fileTouches map[string][]string, newRepos []string) {
+	fileTouches = make(map[string][]string)
+	for repoRoot, afterFiles := range after {
+		beforeFiles, existed := before[repoRoot]
+		if !existed {
+			newRepos = append(newRepos, repoRoot)
+			if len(afterFiles) > 0 {
+				var paths []string
+				for p := range afterFiles {
+					paths = append(paths, p)
+				}
+				sort.Strings(paths)
+				fileTouches[repoRoot] = paths
+			}
+			continue
+		}
+		if delta := DiffDirtySnapshots(beforeFiles, afterFiles); len(delta) > 0 {
+			fileTouches[repoRoot] = delta
+		}
+	}
+	sort.Strings(newRepos)
+	return fileTouches, newRepos
+}
+
+func CollectAgentDiffs(ctx context.Context, agent model.Agent, mode model.DiffMode, scope model.DiffScope) ([]model.DiffFile, bool, map[string]string) {
+	if scope == "" {
+		scope = model.DiffScopeSession
+	}
+
+	hasReal := agentHasRealDir(agent)
+	if !hasReal {
+		return nil, false, map[string]string{}
+	}
+
+	if scope == model.DiffScopeSession && len(agent.TouchedRepos) == 0 {
+		return []model.DiffFile{}, true, map[string]string{}
+	}
+
+	tasks := buildRepoTasks(ctx, agent, scope)
+	if len(tasks) == 0 {
+		return []model.DiffFile{}, true, map[string]string{}
+	}
+
+	type repoResult struct {
+		files    []model.DiffFile
+		targetID string
+		branch   string
+	}
+
+	results := make([]repoResult, len(tasks))
+	sem := make(chan struct{}, maxConcurrentRepos)
+	var wg sync.WaitGroup
+
+	for i, task := range tasks {
+		wg.Add(1)
+		go func(idx int, t repoTask) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			branchLabel := t.repo.Branch
+			if branchLabel == "" {
+				branchLabel = t.branchHint
+			}
+			files := collectRepoDiff(ctx, t, mode, branchLabel)
+			results[idx] = repoResult{
+				files:    files,
+				targetID: t.targetID,
+				branch:   t.repo.Branch,
+			}
+		}(i, task)
+	}
+	wg.Wait()
+
+	allFiles := make([]model.DiffFile, 0)
+	branches := make(map[string]string)
+	remainingInline := maxInlineTotalLines
+
+	for _, res := range results {
+		if res.branch != "" {
+			if _, exists := branches[res.targetID]; !exists {
+				branches[res.targetID] = res.branch
+			}
+		}
+		for _, f := range res.files {
+			if len(f.Hunks) > 0 {
+				lines := countHunkLines(f.Hunks)
+				if lines > remainingInline && len(allFiles) > 0 {
+					f.Hunks = []model.DiffHunk{}
+					f.TooLarge = true
+				} else {
+					remainingInline -= lines
+					if remainingInline < 0 {
+						remainingInline = 0
+					}
+				}
+			}
+			allFiles = append(allFiles, f)
+		}
+	}
+
+	return allFiles, true, branches
+}
+
+func agentHasRealDir(agent model.Agent) bool {
+	for repoRoot := range agent.TouchedRepos {
+		if isExistingDir(repoRoot) {
+			return true
+		}
+	}
+	for _, tgt := range agent.Targets {
+		if isExistingDir(tgt.Path) {
+			return true
+		}
+	}
+	if strings.TrimSpace(agent.Cwd) != "" && isExistingDir(agent.Cwd) {
+		return true
+	}
+	return false
+}
+
+func isExistingDir(raw string) bool {
+	p := model.ExpandHome(raw)
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func buildRepoTasks(ctx context.Context, agent model.Agent, scope model.DiffScope) []repoTask {
+	if scope == model.DiffScopeSession {
+		repoRoots := make([]string, 0, len(agent.TouchedRepos))
+		for root := range agent.TouchedRepos {
+			if isExistingDir(root) {
+				repoRoots = append(repoRoots, root)
+			}
+		}
+		sort.Strings(repoRoots)
+
+		cmdCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
+		defer cancel()
+
+		tasks := make([]repoTask, 0, len(repoRoots))
+		seen := make(map[string]struct{})
+		for _, rawRoot := range repoRoots {
+			cleanRoot := filepath.Clean(model.ExpandHome(rawRoot))
+			if _, dup := seen[cleanRoot]; dup {
+				continue
+			}
+			seen[cleanRoot] = struct{}{}
+
+			touch := agent.TouchedRepos[rawRoot]
+			var limitFiles []string
+			if !touch.AllFiles && len(touch.Files) > 0 {
+				limitFiles = append([]string(nil), touch.Files...)
+				sort.Strings(limitFiles)
+			}
+
+			tgt, prefix := matchTargetForRepo(agent.Targets, cleanRoot)
+			tasks = append(tasks, repoTask{
+				repo: RepoInfo{
+					Root:   cleanRoot,
+					Prefix: prefix,
+					Branch: currentBranch(cmdCtx, cleanRoot),
+				},
+				targetID:   tgt.ID,
+				targetName: tgt.Name,
+				baseBranch: tgt.BaseBranch,
+				branchHint: tgt.Branch,
+				limitFiles: limitFiles,
+			})
+		}
+		return tasks
+	}
+
+	// Workspace scope: explicit repo/worktree targets take precedence over container folders.
+	ordered := make([]model.WorkspaceTarget, 0, len(agent.Targets)+1)
+	for _, t := range agent.Targets {
+		if t.Kind != model.TargetKindFolder {
+			ordered = append(ordered, t)
+		}
+	}
+	for _, t := range agent.Targets {
+		if t.Kind == model.TargetKindFolder {
+			ordered = append(ordered, t)
+		}
+	}
+	if len(ordered) == 0 && strings.TrimSpace(agent.Cwd) != "" {
+		ordered = append(ordered, model.WorkspaceTarget{
 			ID:   "cwd",
 			Name: agent.Name,
 			Path: agent.Cwd,
 			Kind: model.TargetKindFolder,
-		}}
+		})
 	}
 
-	var allFiles []model.DiffFile
-	hasReal := false
-	branches := make(map[string]string)
-	seenRepoRoots := make(map[string]struct{})
-
-	for _, target := range targets {
-		repos, ok := DiscoverRepos(target.Path)
+	var tasks []repoTask
+	seenRoots := make(map[string]struct{})
+	for _, tgt := range ordered {
+		repos, ok := DiscoverRepos(tgt.Path)
 		if !ok {
 			continue
 		}
-		hasReal = true
-
-		for idx, repo := range repos {
+		for _, repo := range repos {
 			cleanRoot := filepath.Clean(repo.Root)
-			if _, dup := seenRepoRoots[cleanRoot]; dup {
+			if _, dup := seenRoots[cleanRoot]; dup {
 				continue
 			}
-			seenRepoRoots[cleanRoot] = struct{}{}
-
-			if idx == 0 && repo.Branch != "" {
-				branches[target.ID] = repo.Branch
-			}
-
-			branchLabel := target.Branch
-			if repo.Branch != "" {
-				branchLabel = repo.Branch
-			}
-
-			rawDiff := runDiffCommand(ctx, repo.Root, mode, target.BaseBranch)
-			parsed := ParseUnifiedDiff(rawDiff, target.ID, target.Name, branchLabel, repo.Prefix)
-			allFiles = append(allFiles, parsed...)
-
-			if mode == model.DiffModeWorking {
-				untracked := collectUntrackedDiffs(ctx, repo.Root, target.ID, target.Name, branchLabel, repo.Prefix)
-				allFiles = append(allFiles, untracked...)
-			}
+			seenRoots[cleanRoot] = struct{}{}
+			tasks = append(tasks, repoTask{
+				repo:       repo,
+				targetID:   tgt.ID,
+				targetName: tgt.Name,
+				baseBranch: tgt.BaseBranch,
+				branchHint: tgt.Branch,
+			})
 		}
 	}
-
-	if allFiles == nil {
-		allFiles = []model.DiffFile{}
-	}
-	return allFiles, hasReal, branches
+	return tasks
 }
 
-func runDiffCommand(ctx context.Context, repoRoot string, mode model.DiffMode, baseBranch string) string {
+func matchTargetForRepo(targets []model.WorkspaceTarget, cleanRoot string) (model.WorkspaceTarget, string) {
+	for _, t := range targets {
+		if filepath.Clean(model.ExpandHome(t.Path)) == cleanRoot {
+			return t, ""
+		}
+	}
+	var best *model.WorkspaceTarget
+	bestLen := -1
+	bestPrefix := ""
+	for i := range targets {
+		tPath := filepath.Clean(model.ExpandHome(targets[i].Path))
+		if tPath == "" {
+			continue
+		}
+		rel, err := filepath.Rel(tPath, cleanRoot)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		if len(tPath) > bestLen {
+			cp := targets[i]
+			best = &cp
+			bestLen = len(tPath)
+			bestPrefix = filepath.ToSlash(rel) + "/"
+		}
+	}
+	if best != nil {
+		return *best, bestPrefix
+	}
+	name := filepath.Base(cleanRoot)
+	return model.WorkspaceTarget{
+		ID:         "repo:" + name,
+		Name:       name,
+		Path:       cleanRoot,
+		Kind:       model.TargetKindRepo,
+		BaseBranch: "main",
+	}, ""
+}
+
+func resolveDiffRevArgs(ctx context.Context, repoRoot string, mode model.DiffMode, baseBranch string) ([]string, bool) {
+	hasHEAD := hasCommitHEAD(ctx, repoRoot)
+	if mode == model.DiffModeBranch {
+		if !hasHEAD {
+			return nil, false
+		}
+		if base := resolveBaseRef(ctx, repoRoot, baseBranch); base != "" {
+			return []string{base + "...HEAD"}, true
+		}
+		return []string{"HEAD"}, true
+	}
+	if hasHEAD {
+		return []string{"HEAD"}, true
+	}
+	return []string{"--cached"}, true
+}
+
+func collectRepoDiff(ctx context.Context, task repoTask, mode model.DiffMode, branchLabel string) []model.DiffFile {
 	cmdCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
 	defer cancel()
 
-	if mode == model.DiffModeBranch {
-		if base := resolveBaseRef(cmdCtx, repoRoot, baseBranch); base != "" {
-			if out, err := execGit(cmdCtx, repoRoot, "diff", "--no-ext-diff", "--no-color", "-U3", base+"...HEAD"); err == nil {
-				return out
+	revArgs, canDiff := resolveDiffRevArgs(cmdCtx, task.repo.Root, mode, task.baseBranch)
+	var files []model.DiffFile
+
+	if canDiff {
+		numstats := readNumstat(cmdCtx, task.repo.Root, revArgs, task.limitFiles)
+		statuses := readNameStatus(cmdCtx, task.repo.Root, revArgs, task.limitFiles)
+
+		// Collect ordered path list from numstat + statuses.
+		orderedPaths := orderedKeys(statuses, numstats)
+		var normalPaths []string
+		budget := maxInlineTotalLines
+
+		for _, relPath := range orderedPaths {
+			ns := numstats[relPath]
+			st := statuses[relPath]
+			if st == "" {
+				st = "modified"
+			}
+			if ns.binary {
+				files = append(files, model.DiffFile{
+					TargetID:     task.targetID,
+					TargetName:   task.targetName,
+					TargetBranch: branchLabel,
+					Path:         task.repo.Prefix + relPath,
+					Status:       st,
+					Binary:       true,
+					Hunks:        []model.DiffHunk{},
+				})
+				continue
+			}
+			if isGeneratedFile(relPath) {
+				files = append(files, model.DiffFile{
+					TargetID:     task.targetID,
+					TargetName:   task.targetName,
+					TargetBranch: branchLabel,
+					Path:         task.repo.Prefix + relPath,
+					Status:       st,
+					Additions:    ns.additions,
+					Deletions:    ns.deletions,
+					Generated:    true,
+					Hunks:        []model.DiffHunk{},
+				})
+				continue
+			}
+			changed := ns.additions + ns.deletions
+			if changed > maxInlineFileLines || (changed > budget && len(normalPaths) > 0) {
+				files = append(files, model.DiffFile{
+					TargetID:     task.targetID,
+					TargetName:   task.targetName,
+					TargetBranch: branchLabel,
+					Path:         task.repo.Prefix + relPath,
+					Status:       st,
+					Additions:    ns.additions,
+					Deletions:    ns.deletions,
+					TooLarge:     true,
+					Hunks:        []model.DiffHunk{},
+				})
+				continue
+			}
+			budget -= changed
+			if budget < 0 {
+				budget = 0
+			}
+			normalPaths = append(normalPaths, relPath)
+		}
+
+		if len(normalPaths) > 0 {
+			diffArgs := append([]string{"diff", "--no-ext-diff", "--no-color", "-U3"}, revArgs...)
+			diffArgs = append(diffArgs, "--")
+			diffArgs = append(diffArgs, normalPaths...)
+			if rawDiff, err := execGit(cmdCtx, task.repo.Root, diffArgs...); err == nil {
+				parsed := ParseUnifiedDiff(rawDiff, task.targetID, task.targetName, branchLabel, task.repo.Prefix)
+				files = append(parsed, files...)
 			}
 		}
 	}
 
-	if out, err := execGit(cmdCtx, repoRoot, "diff", "--no-ext-diff", "--no-color", "-U3", "HEAD"); err == nil {
-		return out
+	if mode == model.DiffModeWorking {
+		untracked := collectUntrackedDiffs(cmdCtx, task.repo.Root, task.targetID, task.targetName, branchLabel, task.repo.Prefix, task.limitFiles, maxInlineTotalLines)
+		files = append(files, untracked...)
 	}
-	out, _ := execGit(cmdCtx, repoRoot, "diff", "--no-ext-diff", "--no-color", "-U3")
+
+	return files
+}
+
+func CollectSingleFileDiff(ctx context.Context, agent model.Agent, targetID, reqPath string, mode model.DiffMode) (model.DiffFile, bool) {
+	cleanReq := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(reqPath), "./"))
+	if cleanReq == "" {
+		return model.DiffFile{}, false
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
+	defer cancel()
+
+	// Locate target info (falling back to Cwd / TouchedRepos)
+	var candidateRoots []RepoInfo
+	targetName := agent.Name
+	baseBranch := "main"
+	branchHint := ""
+
+	for _, tgt := range agent.Targets {
+		if targetID != "" && tgt.ID != targetID {
+			continue
+		}
+		targetName = tgt.Name
+		if tgt.BaseBranch != "" {
+			baseBranch = tgt.BaseBranch
+		}
+		branchHint = tgt.Branch
+		repos, ok := DiscoverRepos(tgt.Path)
+		if ok {
+			candidateRoots = append(candidateRoots, repos...)
+		}
+	}
+	if len(candidateRoots) == 0 {
+		for rawRoot := range agent.TouchedRepos {
+			cleanRoot := filepath.Clean(model.ExpandHome(rawRoot))
+			if isExistingDir(cleanRoot) {
+				candidateRoots = append(candidateRoots, RepoInfo{
+					Root:   cleanRoot,
+					Branch: currentBranch(cmdCtx, cleanRoot),
+				})
+			}
+		}
+	}
+
+	for _, repo := range candidateRoots {
+		relPath := cleanReq
+		if repo.Prefix != "" {
+			if !strings.HasPrefix(cleanReq, repo.Prefix) {
+				continue
+			}
+			relPath = strings.TrimPrefix(cleanReq, repo.Prefix)
+		}
+
+		branchLabel := repo.Branch
+		if branchLabel == "" {
+			branchLabel = branchHint
+		}
+
+		// Try tracked diff first.
+		if revArgs, canDiff := resolveDiffRevArgs(cmdCtx, repo.Root, mode, baseBranch); canDiff {
+			args := append([]string{"diff", "--no-ext-diff", "--no-color", "-U3"}, revArgs...)
+			args = append(args, "--", relPath)
+			if rawDiff, err := execGit(cmdCtx, repo.Root, args...); err == nil && strings.TrimSpace(rawDiff) != "" {
+				parsed := ParseUnifiedDiff(rawDiff, targetID, targetName, branchLabel, repo.Prefix)
+				if len(parsed) > 0 {
+					file := parsed[0]
+					if isGeneratedFile(relPath) {
+						file.Generated = true
+					}
+					capDiffFileLines(&file, maxSingleFileLines)
+					return file, true
+				}
+			}
+		}
+
+		// Try untracked working file fallback.
+		if mode == model.DiffModeWorking {
+			absPath := filepath.Join(repo.Root, filepath.FromSlash(relPath))
+			info, err := os.Stat(absPath)
+			if err == nil && !info.IsDir() {
+				if info.Size() > maxUntrackedSingleCap {
+					return model.DiffFile{
+						TargetID:     targetID,
+						TargetName:   targetName,
+						TargetBranch: branchLabel,
+						Path:         repo.Prefix + relPath,
+						Status:       "added",
+						TooLarge:     true,
+						Hunks:        []model.DiffHunk{},
+					}, true
+				}
+				if raw, err := os.ReadFile(absPath); err == nil {
+					if isBinaryData(raw) {
+						return model.DiffFile{
+							TargetID:     targetID,
+							TargetName:   targetName,
+							TargetBranch: branchLabel,
+							Path:         repo.Prefix + relPath,
+							Status:       "added",
+							Binary:       true,
+							Hunks:        []model.DiffHunk{},
+						}, true
+					}
+					diffLines, totalLines, truncated, omitted := buildAddedFileLinesCapped(raw, maxSingleFileLines)
+					hunks := []model.DiffHunk{}
+					if len(diffLines) > 0 {
+						hunks = append(hunks, model.DiffHunk{
+							Header:   "@@ -0,0 +1," + strconv.Itoa(len(diffLines)) + " @@",
+							OldStart: 0,
+							OldLines: 0,
+							NewStart: 1,
+							NewLines: len(diffLines),
+							Lines:    diffLines,
+						})
+					}
+					return model.DiffFile{
+						TargetID:     targetID,
+						TargetName:   targetName,
+						TargetBranch: branchLabel,
+						Path:         repo.Prefix + relPath,
+						Status:       "added",
+						Additions:    totalLines,
+						Generated:    isGeneratedFile(relPath),
+						Truncated:    truncated,
+						OmittedLines: omitted,
+						Hunks:        hunks,
+					}, true
+				}
+			}
+		}
+	}
+
+	return model.DiffFile{}, false
+}
+
+func capDiffFileLines(file *model.DiffFile, maxLines int) {
+	kept := 0
+	omitted := 0
+	var out []model.DiffHunk
+	for _, h := range file.Hunks {
+		if kept >= maxLines {
+			omitted += len(h.Lines)
+			continue
+		}
+		if kept+len(h.Lines) <= maxLines {
+			out = append(out, h)
+			kept += len(h.Lines)
+			continue
+		}
+		remain := maxLines - kept
+		omitted += len(h.Lines) - remain
+		h.Lines = h.Lines[:remain]
+		out = append(out, h)
+		kept = maxLines
+	}
+	if omitted > 0 {
+		file.Hunks = out
+		file.Truncated = true
+		file.OmittedLines = omitted
+	}
+}
+
+func countHunkLines(hunks []model.DiffHunk) int {
+	total := 0
+	for _, h := range hunks {
+		total += len(h.Lines)
+	}
+	return total
+}
+
+func readNumstat(ctx context.Context, repoRoot string, revArgs, limitFiles []string) map[string]numstatEntry {
+	args := append([]string{"diff", "--numstat", "-z"}, revArgs...)
+	if len(limitFiles) > 0 {
+		args = append(args, "--")
+		args = append(args, limitFiles...)
+	}
+	raw, err := execGitBytes(ctx, repoRoot, args...)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+
+	out := make(map[string]numstatEntry)
+	parts := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(parts); i++ {
+		rec := string(parts[i])
+		if rec == "" {
+			continue
+		}
+		fields := strings.SplitN(rec, "\t", 3)
+		if len(fields) < 3 {
+			continue
+		}
+		addStr, delStr, path := fields[0], fields[1], fields[2]
+		if path == "" && i+2 < len(parts) {
+			// Rename format in numstat -z: "<add>\t<del>\t\0<old>\0<new>\0"
+			path = string(parts[i+2])
+			i += 2
+		}
+		path = filepath.ToSlash(path)
+		if addStr == "-" || delStr == "-" {
+			out[path] = numstatEntry{binary: true}
+			continue
+		}
+		adds, _ := strconv.Atoi(addStr)
+		dels, _ := strconv.Atoi(delStr)
+		out[path] = numstatEntry{additions: adds, deletions: dels}
+	}
 	return out
+}
+
+func readNameStatus(ctx context.Context, repoRoot string, revArgs, limitFiles []string) map[string]string {
+	args := append([]string{"diff", "--name-status", "-z"}, revArgs...)
+	if len(limitFiles) > 0 {
+		args = append(args, "--")
+		args = append(args, limitFiles...)
+	}
+	raw, err := execGitBytes(ctx, repoRoot, args...)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+
+	out := make(map[string]string)
+	parts := bytes.Split(raw, []byte{0})
+	for i := 0; i+1 < len(parts); i += 2 {
+		code := string(parts[i])
+		if code == "" {
+			i--
+			continue
+		}
+		status := "modified"
+		switch {
+		case strings.HasPrefix(code, "A"):
+			status = "added"
+		case strings.HasPrefix(code, "D"):
+			status = "deleted"
+		case strings.HasPrefix(code, "R"), strings.HasPrefix(code, "C"):
+			status = "renamed"
+			if i+2 < len(parts) {
+				out[filepath.ToSlash(string(parts[i+2]))] = status
+				i++
+				continue
+			}
+		}
+		out[filepath.ToSlash(string(parts[i+1]))] = status
+	}
+	return out
+}
+
+func orderedKeys(statuses map[string]string, numstats map[string]numstatEntry) []string {
+	seen := make(map[string]struct{}, len(statuses)+len(numstats))
+	var keys []string
+	for k := range numstats {
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	for k := range statuses {
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func hasCommitHEAD(ctx context.Context, repoRoot string) bool {
+	_, err := execGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil
 }
 
 func resolveBaseRef(ctx context.Context, repoRoot, preferred string) string {
@@ -190,50 +1027,124 @@ func currentBranch(ctx context.Context, repoRoot string) string {
 }
 
 func execGit(ctx context.Context, dir string, args ...string) (string, error) {
+	raw, err := execGitBytes(ctx, dir, args...)
+	return string(raw), err
+}
+
+func execGitBytes(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	return stdout.String(), err
+	return stdout.Bytes(), err
 }
 
-func collectUntrackedDiffs(ctx context.Context, repoRoot, targetID, targetName, targetBranch, pathPrefix string) []model.DiffFile {
-	cmdCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(cmdCtx, "git", "-C", repoRoot, "ls-files", "--others", "--exclude-standard", "-z")
-	out, err := cmd.Output()
+func collectUntrackedDiffs(ctx context.Context, repoRoot, targetID, targetName, targetBranch, pathPrefix string, limitFiles []string, inlineBudget int) []model.DiffFile {
+	out, err := execGitBytes(ctx, repoRoot, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil || len(out) == 0 {
 		return nil
 	}
 
+	var limitSet map[string]struct{}
+	if len(limitFiles) > 0 {
+		limitSet = make(map[string]struct{}, len(limitFiles))
+		for _, f := range limitFiles {
+			limitSet[f] = struct{}{}
+		}
+	}
+
 	var files []model.DiffFile
+	budget := inlineBudget
+
 	for _, entry := range bytes.Split(out, []byte{0}) {
 		if len(entry) == 0 {
 			continue
 		}
 		relPath := filepath.ToSlash(string(entry))
+		if limitSet != nil {
+			if _, ok := limitSet[relPath]; !ok {
+				continue
+			}
+		}
+
 		absPath := filepath.Join(repoRoot, filepath.FromSlash(relPath))
 		info, err := os.Stat(absPath)
-		if err != nil || info.IsDir() || info.Size() > maxUntrackedFileSize {
+		if err != nil || info.IsDir() {
+			continue
+		}
+
+		if info.Size() > maxUntrackedFileSize {
+			files = append(files, model.DiffFile{
+				TargetID:     targetID,
+				TargetName:   targetName,
+				TargetBranch: targetBranch,
+				Path:         pathPrefix + relPath,
+				Status:       "added",
+				Generated:    isGeneratedFile(relPath),
+				TooLarge:     !isGeneratedFile(relPath),
+				Hunks:        []model.DiffHunk{},
+			})
 			continue
 		}
 
 		raw, err := os.ReadFile(absPath)
-		if err != nil || isBinaryData(raw) {
+		if err != nil {
+			continue
+		}
+		if isBinaryData(raw) {
+			files = append(files, model.DiffFile{
+				TargetID:     targetID,
+				TargetName:   targetName,
+				TargetBranch: targetBranch,
+				Path:         pathPrefix + relPath,
+				Status:       "added",
+				Binary:       true,
+				Hunks:        []model.DiffHunk{},
+			})
 			continue
 		}
 
-		diffLines, lineCount := buildAddedFileLines(raw)
+		diffLines, totalLines, truncated, omitted := buildAddedFileLinesCapped(raw, maxUntrackedLines)
+		if isGeneratedFile(relPath) {
+			files = append(files, model.DiffFile{
+				TargetID:     targetID,
+				TargetName:   targetName,
+				TargetBranch: targetBranch,
+				Path:         pathPrefix + relPath,
+				Status:       "added",
+				Additions:    totalLines,
+				Generated:    true,
+				Hunks:        []model.DiffHunk{},
+			})
+			continue
+		}
+		if totalLines > maxInlineFileLines || (len(diffLines) > budget && len(files) > 0) {
+			files = append(files, model.DiffFile{
+				TargetID:     targetID,
+				TargetName:   targetName,
+				TargetBranch: targetBranch,
+				Path:         pathPrefix + relPath,
+				Status:       "added",
+				Additions:    totalLines,
+				TooLarge:     true,
+				Hunks:        []model.DiffHunk{},
+			})
+			continue
+		}
+
+		budget -= len(diffLines)
+		if budget < 0 {
+			budget = 0
+		}
 		hunks := []model.DiffHunk{}
-		if lineCount > 0 {
+		if len(diffLines) > 0 {
 			hunks = append(hunks, model.DiffHunk{
-				Header:   "@@ -0,0 +1," + strconv.Itoa(lineCount) + " @@",
+				Header:   "@@ -0,0 +1," + strconv.Itoa(len(diffLines)) + " @@",
 				OldStart: 0,
 				OldLines: 0,
 				NewStart: 1,
-				NewLines: lineCount,
+				NewLines: len(diffLines),
 				Lines:    diffLines,
 			})
 		}
@@ -244,8 +1155,9 @@ func collectUntrackedDiffs(ctx context.Context, repoRoot, targetID, targetName, 
 			TargetBranch: targetBranch,
 			Path:         pathPrefix + relPath,
 			Status:       "added",
-			Additions:    lineCount,
-			Deletions:    0,
+			Additions:    totalLines,
+			Truncated:    truncated,
+			OmittedLines: omitted,
 			Hunks:        hunks,
 		})
 	}
@@ -260,15 +1172,19 @@ func isBinaryData(data []byte) bool {
 	return bytes.IndexByte(sample, 0) != -1
 }
 
-func buildAddedFileLines(raw []byte) ([]model.DiffLine, int) {
+func buildAddedFileLinesCapped(raw []byte, maxLines int) ([]model.DiffLine, int, bool, int) {
 	text := strings.TrimSuffix(string(raw), "\n")
 	if text == "" {
-		return nil, 0
+		return nil, 0, false, 0
 	}
 	split := strings.Split(text, "\n")
-	capped := len(split) > maxUntrackedLines
-	if capped {
-		split = split[:maxUntrackedLines]
+	total := len(split)
+	truncated := false
+	omitted := 0
+	if total > maxLines {
+		truncated = true
+		omitted = total - maxLines
+		split = split[:maxLines]
 	}
 
 	lines := make([]model.DiffLine, 0, len(split))
@@ -277,10 +1193,21 @@ func buildAddedFileLines(raw []byte) ([]model.DiffLine, int) {
 		lines = append(lines, model.DiffLine{
 			Type:    "add",
 			NewLine: &num,
-			Content: strings.TrimSuffix(line, "\r"),
+			Content: clipDisplayLine(strings.TrimSuffix(line, "\r")),
 		})
 	}
-	return lines, len(lines)
+	return lines, total, truncated, omitted
+}
+
+func clipDisplayLine(s string) string {
+	if len(s) <= maxLineDisplayChars {
+		return s
+	}
+	end := maxLineDisplayChars
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + " …"
 }
 
 func ParseUnifiedDiff(raw, targetID, targetName, targetBranch, pathPrefix string) []model.DiffFile {
@@ -350,6 +1277,9 @@ func ParseUnifiedDiff(raw, targetID, targetName, targetBranch, pathPrefix string
 				cur.Status = "renamed"
 				cur.Path = pathPrefix + strings.TrimPrefix(line, "rename to ")
 				continue
+			case strings.HasPrefix(line, "Binary files "):
+				cur.Binary = true
+				continue
 			case strings.HasPrefix(line, "--- "):
 				continue
 			case strings.HasPrefix(line, "+++ "):
@@ -404,7 +1334,7 @@ func ParseUnifiedDiff(raw, targetID, targetName, targetBranch, pathPrefix string
 			curHunk.Lines = append(curHunk.Lines, model.DiffLine{
 				Type:    "add",
 				NewLine: &n,
-				Content: line[1:],
+				Content: clipDisplayLine(line[1:]),
 			})
 			cur.Additions++
 			newLine++
@@ -413,7 +1343,7 @@ func ParseUnifiedDiff(raw, targetID, targetName, targetBranch, pathPrefix string
 			curHunk.Lines = append(curHunk.Lines, model.DiffLine{
 				Type:    "del",
 				OldLine: &o,
-				Content: line[1:],
+				Content: clipDisplayLine(line[1:]),
 			})
 			cur.Deletions++
 			oldLine++
@@ -423,7 +1353,7 @@ func ParseUnifiedDiff(raw, targetID, targetName, targetBranch, pathPrefix string
 				Type:    "context",
 				OldLine: &o,
 				NewLine: &n,
-				Content: line[1:],
+				Content: clipDisplayLine(line[1:]),
 			})
 			oldLine++
 			newLine++

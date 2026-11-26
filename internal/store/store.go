@@ -366,6 +366,70 @@ func (s *Store) UpdateTargetStats(agentID string, files []model.DiffFile, branch
 	return cloneAgent(s.snap.Agents[idx]), true
 }
 
+func (s *Store) RecordSessionTouch(agentID, repoRoot, relPath string, allFiles bool) (model.Agent, bool, bool, error) {
+	cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		return model.Agent{}, false, false, fmt.Errorf("%w: repoRoot is required", ErrInvalidInput)
+	}
+	normRel := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
+	if normRel == "." {
+		normRel = ""
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(agentID)
+	if idx == -1 {
+		return model.Agent{}, false, false, ErrNotFound
+	}
+
+	agent := &s.snap.Agents[idx]
+	if agent.TouchedRepos == nil {
+		agent.TouchedRepos = make(map[string]model.SessionRepoTouch)
+	}
+
+	entry, exists := agent.TouchedRepos[cleanRoot]
+	changed := !exists
+	if allFiles && !entry.AllFiles {
+		entry.AllFiles = true
+		changed = true
+	} else if normRel != "" && !slices.Contains(entry.Files, normRel) {
+		entry.Files = append(entry.Files, normRel)
+		changed = true
+	}
+	agent.TouchedRepos[cleanRoot] = entry
+
+	targetAdded := false
+	hasTarget := false
+	for _, tgt := range agent.Targets {
+		if filepath.Clean(model.ExpandHome(tgt.Path)) == cleanRoot {
+			hasTarget = true
+			break
+		}
+	}
+	if !hasTarget {
+		newTarget := buildTarget(model.CreateTargetInput{
+			Name: filepath.Base(cleanRoot),
+			Path: cleanRoot,
+			Kind: model.TargetKindRepo,
+		}, "repo")
+		agent.Targets = append(agent.Targets, newTarget)
+		targetAdded = true
+		changed = true
+	}
+
+	if !changed {
+		return cloneAgent(*agent), false, false, nil
+	}
+
+	agent.UpdatedAt = "just now"
+	if err := s.saveLocked(); err != nil {
+		return model.Agent{}, false, false, err
+	}
+	return cloneAgent(*agent), targetAdded, true, nil
+}
+
 func (s *Store) GetDiff(agentID string, mode model.DiffMode) ([]model.DiffFile, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -696,6 +760,16 @@ func cloneAgent(a model.Agent) model.Agent {
 		targets[i] = cloneTarget(t)
 	}
 	a.Targets = targets
+	if a.TouchedRepos != nil {
+		cp := make(map[string]model.SessionRepoTouch, len(a.TouchedRepos))
+		for k, v := range a.TouchedRepos {
+			cp[k] = model.SessionRepoTouch{
+				Files:    slices.Clone(v.Files),
+				AllFiles: v.AllFiles,
+			}
+		}
+		a.TouchedRepos = cp
+	}
 	return a
 }
 
