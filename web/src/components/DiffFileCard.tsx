@@ -13,11 +13,16 @@ import type {
 import { FILE_STATUS_META, ISSUE_SEVERITY_META } from './AgentMeta';
 import {
   IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconMessage,
   IconPlus,
   IconTrash,
 } from './Icons';
+
+const MAX_WORD_DIFF_LINES = 400;
+const MAX_HIGHLIGHT_LINE_CHARS = 500;
+const MAX_DISPLAY_LINE_CHARS = 2000;
 
 export interface ActiveLineTarget {
   targetId: string;
@@ -88,6 +93,14 @@ function renderCodeSegments(
   segments: DiffSegment[] | undefined,
   changedClass: string,
 ) {
+  if (content.length > MAX_HIGHLIGHT_LINE_CHARS) {
+    const clipped =
+      content.length > MAX_DISPLAY_LINE_CHARS
+        ? `${content.slice(0, MAX_DISPLAY_LINE_CHARS)} … (+${content.length - MAX_DISPLAY_LINE_CHARS} chars)`
+        : content;
+    return <span class="text-fg-muted">{clipped}</span>;
+  }
+
   if (!segments) {
     const tokens = tokenizeCodeLine(content);
     return (
@@ -119,6 +132,8 @@ interface DiffFileCardProps {
   viewStyle: DiffViewStyle;
   hideHeader?: boolean;
   hideComposer?: boolean;
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
   isMultiTarget: boolean;
   viewed: boolean;
   noteValue: string;
@@ -320,24 +335,62 @@ export function DiffFileCard(props: DiffFileCardProps) {
       {/* Optional slim file header (used in All mode; omitted in Step mode to avoid duplicating Bar 2) */}
       <Show when={!props.hideHeader}>
         <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5">
-          <div class="flex items-center gap-2 min-w-0">
-            <span
-              class={`font-mono-code text-[11px] font-semibold ${badge().textClass}`}
+          <Show
+            when={props.onToggleCollapsed}
+            fallback={
+              <div class="flex items-center gap-2 min-w-0">
+                <span
+                  class={`font-mono-code text-[11px] font-semibold ${badge().textClass}`}
+                >
+                  {badge().label}
+                </span>
+                <Show when={props.isMultiTarget}>
+                  <span
+                    title={props.file.targetBranch ?? props.file.targetName}
+                    class="shrink-0 font-mono-code text-[11px] text-fg-muted"
+                  >
+                    {props.file.targetName} /
+                  </span>
+                </Show>
+                <span class="truncate font-mono-code text-xs text-fg">
+                  {props.file.path}
+                </span>
+              </div>
+            }
+          >
+            <button
+              type="button"
+              onClick={props.onToggleCollapsed}
+              aria-expanded={!props.collapsed}
+              title={props.collapsed ? 'Expand file diff' : 'Collapse file diff'}
+              class="group flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
             >
-              {badge().label}
-            </span>
-            <Show when={props.isMultiTarget}>
-              <span
-                title={props.file.targetBranch ?? props.file.targetName}
-                class="shrink-0 font-mono-code text-[11px] text-fg-muted"
+              <Show
+                when={props.collapsed}
+                fallback={
+                  <IconChevronDown class="h-3.5 w-3.5 shrink-0 text-fg-subtle group-hover:text-fg" />
+                }
               >
-                {props.file.targetName} /
+                <IconChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-subtle group-hover:text-fg" />
+              </Show>
+              <span
+                class={`font-mono-code text-[11px] font-semibold shrink-0 ${badge().textClass}`}
+              >
+                {badge().label}
               </span>
-            </Show>
-            <span class="truncate font-mono-code text-xs text-fg">
-              {props.file.path}
-            </span>
-          </div>
+              <Show when={props.isMultiTarget}>
+                <span
+                  title={props.file.targetBranch ?? props.file.targetName}
+                  class="shrink-0 font-mono-code text-[11px] text-fg-muted"
+                >
+                  {props.file.targetName} /
+                </span>
+              </Show>
+              <span class="truncate font-mono-code text-xs text-fg">
+                {props.file.path}
+              </span>
+            </button>
+          </Show>
 
           <div class="flex items-center gap-3 shrink-0">
             <div class="flex items-center gap-1.5 font-mono-code tabular-nums text-[11px]">
@@ -361,13 +414,16 @@ export function DiffFileCard(props: DiffFileCardProps) {
         </div>
       </Show>
 
-      {/* Diff Hunks */}
-      <div class="divide-y divide-border bg-canvas">
-        <For each={props.file.hunks}>
-          {(hunk: DiffHunk) => {
-            const wordDiffMap = createMemo(() =>
-              computeHunkWordDiffs(hunk.lines),
-            );
+      <Show when={!props.collapsed}>
+        {/* Diff Hunks */}
+        <div class="divide-y divide-border bg-canvas">
+          <For each={props.file.hunks}>
+            {(hunk: DiffHunk) => {
+              const wordDiffMap = createMemo(() =>
+                hunk.lines.length > MAX_WORD_DIFF_LINES
+                  ? new Map<DiffLine, DiffSegment[]>()
+                  : computeHunkWordDiffs(hunk.lines),
+              );
             const splitPairs = createMemo(() =>
               props.viewStyle === 'split'
                 ? pairHunkLinesForSplit(hunk.lines)
@@ -713,6 +769,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
             </button>
           </div>
         </div>
+      </Show>
       </Show>
     </div>
   );

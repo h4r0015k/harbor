@@ -66,6 +66,10 @@ export function LocalDiffView() {
   const [highlightedLineKey, setHighlightedLineKey] = createSignal<
     string | null
   >(null);
+  const [collapsedFiles, setCollapsedFiles] = createSignal<
+    Record<string, boolean>
+  >({});
+  const [fileFilter, setFileFilter] = createSignal('');
 
   let scrollContainerRef: HTMLDivElement | undefined;
 
@@ -75,6 +79,14 @@ export function LocalDiffView() {
     setQueueOpen(false);
     setFileMenuOpen(false);
     setHighlightedLineKey(null);
+    setCollapsedFiles({});
+    setFileFilter('');
+  });
+
+  createEffect(() => {
+    if (!fileMenuOpen()) {
+      setFileFilter('');
+    }
   });
 
   createEffect(() => {
@@ -108,6 +120,37 @@ export function LocalDiffView() {
     }
   });
 
+  const isFileCollapsed = (key: string) => Boolean(collapsedFiles()[key]);
+
+  const toggleFileCollapsed = (key: string) => {
+    setCollapsedFiles((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const expandFile = (key: string) => {
+    setCollapsedFiles((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+  };
+
+  const allFilesCollapsed = createMemo(() => {
+    const list = filteredDiffs();
+    return (
+      list.length > 0 &&
+      list.every((f) => isFileCollapsed(diffFileKey(f.targetId, f.path)))
+    );
+  });
+
+  const toggleAllCollapsed = () => {
+    const list = filteredDiffs();
+    if (allFilesCollapsed()) {
+      setCollapsedFiles({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const f of list) {
+      next[diffFileKey(f.targetId, f.path)] = true;
+    }
+    setCollapsedFiles(next);
+  };
+
   const activeFile = createMemo<DiffFile | undefined>(() => {
     const files = filteredDiffs();
     if (files.length === 0) return undefined;
@@ -127,6 +170,9 @@ export function LocalDiffView() {
     if (idx !== -1) {
       setCurrentIndex(idx);
       const compositeKey = diffFileKey(target.targetId, target.filePath);
+      if (viewLayout() === 'all') {
+        expandFile(compositeKey);
+      }
       if (target.lineNumber !== undefined) {
         const lineKey = `${compositeKey}:new:${target.lineNumber}`;
         setHighlightedLineKey(lineKey);
@@ -258,10 +304,14 @@ export function LocalDiffView() {
     if (viewLayout() === 'all' && scrollContainerRef) {
       const targetFile = files[bounded];
       const compositeKey = diffFileKey(targetFile.targetId, targetFile.path);
-      const el = scrollContainerRef.querySelector(
-        `[data-file-key="${CSS.escape(compositeKey)}"]`,
-      );
-      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      expandFile(compositeKey);
+      const container = scrollContainerRef;
+      queueMicrotask(() => {
+        const el = container.querySelector(
+          `[data-file-key="${CSS.escape(compositeKey)}"]`,
+        );
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
     } else if (scrollContainerRef) {
       scrollContainerRef.scrollTop = 0;
     }
@@ -539,11 +589,30 @@ export function LocalDiffView() {
                 </div>
               </Show>
 
+              <Show when={filteredDiffs().length >= 6}>
+                <div class="border-b border-border px-2.5 py-1.5">
+                  <input
+                    type="text"
+                    value={fileFilter()}
+                    onInput={(e) => setFileFilter(e.currentTarget.value)}
+                    placeholder="Filter files..."
+                    class="w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+                  />
+                </div>
+              </Show>
+
               <div class="max-h-72 overflow-y-auto divide-y divide-border">
-                <For each={filteredDiffs()}>
-                  {(file, idx) => {
+                <For
+                  each={filteredDiffs()
+                    .map((file, index) => ({ file, index }))
+                    .filter(({ file }) => {
+                      const q = fileFilter().trim().toLowerCase();
+                      return !q || file.path.toLowerCase().includes(q);
+                    })}
+                >
+                  {({ file, index }) => {
                     const fKey = () => diffFileKey(file.targetId, file.path);
-                    const isCurrent = () => currentIndex() === idx();
+                    const isCurrent = () => currentIndex() === index;
                     const viewed = () => {
                       const id = activeAgentId();
                       return id
@@ -560,7 +629,7 @@ export function LocalDiffView() {
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          goToChange(idx());
+                          goToChange(index);
                           setFileMenuOpen(false);
                         }}
                         class={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition cursor-pointer ${
@@ -693,6 +762,21 @@ export function LocalDiffView() {
             </div>
           </Show>
 
+          <Show when={viewLayout() === 'all' && filteredDiffs().length > 0}>
+            <button
+              type="button"
+              onClick={toggleAllCollapsed}
+              title={
+                allFilesCollapsed()
+                  ? 'Expand all file diffs'
+                  : 'Collapse all file diffs into accordion headers'
+              }
+              class="rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+            >
+              {allFilesCollapsed() ? 'Expand all' : 'Collapse all'}
+            </button>
+          </Show>
+
           <button
             type="button"
             onClick={() =>
@@ -747,6 +831,10 @@ export function LocalDiffView() {
                   viewStyle={diffViewStyle()}
                   hideHeader={viewLayout() === 'step'}
                   hideComposer={viewLayout() === 'step'}
+                  collapsed={
+                    viewLayout() === 'all' && isFileCollapsed(compositeKey())
+                  }
+                  onToggleCollapsed={() => toggleFileCollapsed(compositeKey())}
                   isMultiTarget={isMultiTarget()}
                   viewed={(() => {
                     const id = activeAgentId();
