@@ -90,6 +90,10 @@ func (s *Server) handleUpsertPlan(w http.ResponseWriter, r *http.Request) {
 			Payload: agent,
 		})
 	}
+	if saved.Status == model.PlanStatusExecuting {
+		msg := fmt.Sprintf("Plan v%d (%s) approved. Execute the approved steps and report progress via harbor_update_plan_step.\r", saved.Version, saved.Title)
+		_ = s.term.Write(id, []byte(msg))
+	}
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -232,8 +236,26 @@ func (s *Server) handleSendFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"formattedPrompt": model.FormatFeedbackPrompt(payload.Items),
+	prompt := model.FormatFeedbackPrompt(payload.Items)
+	injected := s.term.Write(id, []byte(prompt+"\r")) == nil
+	if injected {
+		status := model.AgentStatusWorking
+		detail := fmt.Sprintf("Addressing %d review point(s)", len(payload.Items))
+		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
+			Status:       &status,
+			StatusDetail: &detail,
+		}); err == nil {
+			s.broker.Publish(events.Event{
+				Type:    "agent.updated",
+				AgentID: id,
+				Payload: updated,
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"formattedPrompt": prompt,
+		"injected":        injected,
 	})
 }
 

@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"harbor/internal/events"
+	"harbor/internal/model"
 	"harbor/internal/server"
 	"harbor/internal/store"
+	"harbor/internal/terminal"
 )
 
 func defaultDataPath() string {
@@ -40,6 +42,7 @@ func expandHome(p string) string {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7777", "listen address")
 	dataPath := flag.String("data", defaultDataPath(), "path to JSON state file (empty for in-memory)")
+	cmdName := flag.String("cmd", "claude", "command to spawn inside each agent PTY (e.g. claude or bash)")
 	demo := flag.Bool("demo", false, "seed sample agents, diffs, plans, and issues if state is empty")
 	flag.Parse()
 
@@ -54,9 +57,31 @@ func main() {
 	}
 
 	broker := events.NewBroker()
-	srv := server.New(st, broker)
+	termMgr := terminal.NewManager(terminal.Options{
+		Command:   *cmdName,
+		HarborURL: "http://" + *addr,
+		OnExit: func(agentID string, waitErr error) {
+			status := model.AgentStatusExited
+			detail := "Session exited"
+			if waitErr != nil {
+				detail = "Exited with error"
+			}
+			if updated, updateErr := st.UpdateAgent(agentID, model.UpdateAgentInput{
+				Status:       &status,
+				StatusDetail: &detail,
+			}); updateErr == nil {
+				broker.Publish(events.Event{
+					Type:    "agent.updated",
+					AgentID: agentID,
+					Payload: updated,
+				})
+			}
+		},
+	})
 
-	// No global WriteTimeout because SSE /api/events connections stay open indefinitely.
+	srv := server.New(st, broker, termMgr)
+
+	// No global WriteTimeout because SSE /api/events and WebSocket streams stay open indefinitely.
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv,
@@ -67,7 +92,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("harbor listening on http://%s (demo=%v)", *addr, *demo)
+		log.Printf("harbor listening on http://%s (cmd=%s, demo=%v)", *addr, *cmdName, *demo)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("http server: %v", err)
 		}
@@ -75,6 +100,8 @@ func main() {
 
 	<-ctx.Done()
 	log.Printf("shutting down harbor...")
+
+	termMgr.CloseAll()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

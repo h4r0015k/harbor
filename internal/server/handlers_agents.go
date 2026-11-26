@@ -60,6 +60,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	s.term.CloseSession(id)
 	if err := s.store.DeleteAgent(id); err != nil {
 		writeStoreError(w, err)
 		return

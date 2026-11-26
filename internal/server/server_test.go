@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"harbor/internal/events"
 	"harbor/internal/model"
 	"harbor/internal/store"
+	"harbor/internal/terminal"
 )
 
 func newTestServer(t *testing.T, dataPath string) (*Server, *store.Store) {
@@ -23,7 +26,9 @@ func newTestServer(t *testing.T, dataPath string) (*Server, *store.Store) {
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
-	return New(st, events.NewBroker()), st
+	termMgr := terminal.NewManager(terminal.Options{Command: "/bin/sh"})
+	t.Cleanup(termMgr.CloseAll)
+	return New(st, events.NewBroker(), termMgr), st
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
@@ -342,5 +347,87 @@ func TestValidationAndClaudeHookPayloads(t *testing.T) {
 	}
 	if updated.Status != model.AgentStatusNeedsAttention || updated.StatusDetail != "Need approval" {
 		t.Fatalf("unexpected hook result: %+v", updated)
+	}
+}
+
+func TestTerminalWebSocketFeedbackAndRestart(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	ts := httptest.NewServer(srv)
+	defer func() {
+		ts.CloseClientConnections()
+		ts.Close()
+	}()
+
+	workDir := t.TempDir()
+	rec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{
+		Name: "pty-agent",
+		Cwd:  workDir,
+		Targets: []model.CreateTargetInput{
+			{Name: "api-server", Path: workDir, Kind: model.TargetKindFolder},
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create agent = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var agent model.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &agent); err != nil {
+		t.Fatalf("unmarshal agent: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/agents/" + agent.ID + "/terminal"
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":100,"rows":30}`)); err != nil {
+		t.Fatalf("ws resize write: %v", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","data":"echo ws-pty-ok\n"}`)); err != nil {
+		t.Fatalf("ws input write: %v", err)
+	}
+
+	var out strings.Builder
+	for !strings.Contains(out.String(), "ws-pty-ok") {
+		_, chunk, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("ws read before echo: %v (got %q)", err, out.String())
+		}
+		out.Write(chunk)
+	}
+
+	fbRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/feedback", map[string]any{
+		"items": []model.FeedbackItem{
+			{
+				Source:     "local_diff",
+				TargetID:   agent.Targets[0].ID,
+				TargetName: "api-server",
+				FilePath:   "main.go",
+				Body:       "pty-feedback-check",
+			},
+		},
+	})
+	if fbRec.Code != http.StatusOK {
+		t.Fatalf("feedback status = %d, body = %s", fbRec.Code, fbRec.Body.String())
+	}
+	if !strings.Contains(fbRec.Body.String(), `"injected":true`) {
+		t.Fatalf("expected injected=true in feedback response: %s", fbRec.Body.String())
+	}
+
+	for !strings.Contains(out.String(), "pty-feedback-check") {
+		_, chunk, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("ws read waiting for injected feedback: %v (got %q)", err, out.String())
+		}
+		out.Write(chunk)
+	}
+
+	restartRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/restart", nil)
+	if restartRec.Code != http.StatusOK {
+		t.Fatalf("restart status = %d, body = %s", restartRec.Code, restartRec.Body.String())
 	}
 }

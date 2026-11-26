@@ -6,10 +6,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"harbor/internal/events"
 	"harbor/internal/store"
+	"harbor/internal/terminal"
 )
 
 const maxRequestBodyBytes = 2 << 20 // 2 MiB
@@ -17,13 +19,18 @@ const maxRequestBodyBytes = 2 << 20 // 2 MiB
 type Server struct {
 	store  *store.Store
 	broker *events.Broker
+	term   *terminal.Manager
 	mux    *http.ServeMux
 }
 
-func New(st *store.Store, broker *events.Broker) *Server {
+func New(st *store.Store, broker *events.Broker, term *terminal.Manager) *Server {
+	if term == nil {
+		term = terminal.NewManager(terminal.Options{})
+	}
 	s := &Server{
 		store:  st,
 		broker: broker,
+		term:   term,
 		mux:    http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -33,11 +40,13 @@ func New(st *store.Store, broker *events.Broker) *Server {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
+	s.mux.HandleFunc("GET /ws/agents/{id}/terminal", s.handleTerminalWS)
 
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/agents", s.handleCreateAgent)
 	s.mux.HandleFunc("PATCH /api/agents/{id}", s.handleUpdateAgent)
 	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleDeleteAgent)
+	s.mux.HandleFunc("POST /api/agents/{id}/restart", s.handleRestartAgent)
 
 	s.mux.HandleFunc("POST /api/agents/{id}/targets", s.handleAddTarget)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/targets/{targetId}", s.handleRemoveTarget)
@@ -68,7 +77,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	s.mux.ServeHTTP(w, r)
-	if r.URL.Path != "/api/events" && r.URL.Path != "/api/health" {
+	if r.URL.Path != "/api/events" && r.URL.Path != "/api/health" && !strings.HasPrefix(r.URL.Path, "/ws/") {
 		log.Printf("%s %s (%s)", r.Method, r.URL.Path, time.Since(start).Round(time.Microsecond))
 	}
 }
