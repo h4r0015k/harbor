@@ -1,0 +1,489 @@
+package mcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"harbor/internal/events"
+	"harbor/internal/git"
+	"harbor/internal/model"
+	"harbor/internal/store"
+	"harbor/internal/watcher"
+)
+
+const (
+	protocolVersionDefault = "2025-03-26"
+	maxMCPBodyBytes        = 2 << 20
+)
+
+type Handler struct {
+	store       *store.Store
+	broker      *events.Broker
+	watcher     *watcher.Manager
+	refreshDiff func(agentID string)
+}
+
+func NewHandler(st *store.Store, broker *events.Broker, watch *watcher.Manager, refreshDiff func(string)) *Handler {
+	return &Handler{
+		store:       st,
+		broker:      broker,
+		watcher:     watch,
+		refreshDiff: refreshDiff,
+	}
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type toolDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodDelete:
+		w.WriteHeader(http.StatusOK)
+		return
+	case http.MethodGet:
+		w.Header().Set("Allow", "POST, DELETE")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	case http.MethodPost:
+	default:
+		w.Header().Set("Allow", "POST, DELETE")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	agentID := r.PathValue("id")
+	agent, ok := h.store.GetAgent(agentID)
+	if !ok {
+		writeRPCError(w, http.StatusNotFound, nil, -32001, "agent not found")
+		return
+	}
+
+	body := http.MaxBytesReader(w, r.Body, maxMCPBodyBytes)
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		writeRPCError(w, http.StatusBadRequest, nil, -32700, "failed to read request body")
+		return
+	}
+
+	var req rpcRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeRPCError(w, http.StatusBadRequest, nil, -32700, "invalid JSON-RPC payload")
+		return
+	}
+
+	w.Header().Set("Mcp-Session-Id", "harbor-"+agentID)
+
+	// Notifications have no id (or explicit null id); acknowledge with 202 Accepted.
+	trimmedID := strings.TrimSpace(string(req.ID))
+	isNotification := trimmedID == "" || trimmedID == "null"
+	if isNotification || strings.HasPrefix(req.Method, "notifications/") {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	switch req.Method {
+	case "initialize":
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &params)
+		ver := strings.TrimSpace(params.ProtocolVersion)
+		if ver == "" {
+			ver = protocolVersionDefault
+		}
+		writeRPCResult(w, req.ID, map[string]any{
+			"protocolVersion": ver,
+			"capabilities": map[string]any{
+				"tools": map[string]any{},
+			},
+			"serverInfo": map[string]any{
+				"name":    "harbor",
+				"version": "0.1.0",
+			},
+		})
+
+	case "ping":
+		writeRPCResult(w, req.ID, map[string]any{})
+
+	case "tools/list":
+		writeRPCResult(w, req.ID, map[string]any{
+			"tools": toolDefinitions(),
+		})
+
+	case "tools/call":
+		var params struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			writeRPCError(w, http.StatusOK, req.ID, -32602, "invalid tools/call params")
+			return
+		}
+		text, isErr := h.callTool(agent, params.Name, params.Arguments)
+		writeRPCResult(w, req.ID, map[string]any{
+			"content": []map[string]any{
+				{"type": "text", "text": text},
+			},
+			"isError": isErr,
+		})
+
+	default:
+		writeRPCError(w, http.StatusOK, req.ID, -32601, fmt.Sprintf("method not found: %s", req.Method))
+	}
+}
+
+func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessage) (string, bool) {
+	switch name {
+	case "harbor_report_changes":
+		return h.toolReportChanges(agent, rawArgs)
+	case "harbor_submit_plan":
+		return h.toolSubmitPlan(agent, rawArgs)
+	case "harbor_update_plan_step":
+		return h.toolUpdatePlanStep(agent, rawArgs)
+	case "harbor_raise_issues":
+		return h.toolRaiseIssues(agent, rawArgs)
+	case "harbor_set_status":
+		return h.toolSetStatus(agent, rawArgs)
+	default:
+		return fmt.Sprintf("unknown tool: %s", name), true
+	}
+}
+
+func (h *Handler) toolReportChanges(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Paths   []string `json:"paths"`
+		Summary string   `json:"summary"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid arguments: %v", err), true
+	}
+	if len(args.Paths) == 0 {
+		return "paths array must contain at least one file or repository path", true
+	}
+
+	var recorded []string
+	var ignored []string
+	var latestAgent model.Agent
+	anyTargetAdded := false
+	anyChanged := false
+
+	for _, rawPath := range args.Paths {
+		p := strings.TrimSpace(rawPath)
+		if p == "" {
+			continue
+		}
+		repoRoot, relPath, ok := git.ResolveRepoFile(p, agent.Cwd)
+		if !ok {
+			ignored = append(ignored, p)
+			continue
+		}
+		allFiles := relPath == ""
+		updated, targetAdded, changed, err := h.store.RecordSessionTouch(agent.ID, repoRoot, relPath, allFiles)
+		if err != nil {
+			return fmt.Sprintf("failed to record path %q: %v", p, err), true
+		}
+		latestAgent = updated
+		if targetAdded {
+			anyTargetAdded = true
+		}
+		if changed {
+			anyChanged = true
+		}
+		if allFiles {
+			recorded = append(recorded, repoRoot+" (repo)")
+		} else {
+			recorded = append(recorded, repoRoot+":"+relPath)
+		}
+	}
+
+	if len(recorded) == 0 {
+		return fmt.Sprintf("none of the supplied paths resolved to a git repository (%s)", strings.Join(ignored, ", ")), true
+	}
+
+	if anyTargetAdded && h.watcher != nil {
+		h.watcher.SyncAgent(latestAgent)
+	}
+	if anyChanged {
+		h.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: agent.ID,
+			Payload: latestAgent,
+		})
+	}
+	if h.refreshDiff != nil {
+		go h.refreshDiff(agent.ID)
+	}
+
+	msg := fmt.Sprintf("Recorded %d path(s) for session %s: %s", len(recorded), agent.ID, strings.Join(recorded, ", "))
+	if len(ignored) > 0 {
+		msg += fmt.Sprintf(" (skipped non-git paths: %s)", strings.Join(ignored, ", "))
+	}
+	return msg, false
+}
+
+func (h *Handler) toolSubmitPlan(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var plan model.AgentPlan
+	if err := json.Unmarshal(rawArgs, &plan); err != nil {
+		return fmt.Sprintf("invalid plan arguments: %v", err), true
+	}
+
+	saved, err := h.store.UpsertPlan(agent.ID, plan)
+	if err != nil {
+		return fmt.Sprintf("failed to submit plan: %v", err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "plan.updated",
+		AgentID: agent.ID,
+		Payload: saved,
+	})
+	if updatedAgent, ok := h.store.GetAgent(agent.ID); ok {
+		h.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: agent.ID,
+			Payload: updatedAgent,
+		})
+	}
+	return fmt.Sprintf("Submitted plan v%d (%s) with %d step(s)", saved.Version, saved.Status, len(saved.Steps)), false
+}
+
+func (h *Handler) toolUpdatePlanStep(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		StepID string `json:"stepId"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid step update arguments: %v", err), true
+	}
+
+	saved, err := h.store.UpdatePlanStep(agent.ID, args.StepID, args.Status)
+	if err != nil {
+		return fmt.Sprintf("failed to update step %q: %v", args.StepID, err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "plan.updated",
+		AgentID: agent.ID,
+		Payload: saved,
+	})
+	return fmt.Sprintf("Updated plan step %s -> %s", args.StepID, args.Status), false
+}
+
+func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Issues []model.ReviewIssue `json:"issues"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid issues arguments: %v", err), true
+	}
+
+	saved, err := h.store.UpsertIssues(agent.ID, args.Issues)
+	if err != nil {
+		return fmt.Sprintf("failed to raise issues: %v", err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "issues.updated",
+		AgentID: agent.ID,
+		Payload: saved,
+	})
+	return fmt.Sprintf("Recorded %d review issue(s)", len(saved)), false
+}
+
+func (h *Handler) toolSetStatus(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Status model.AgentStatus `json:"status"`
+		Detail string            `json:"detail"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid status arguments: %v", err), true
+	}
+	if args.Status != "" && !model.ValidAgentStatus(args.Status) {
+		return fmt.Sprintf("invalid status %q", args.Status), true
+	}
+
+	var update model.UpdateAgentInput
+	if args.Status != "" {
+		update.Status = &args.Status
+	}
+	if detail := strings.TrimSpace(args.Detail); detail != "" {
+		update.StatusDetail = &detail
+	}
+	if update.Status == nil && update.StatusDetail == nil {
+		return "either status or detail is required", true
+	}
+
+	updated, err := h.store.UpdateAgent(agent.ID, update)
+	if err != nil {
+		return fmt.Sprintf("failed to update agent status: %v", err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "agent.updated",
+		AgentID: agent.ID,
+		Payload: updated,
+	})
+	return fmt.Sprintf("Agent status updated: %s (%s)", updated.Status, updated.StatusDetail), false
+}
+
+func toolDefinitions() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        "harbor_report_changes",
+			Description: "Register files or external git repositories modified by this session (e.g. via Bash scripts or generators) so Harbor attributes their diffs cleanly to this session.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"paths": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "File or repository directory paths modified by this session.",
+					},
+					"summary": map[string]any{
+						"type":        "string",
+						"description": "Optional brief description of the change.",
+					},
+				},
+				"required": []string{"paths"},
+			},
+		},
+		{
+			Name:        "harbor_submit_plan",
+			Description: "Submit or revise the structured implementation plan displayed in Harbor's Plan tab.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title":     map[string]any{"type": "string"},
+					"summary":   map[string]any{"type": "string"},
+					"status":    map[string]any{"type": "string", "enum": []string{"draft", "approved", "executing", "completed"}},
+					"questions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"risks":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"steps": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"id":     map[string]any{"type": "string"},
+								"title":  map[string]any{"type": "string"},
+								"detail": map[string]any{"type": "string"},
+								"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done", "skipped"}},
+								"files": map[string]any{
+									"type": "array",
+									"items": map[string]any{
+										"type": "object",
+										"properties": map[string]any{
+											"targetName": map[string]any{"type": "string"},
+											"filePath":   map[string]any{"type": "string"},
+											"lineNumber": map[string]any{"type": "integer"},
+										},
+									},
+								},
+							},
+							"required": []string{"title", "detail"},
+						},
+					},
+				},
+				"required": []string{"title", "summary", "steps"},
+			},
+		},
+		{
+			Name:        "harbor_update_plan_step",
+			Description: "Update status of an individual step in the active Harbor plan.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"stepId": map[string]any{"type": "string"},
+					"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done", "skipped"}},
+				},
+				"required": []string{"stepId", "status"},
+			},
+		},
+		{
+			Name:        "harbor_raise_issues",
+			Description: "Publish structured code review findings to Harbor's Issues tab and inline diff view.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"issues": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"targetName": map[string]any{"type": "string"},
+								"filePath":   map[string]any{"type": "string"},
+								"lineNumber": map[string]any{"type": "integer"},
+								"severity":   map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
+								"category":   map[string]any{"type": "string"},
+								"title":      map[string]any{"type": "string"},
+								"detail":     map[string]any{"type": "string"},
+								"suggestion": map[string]any{"type": "string"},
+							},
+							"required": []string{"filePath", "lineNumber", "severity", "title", "detail"},
+						},
+					},
+				},
+				"required": []string{"issues"},
+			},
+		},
+		{
+			Name:        "harbor_set_status",
+			Description: "Update the session status and short status detail shown in Harbor's sidebar.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"status": map[string]any{"type": "string", "enum": []string{"working", "needs_attention", "idle"}},
+					"detail": map[string]any{"type": "string"},
+				},
+				"required": []string{"detail"},
+			},
+		},
+	}
+}
+
+func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(rpcResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result:  result,
+	})
+}
+
+func writeRPCError(w http.ResponseWriter, httpStatus int, id json.RawMessage, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(httpStatus)
+	_ = json.NewEncoder(w).Encode(rpcResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error: &rpcError{
+			Code:    code,
+			Message: msg,
+		},
+	})
+}
