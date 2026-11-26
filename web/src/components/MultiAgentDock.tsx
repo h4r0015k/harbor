@@ -19,7 +19,7 @@ export function MultiAgentDock() {
   const [openSlot, setOpenSlot] = createSignal<DockSlotIndex | null>(null);
 
   return (
-    <div class="grid h-full w-full grid-cols-[repeat(3,minmax(0,1fr))] divide-x divide-border bg-canvas">
+    <div class="grid h-full w-full grid-cols-[repeat(3,minmax(0,1fr))] grid-rows-[minmax(0,1fr)] overflow-hidden divide-x divide-border bg-canvas">
       <For each={SLOTS}>
         {(slotIdx) => {
           const slotAgentId = () => dockSlots()[slotIdx];
@@ -30,7 +30,7 @@ export function MultiAgentDock() {
           const isOpen = () => openSlot() === slotIdx;
 
           return (
-            <div class="flex h-full min-w-0 flex-col bg-canvas">
+            <div class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-canvas">
               <Show
                 when={agent()}
                 fallback={

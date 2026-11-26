@@ -391,7 +391,7 @@ export function TerminalPane() {
                   <div class="absolute inset-x-0 -top-0.5 h-1.5 hover:bg-border-strong active:bg-accent transition-colors z-20" />
                 </div>
 
-                <div class="flex-1 min-h-[140px] min-w-0">
+                <div class="flex-1 min-h-0 min-w-0 overflow-hidden">
                   <MultiAgentDock />
                 </div>
               </Show>

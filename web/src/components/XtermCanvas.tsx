@@ -178,6 +178,10 @@ export function XtermCanvas(props: XtermCanvasProps) {
       socket.send(
         JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
       );
+      requestAnimationFrame(() => {
+        if (ws !== socket || !term) return;
+        safeFit();
+      });
     };
 
     socket.onmessage = (event) => {
@@ -285,9 +289,13 @@ export function XtermCanvas(props: XtermCanvasProps) {
 
   return (
     <div
-      ref={containerRef}
-      class={`h-full w-full overflow-hidden ${props.compact ? 'xterm-compact' : ''}`}
+      class="relative h-full w-full min-h-0 min-w-0 overflow-hidden"
       onClick={() => term?.focus()}
-    />
+    >
+      <div
+        ref={containerRef}
+        class={`absolute inset-0 overflow-hidden ${props.compact ? 'xterm-compact' : ''}`}
+      />
+    </div>
   );
 }
