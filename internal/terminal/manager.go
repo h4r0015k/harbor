@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -244,7 +245,7 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidCwd, agent.Cwd)
 	}
 
-	args := buildCommandArgs(m.opts.Command, agent)
+	args := buildCommandArgs(m.opts.Command, m.opts.HarborURL, agent)
 	cmd := exec.Command(m.opts.Command, args...)
 	cmd.Dir = cwd
 	cmd.Env = append(
@@ -320,9 +321,43 @@ func (m *Manager) Write(agentID string, data []byte) error {
 	return sess.Write(data)
 }
 
+// SubmitPrompt injects a prompt into the agent PTY and submits it with a separate Enter keystroke.
+// For Claude Code's TUI, the body is wrapped in bracketed paste so multi-line prompts are not split
+// and the trailing CR arrives after the paste burst completes.
+func (m *Manager) SubmitPrompt(agentID, prompt string) error {
+	body := strings.TrimRight(prompt, "\r\n")
+	if body == "" {
+		return nil
+	}
+
+	m.mu.Lock()
+	sess := m.sessions[agentID]
+	isClaude := filepath.Base(m.opts.Command) == "claude"
+	m.mu.Unlock()
+	if sess == nil {
+		return ErrSessionNotRunning
+	}
+
+	payload := []byte(body)
+	if isClaude {
+		payload = []byte("\x1b[200~" + body + "\x1b[201~")
+	}
+	if err := sess.Write(payload); err != nil {
+		return err
+	}
+
+	time.Sleep(120 * time.Millisecond)
+	return sess.Write([]byte("\r"))
+}
+
 func (m *Manager) Restart(agent model.Agent) (*Session, error) {
 	m.CloseSession(agent.ID)
 	return m.Ensure(agent)
+}
+
+func (m *Manager) CleanupAgent(agentID string) {
+	m.CloseSession(agentID)
+	CleanupClaudeConfig(agentID)
 }
 
 func (m *Manager) CloseSession(agentID string) {
@@ -357,13 +392,25 @@ func (m *Manager) CloseAll() {
 	wg.Wait()
 }
 
-func buildCommandArgs(cmdName string, agent model.Agent) []string {
+func buildCommandArgs(cmdName, harborURL string, agent model.Agent) []string {
 	if filepath.Base(cmdName) != "claude" {
 		return nil
 	}
+	var args []string
+	if mcpPath, settingsPath, err := ensureClaudeConfig(agent.ID, harborURL); err == nil {
+		if mcpPath != "" {
+			args = append(args, "--mcp-config", mcpPath)
+		}
+		if settingsPath != "" {
+			args = append(args, "--settings", settingsPath)
+		}
+		if mcpPath != "" || settingsPath != "" {
+			args = append(args, "--append-system-prompt", harborSystemPrompt)
+		}
+	}
+
 	cleanCwd := filepath.Clean(model.ExpandHome(agent.Cwd))
 	seen := map[string]struct{}{cleanCwd: {}}
-	var args []string
 	for _, tgt := range agent.Targets {
 		if tgt.Path == "" {
 			continue

@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -141,5 +142,40 @@ func TestManagerShellPTY(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if after := exitCount.Load(); after != before {
 		t.Fatalf("intentional CloseSession triggered OnExit (%d -> %d)", before, after)
+	}
+}
+
+func TestBuildClaudeConfigLiteralHookURL(t *testing.T) {
+	agentID := "agent-literal-hook-test"
+	defer CleanupClaudeConfig(agentID)
+
+	mcpPath, settingsPath, err := ensureClaudeConfig(agentID, "http://127.0.0.1:7777/")
+	if err != nil {
+		t.Fatalf("ensureClaudeConfig: %v", err)
+	}
+
+	mcpRaw, err := os.ReadFile(mcpPath)
+	if err != nil {
+		t.Fatalf("read mcp.json: %v", err)
+	}
+	if !strings.Contains(string(mcpRaw), "http://127.0.0.1:7777/mcp/agents/"+agentID) {
+		t.Fatalf("mcp.json missing agent endpoint: %s", string(mcpRaw))
+	}
+
+	settingsRaw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	settingsStr := string(settingsRaw)
+	if !strings.Contains(settingsStr, "http://127.0.0.1:7777/api/hooks/"+agentID) {
+		t.Fatalf("settings.json missing literal hook URL: %s", settingsStr)
+	}
+	if strings.Contains(settingsStr, "$HARBOR_AGENT_ID") || strings.Contains(settingsStr, `\u003e`) {
+		t.Fatalf("settings.json should bake literal URL and avoid HTML escaping: %s", settingsStr)
+	}
+
+	CleanupClaudeConfig(agentID)
+	if _, err := os.Stat(claudeConfigDir(agentID)); !os.IsNotExist(err) {
+		t.Fatalf("expected CleanupClaudeConfig to remove directory, stat err=%v", err)
 	}
 }
