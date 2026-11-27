@@ -4,12 +4,44 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [solid(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('@xterm/')) {
+            return 'xterm';
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:7777',
         changeOrigin: true,
+        configure(proxy) {
+          proxy.on('proxyRes', (proxyRes, req, res) => {
+            const contentType = String(proxyRes.headers['content-type'] ?? '');
+            const isSSE = contentType.includes('text/event-stream');
+            const finishClient = () => {
+              if (!res.writableEnded) {
+                res.end();
+              }
+            };
+            proxyRes.on('aborted', finishClient);
+            proxyRes.on('error', finishClient);
+            if (isSSE) {
+              proxyRes.on('close', finishClient);
+            }
+            req.on('close', () => {
+              if (!proxyRes.destroyed) {
+                proxyRes.destroy();
+              }
+            });
+          });
+        },
       },
       '/ws': {
         target: 'ws://127.0.0.1:7777',

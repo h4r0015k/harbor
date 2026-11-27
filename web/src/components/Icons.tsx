@@ -71,14 +71,6 @@ export function IconPanelRight(props: IconProps) {
   );
 }
 
-export function IconExpand(props: IconProps) {
-  return (
-    <SvgIcon class={props.class}>
-      <path d="M6 3H3v3M10 13h3v-3M3 3l3.5 3.5M13 13l-3.5-3.5" />
-    </SvgIcon>
-  );
-}
-
 export function IconChevronLeft(props: IconProps) {
   return (
     <SvgIcon class={props.class} strokeWidth="1.6">

@@ -3,8 +3,10 @@ import { AgentSidebar } from './components/AgentSidebar';
 import { NewAgentModal } from './components/NewAgentModal';
 import { ReviewPanel } from './components/ReviewPanel';
 import { TerminalPane } from './components/TerminalPane';
+import { isTypingContext } from './lib/format';
 import {
   cycleTheme,
+  disconnectEventStream,
   loadInitialData,
   reviewOpen,
   reviewSize,
@@ -21,18 +23,6 @@ import {
   statusAnnouncement,
   toggleTerminalLayout,
 } from './store/harborStore';
-
-function isTypingContext(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.isContentEditable
-  ) {
-    return true;
-  }
-  return Boolean(target.closest('.xterm'));
-}
 
 export function App() {
   let reviewPaneRef: HTMLDivElement | undefined;
@@ -85,7 +75,12 @@ export function App() {
     };
 
     window.addEventListener('keydown', onKeyDown);
-    onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+    window.addEventListener('beforeunload', disconnectEventStream);
+    onCleanup(() => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('beforeunload', disconnectEventStream);
+      disconnectEventStream();
+    });
   });
 
   const startResize = (side: 'left' | 'right', startEvent: PointerEvent) => {

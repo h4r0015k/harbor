@@ -7,7 +7,7 @@ import {
   onMount,
   Show,
 } from 'solid-js';
-import { fileBaseName } from '../lib/format';
+import { fileBaseName, isTypingContext } from '../lib/format';
 import { useDismissible } from '../lib/useDismissible';
 import type {
   DiffFile,
@@ -342,16 +342,12 @@ export function LocalDiffView() {
 
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || reviewTab() !== 'local') {
-        return;
-      }
-      const tgt = e.target;
       if (
-        tgt instanceof HTMLElement &&
-        (tgt.tagName === 'INPUT' ||
-          tgt.tagName === 'TEXTAREA' ||
-          tgt.isContentEditable ||
-          Boolean(tgt.closest('.xterm')))
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        reviewTab() !== 'local' ||
+        isTypingContext(e.target)
       ) {
         return;
       }
