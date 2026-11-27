@@ -21,7 +21,7 @@ import (
 const (
 	gitCmdTimeout         = 5 * time.Second
 	maxChildRepos         = 512
-	maxConcurrentRepos    = 8
+	maxConcurrentRepos    = 16
 	maxUntrackedFileSize  = 200 * 1024
 	maxUntrackedSingleCap = 4 * 1024 * 1024
 	maxUntrackedLines     = 1000
@@ -291,6 +291,7 @@ func DiffDirtySnapshots(before, after map[string]string) []string {
 // SnapshotWorkspaceDirty captures dirty file fingerprints for all repos in rootDir
 // (single repo or child repos in a container dir) plus any extraRepoRoots.
 func SnapshotWorkspaceDirty(ctx context.Context, rootDir string, extraRepoRoots []string) map[string]map[string]string {
+	seenDirs := make(map[string]struct{}, 1+len(extraRepoRoots))
 	seen := make(map[string]struct{})
 	var roots []string
 	addRoot := func(r string) {
@@ -304,18 +305,25 @@ func SnapshotWorkspaceDirty(ctx context.Context, rootDir string, extraRepoRoots 
 		seen[clean] = struct{}{}
 		roots = append(roots, clean)
 	}
-
-	if repoRoots, ok := DiscoverRepoRoots(rootDir); ok {
-		for _, r := range repoRoots {
-			addRoot(r)
+	scanDir := func(d string) {
+		clean := filepath.Clean(model.ExpandHome(d))
+		if clean == "" || clean == "." {
+			return
 		}
-	}
-	for _, extra := range extraRepoRoots {
-		if repoRoots, ok := DiscoverRepoRoots(extra); ok {
+		if _, ok := seenDirs[clean]; ok {
+			return
+		}
+		seenDirs[clean] = struct{}{}
+		if repoRoots, ok := DiscoverRepoRoots(clean); ok {
 			for _, r := range repoRoots {
 				addRoot(r)
 			}
 		}
+	}
+
+	scanDir(rootDir)
+	for _, extra := range extraRepoRoots {
+		scanDir(extra)
 	}
 
 	out := make(map[string]map[string]string, len(roots))

@@ -231,7 +231,8 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		return model.Agent{}, ErrNotFound
 	}
 
-	agent := s.snap.Agents[idx]
+	prev := s.snap.Agents[idx]
+	agent := prev
 	if in.Name != nil {
 		trimmed := strings.TrimSpace(*in.Name)
 		if trimmed == "" {
@@ -247,6 +248,9 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 	}
 	if in.StatusDetail != nil {
 		agent.StatusDetail = strings.TrimSpace(*in.StatusDetail)
+	}
+	if agent.Name == prev.Name && agent.Status == prev.Status && agent.StatusDetail == prev.StatusDetail {
+		return cloneAgent(prev), nil
 	}
 	agent.UpdatedAt = "just now"
 	s.snap.Agents[idx] = agent
