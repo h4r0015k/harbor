@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"harbor/internal/events"
@@ -84,6 +85,17 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	})
 	if rec.Code != http.StatusOK || rec.Header().Get("Mcp-Session-Id") == "" {
 		t.Fatalf("initialize status=%d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	var initResp struct {
+		Result struct {
+			Instructions string `json:"instructions"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &initResp); err != nil {
+		t.Fatalf("decode initialize: %v", err)
+	}
+	if !strings.Contains(initResp.Result.Instructions, "mcp__harbor__harbor_submit_plan") || !strings.Contains(initResp.Result.Instructions, "ToolSearch") {
+		t.Fatalf("initialize missing Harbor instructions: %q", initResp.Result.Instructions)
 	}
 
 	// 2. notifications/initialized -> 202 Accepted

@@ -381,6 +381,79 @@ func TestContainerBashWorktreeDeltaHook(t *testing.T) {
 	}
 }
 
+func TestPlanMarkdownFallbackAndPlanFeedback(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	agent, err := st.CreateAgent(model.CreateAgentInput{
+		Name: "plan-agent",
+		Cwd:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	mdPlan := `# Retry Queue Rollout
+
+Add exponential backoff without blocking sibling workers.
+
+## Steps
+1. Wire Retry Helper — Extract backoff calculator into queues/retry.js.
+2. Add Tests — Verify cap at 5 attempts.
+
+## Open Questions
+- Should dead-letter jobs notify Slack?
+
+## Risks
+- Misconfigured jitter could bunch retries.
+`
+
+	hookBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PostToolUse",
+		"tool_name":       "ExitPlanMode",
+		"tool_input": map[string]any{
+			"plan": mdPlan,
+		},
+	})
+	hookResp, err := http.Post(ts.URL+"/api/hooks/"+agent.ID, "application/json", bytes.NewReader(hookBody))
+	if err != nil {
+		t.Fatalf("POST ExitPlanMode hook: %v", err)
+	}
+	hookResp.Body.Close()
+	if hookResp.StatusCode != http.StatusOK {
+		t.Fatalf("ExitPlanMode hook status = %d, want 200", hookResp.StatusCode)
+	}
+
+	plan, err := st.GetPlan(agent.ID)
+	if err != nil || plan == nil {
+		t.Fatalf("GetPlan: %v (plan=%v)", err, plan)
+	}
+	if plan.Title != "Retry Queue Rollout" || plan.Status != model.PlanStatusDraft {
+		t.Fatalf("unexpected plan header: %+v", plan)
+	}
+	if len(plan.Steps) != 2 || plan.Steps[0].Title != "Wire Retry Helper" {
+		t.Fatalf("unexpected plan steps: %+v", plan.Steps)
+	}
+	if len(plan.Questions) != 1 || len(plan.Risks) != 1 {
+		t.Fatalf("expected 1 question & 1 risk, got q=%v r=%v", plan.Questions, plan.Risks)
+	}
+
+	emptyRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan/feedback", map[string]any{
+		"prompt": "   ",
+	})
+	if emptyRec.Code != http.StatusBadRequest {
+		t.Fatalf("empty plan feedback status = %d, want 400", emptyRec.Code)
+	}
+
+	okRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan/feedback", map[string]any{
+		"prompt": "Revise step 1 to cap delay at 30s.",
+	})
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("valid plan feedback status = %d, body = %s", okRec.Code, okRec.Body.String())
+	}
+}
+
 func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
@@ -697,6 +770,59 @@ func TestValidationAndClaudeHookPayloads(t *testing.T) {
 	}
 	if updated.Status != model.AgentStatusNeedsAttention || updated.StatusDetail != "Need approval" {
 		t.Fatalf("unexpected hook result: %+v", updated)
+	}
+
+	// ?claude=1 SessionStart returns Harbor system context.
+	ssRec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
+		"hook_event_name": "SessionStart",
+	})
+	if ssRec.Code != http.StatusOK {
+		t.Fatalf("SessionStart hook status = %d, body = %s", ssRec.Code, ssRec.Body.String())
+	}
+	var ssBody struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(ssRec.Body.Bytes(), &ssBody); err != nil {
+		t.Fatalf("unmarshal SessionStart: %v", err)
+	}
+	if ssBody.HookSpecificOutput.HookEventName != "SessionStart" || !strings.Contains(ssBody.HookSpecificOutput.AdditionalContext, "mcp__harbor__harbor_submit_plan") {
+		t.Fatalf("unexpected SessionStart hookSpecificOutput: %+v", ssBody)
+	}
+
+	// ?claude=1 UserPromptSubmit requesting a plan returns plan reminder context.
+	upPlanRec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"prompt":          "plan out a plan to extend logging functionality in admin ui frontend",
+	})
+	if upPlanRec.Code != http.StatusOK {
+		t.Fatalf("UserPromptSubmit plan status = %d, body = %s", upPlanRec.Code, upPlanRec.Body.String())
+	}
+	var upPlanBody struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(upPlanRec.Body.Bytes(), &upPlanBody); err != nil {
+		t.Fatalf("unmarshal UserPromptSubmit plan: %v", err)
+	}
+	if upPlanBody.HookSpecificOutput.HookEventName != "UserPromptSubmit" || !strings.Contains(upPlanBody.HookSpecificOutput.AdditionalContext, "mcp__harbor__harbor_submit_plan") {
+		t.Fatalf("unexpected UserPromptSubmit plan hookSpecificOutput: %+v", upPlanBody)
+	}
+
+	// ?claude=1 UserPromptSubmit approving execution returns {} without hookSpecificOutput.
+	upExecRec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"prompt":          "go ahead with the error logging plan",
+	})
+	if upExecRec.Code != http.StatusOK {
+		t.Fatalf("UserPromptSubmit exec status = %d, body = %s", upExecRec.Code, upExecRec.Body.String())
+	}
+	if strings.Contains(upExecRec.Body.String(), "hookSpecificOutput") {
+		t.Fatalf("expected silent {} for approval prompt, got: %s", upExecRec.Body.String())
 	}
 }
 

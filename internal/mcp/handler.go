@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
@@ -17,6 +18,12 @@ import (
 const (
 	protocolVersionDefault = "2025-03-26"
 	maxMCPBodyBytes        = 2 << 20
+	harborMCPInstructions  = `You are running inside Harbor. Harbor's MCP tools may be deferred — use ToolSearch (e.g. "select:mcp__harbor__harbor_submit_plan") to load them before calling:
+- Whenever the user asks you to plan, design, outline, or architect a task (or before exiting Plan Mode), summarize your plan into crisp, easy-to-scan pointers and call mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
+- After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
+- As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
+- Report structured code review findings via mcp__harbor__harbor_raise_issues.
+- Whenever you create a git worktree or modify files via Bash, call mcp__harbor__harbor_report_changes with the modified paths.`
 )
 
 type Handler struct {
@@ -125,6 +132,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"name":    "harbor",
 				"version": "0.1.0",
 			},
+			"instructions": harborMCPInstructions,
 		})
 
 	case "ping":
@@ -145,6 +153,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		text, isErr := h.callTool(agent, params.Name, params.Arguments)
+		log.Printf("mcp agent=%s tool=%s isErr=%v", agent.ID, params.Name, isErr)
 		writeRPCResult(w, req.ID, map[string]any{
 			"content": []map[string]any{
 				{"type": "text", "text": text},
@@ -374,23 +383,24 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_submit_plan",
-			Description: "Submit or revise the structured implementation plan displayed in Harbor's Plan tab.",
+			Description: "Summarize your plan into concise, easy-to-scan pointers and publish it to Harbor's Plan tab whenever asked to plan a task or before exiting Plan Mode.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"title":     map[string]any{"type": "string"},
-					"summary":   map[string]any{"type": "string"},
+					"title":     map[string]any{"type": "string", "description": "Short descriptive plan title."},
+					"summary":   map[string]any{"type": "string", "description": "1-2 sentence overview of the goal and approach."},
 					"status":    map[string]any{"type": "string", "enum": []string{"draft", "approved", "executing", "completed"}},
-					"questions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"risks":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"questions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Open design decisions or questions for the user."},
+					"risks":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key risks, edge cases, or assumptions as short bullets."},
 					"steps": map[string]any{
-						"type": "array",
+						"type":        "array",
+						"description": "Ordered list of concise, actionable pointer steps.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
 								"id":     map[string]any{"type": "string"},
-								"title":  map[string]any{"type": "string"},
-								"detail": map[string]any{"type": "string"},
+								"title":  map[string]any{"type": "string", "description": "Short scannable pointer title (3-8 words)."},
+								"detail": map[string]any{"type": "string", "description": "Concise 1-sentence pointer explaining what this step changes and why."},
 								"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done", "skipped"}},
 								"files": map[string]any{
 									"type": "array",

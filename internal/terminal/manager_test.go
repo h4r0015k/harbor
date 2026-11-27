@@ -170,6 +170,15 @@ func TestBuildClaudeConfigLiteralHookURL(t *testing.T) {
 	if !strings.Contains(settingsStr, "http://127.0.0.1:7777/api/hooks/"+agentID) {
 		t.Fatalf("settings.json missing literal hook URL: %s", settingsStr)
 	}
+	if !strings.Contains(settingsStr, `"SessionStart"`) || !strings.Contains(settingsStr, `"UserPromptSubmit"`) {
+		t.Fatalf("settings.json missing SessionStart or UserPromptSubmit hooks: %s", settingsStr)
+	}
+	if !strings.Contains(settingsStr, "/api/hooks/"+agentID+"?claude=1") {
+		t.Fatalf("settings.json missing ?claude=1 hook URL: %s", settingsStr)
+	}
+	if !strings.Contains(settingsStr, `"mcp__harbor__harbor_submit_plan"`) {
+		t.Fatalf("settings.json missing pre-allowed Harbor MCP tool: %s", settingsStr)
+	}
 	if strings.Contains(settingsStr, "$HARBOR_AGENT_ID") || strings.Contains(settingsStr, `\u003e`) {
 		t.Fatalf("settings.json should bake literal URL and avoid HTML escaping: %s", settingsStr)
 	}

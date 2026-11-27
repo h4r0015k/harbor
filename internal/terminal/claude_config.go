@@ -9,10 +9,12 @@ import (
 	"strings"
 )
 
-const harborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tools instead of dumping long reports into terminal output:
-- Submit implementation plans via harbor_submit_plan and track progress with harbor_update_plan_step.
-- Report structured code review findings via harbor_raise_issues.
-- File edits made with Edit/Write tools are tracked automatically; whenever you create a git worktree or modify files via Bash/shell commands (inside or outside your working directory), call harbor_report_changes with the modified file or worktree paths so Harbor attributes them to this session's Changes panel.`
+const HarborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tools instead of dumping long reports into terminal output (if any Harbor MCP tool is deferred, load it first with ToolSearch, e.g. "select:mcp__harbor__harbor_submit_plan"):
+- Whenever the user asks you to plan, design, or outline a task—or before exiting Plan Mode—summarize your plan into crisp, easy-to-scan pointers and publish it via mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
+- After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
+- As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
+- Report structured code review findings via mcp__harbor__harbor_raise_issues.
+- File edits made with Edit/Write tools are tracked automatically; whenever you create a git worktree or modify files via Bash/shell commands (inside or outside your working directory), call mcp__harbor__harbor_report_changes with the modified file or worktree paths so Harbor attributes them to this session's Changes panel.`
 
 type mcpConfigFile struct {
 	MCPServers map[string]mcpServerEntry `json:"mcpServers"`
@@ -34,8 +36,13 @@ type hookEntry struct {
 	Timeout int    `json:"timeout,omitempty"`
 }
 
+type claudePermissions struct {
+	Allow []string `json:"allow,omitempty"`
+}
+
 type claudeSettingsFile struct {
-	Hooks map[string][]hookMatcherEntry `json:"hooks"`
+	Permissions *claudePermissions          `json:"permissions,omitempty"`
+	Hooks       map[string][]hookMatcherEntry `json:"hooks"`
 }
 
 func claudeConfigDir(agentID string) string {
@@ -83,22 +90,40 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 
 	hookURL := baseURL + "/api/hooks/" + agentID
 	hookCmd := fmt.Sprintf("curl -sS -m 4 -X POST -H 'Content-Type: application/json' --data-binary @- %q >/dev/null 2>&1 || true", hookURL)
+	contextHookCmd := fmt.Sprintf("curl -sS -m 4 -X POST -H 'Content-Type: application/json' --data-binary @- %q 2>/dev/null || true", hookURL+"?claude=1")
 	entry := []hookEntry{{
 		Type:    "command",
 		Command: hookCmd,
 		Timeout: 5,
 	}}
+	contextEntry := []hookEntry{{
+		Type:    "command",
+		Command: contextHookCmd,
+		Timeout: 5,
+	}}
 
 	settings := claudeSettingsFile{
+		Permissions: &claudePermissions{
+			Allow: []string{
+				"mcp__harbor__harbor_submit_plan",
+				"mcp__harbor__harbor_update_plan_step",
+				"mcp__harbor__harbor_raise_issues",
+				"mcp__harbor__harbor_report_changes",
+				"mcp__harbor__harbor_set_status",
+			},
+		},
 		Hooks: map[string][]hookMatcherEntry{
+			"SessionStart": {
+				{Hooks: contextEntry},
+			},
 			"PreToolUse": {
 				{Matcher: "Bash", Hooks: entry},
 			},
 			"PostToolUse": {
-				{Matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash", Hooks: entry},
+				{Matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|ExitPlanMode", Hooks: entry},
 			},
 			"UserPromptSubmit": {
-				{Hooks: entry},
+				{Hooks: contextEntry},
 			},
 			"Notification": {
 				{Hooks: entry},

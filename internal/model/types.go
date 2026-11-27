@@ -284,6 +284,7 @@ type HookEventInput struct {
 	Status        AgentStatus     `json:"status"`
 	Detail        string          `json:"detail,omitempty"`
 	Message       string          `json:"message,omitempty"`
+	Prompt        string          `json:"prompt,omitempty"`
 	Event         string          `json:"event,omitempty"`
 	HookEventName string          `json:"hook_event_name,omitempty"`
 	ToolName      string          `json:"tool_name,omitempty"`

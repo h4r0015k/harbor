@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"harbor/internal/events"
 	"harbor/internal/git"
 	"harbor/internal/model"
+	"harbor/internal/terminal"
 )
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -125,9 +129,21 @@ func (s *Server) handleUpdatePlanStep(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, saved)
 }
 
+func parseDiffMode(raw string) (model.DiffMode, bool) {
+	if raw == "" {
+		return model.DiffModeWorking, true
+	}
+	switch model.DiffMode(raw) {
+	case model.DiffModeWorking, model.DiffModeBranch:
+		return model.DiffMode(raw), true
+	default:
+		return "", false
+	}
+}
+
 func (s *Server) refreshAgentDiff(agentID string) {
 	agent, ok := s.store.GetAgent(agentID)
-	if !ok {
+	if !ok || len(agent.TouchedRepos) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -152,16 +168,10 @@ func (s *Server) refreshAgentDiff(agentID string) {
 
 func (s *Server) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rawMode := r.URL.Query().Get("mode")
-	mode := model.DiffModeWorking
-	if rawMode != "" {
-		switch model.DiffMode(rawMode) {
-		case model.DiffModeWorking, model.DiffModeBranch:
-			mode = model.DiffMode(rawMode)
-		default:
-			writeError(w, http.StatusBadRequest, "mode must be working or branch")
-			return
-		}
+	mode, ok := parseDiffMode(r.URL.Query().Get("mode"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "mode must be working or branch")
+		return
 	}
 
 	rawScope := r.URL.Query().Get("scope")
@@ -217,16 +227,10 @@ func (s *Server) handleGetSingleFileDiff(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	rawMode := r.URL.Query().Get("mode")
-	mode := model.DiffModeWorking
-	if rawMode != "" {
-		switch model.DiffMode(rawMode) {
-		case model.DiffModeWorking, model.DiffModeBranch:
-			mode = model.DiffMode(rawMode)
-		default:
-			writeError(w, http.StatusBadRequest, "mode must be working or branch")
-			return
-		}
+	mode, ok := parseDiffMode(r.URL.Query().Get("mode"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "mode must be working or branch")
+		return
 	}
 
 	agent, ok := s.store.GetAgent(id)
@@ -381,6 +385,78 @@ func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, prs)
 }
 
+func (s *Server) handleSendPlanFeedback(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.store.GetAgent(id); !ok {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+
+	var payload struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := decodeJSON(w, r, &payload); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prompt := strings.TrimSpace(payload.Prompt)
+	if prompt == "" {
+		writeError(w, http.StatusBadRequest, "prompt cannot be empty")
+		return
+	}
+
+	injected := s.term.SubmitPrompt(id, prompt) == nil
+	if injected {
+		status := model.AgentStatusWorking
+		detail := "Revising plan from review notes"
+		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
+			Status:       &status,
+			StatusDetail: &detail,
+		}); err == nil {
+			s.broker.Publish(events.Event{
+				Type:    "agent.updated",
+				AgentID: id,
+				Payload: updated,
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"injected": injected,
+	})
+}
+
+func (s *Server) maybePublishFallbackPlan(agentID, markdown string) {
+	parsed, ok := parseMarkdownPlan(markdown)
+	if !ok {
+		return
+	}
+	if existing, err := s.store.GetPlan(agentID); err == nil && existing != nil {
+		if existing.Status == model.PlanStatusDraft &&
+			strings.EqualFold(existing.Title, parsed.Title) &&
+			len(existing.Steps) >= len(parsed.Steps) {
+			return
+		}
+	}
+
+	saved, err := s.store.UpsertPlan(agentID, parsed)
+	if err != nil {
+		return
+	}
+	s.broker.Publish(events.Event{
+		Type:    "plan.updated",
+		AgentID: agentID,
+		Payload: saved,
+	})
+	if agent, ok := s.store.GetAgent(agentID); ok {
+		s.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: agentID,
+			Payload: agent,
+		})
+	}
+}
+
 func (s *Server) saveBashSnapshot(key string, entry bashSnapEntry) {
 	s.bashMu.Lock()
 	defer s.bashMu.Unlock()
@@ -401,6 +477,43 @@ func (s *Server) popBashSnapshot(key string) (bashSnapEntry, bool) {
 		delete(s.bashSnaps, key)
 	}
 	return entry, ok
+}
+
+var planIntentRe = regexp.MustCompile(`(?i)\b(plan|plans|planning|design|outline|architect|architecture|roadmap|blueprint|proposal|propose|spec\s+out|step-by-step)\b`)
+
+var planApprovalPrefixes = []string{
+	"go ahead",
+	"proceed",
+	"execute",
+	"implement",
+	"approve",
+	"start",
+	"looks good",
+	"do it",
+	"run it",
+	"ship it",
+	"lgtm",
+	"yes",
+}
+
+func promptRequestsPlan(prompt string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(prompt))
+	if trimmed == "" {
+		return false
+	}
+	wantsRevision := strings.Contains(trimmed, "revise") ||
+		strings.Contains(trimmed, "re-plan") ||
+		strings.Contains(trimmed, "replan") ||
+		strings.Contains(trimmed, "update the plan") ||
+		strings.Contains(trimmed, "change the plan")
+	if !wantsRevision {
+		for _, prefix := range planApprovalPrefixes {
+			if trimmed == prefix || strings.HasPrefix(trimmed, prefix+" ") || strings.HasPrefix(trimmed, prefix+",") || strings.HasPrefix(trimmed, prefix+".") {
+				return false
+			}
+		}
+	}
+	return planIntentRe.MatchString(trimmed)
 }
 
 func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
@@ -471,6 +584,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 				editedPath = strings.TrimSpace(args.NotebookPath)
 			}
 			if editedPath != "" {
+				if strings.EqualFold(in.ToolName, "Write") && strings.Contains(filepath.ToSlash(editedPath), "/.claude/plans/") {
+					resolvedPlanPath := model.ExpandHome(editedPath)
+					if !filepath.IsAbs(resolvedPlanPath) && hookCwd != "" {
+						resolvedPlanPath = filepath.Join(hookCwd, resolvedPlanPath)
+					}
+					if raw, err := os.ReadFile(resolvedPlanPath); err == nil && len(raw) <= 128*1024 {
+						s.maybePublishFallbackPlan(id, string(raw))
+					}
+				}
 				if repoRoot, relPath, ok := git.ResolveRepoFile(editedPath, hookCwd); ok {
 					if updated, added, changed, err := s.store.RecordSessionTouch(id, repoRoot, relPath, relPath == ""); err == nil {
 						curAgent = updated
@@ -483,6 +605,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 						refreshDiff = true
 					}
 				}
+			}
+
+		case "ExitPlanMode":
+			var args struct {
+				Plan string `json:"plan"`
+			}
+			_ = json.Unmarshal(in.ToolInput, &args)
+			if strings.TrimSpace(args.Plan) != "" {
+				s.maybePublishFallbackPlan(id, args.Plan)
 			}
 
 		case "Bash":
@@ -518,11 +649,11 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			refreshDiff = true
+			refreshDiff = touchUpdated || targetAdded || len(curAgent.TouchedRepos) > 0
 		}
 
 	case "Stop":
-		refreshDiff = true
+		refreshDiff = len(curAgent.TouchedRepos) > 0
 	}
 
 	if eventName == "PreToolUse" || eventName == "PostToolUse" {
@@ -533,10 +664,13 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		s.watcher.SyncAgent(curAgent)
 	}
 
+	prevStatus := curAgent.Status
+	prevDetail := curAgent.StatusDetail
+
 	status := in.Status
 	if status == "" {
 		switch eventName {
-		case "Stop":
+		case "Stop", "SessionStart":
 			status = model.AgentStatusIdle
 		case "Notification", "PermissionRequest":
 			status = model.AgentStatusNeedsAttention
@@ -563,7 +697,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if touchUpdated || agent.ID != "" {
+	statusChanged := agent.Status != prevStatus || agent.StatusDetail != prevDetail
+	if touchUpdated || targetAdded || statusChanged {
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",
 			AgentID: id,
@@ -572,6 +707,30 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	}
 	if refreshDiff {
 		go s.refreshAgentDiff(id)
+	}
+	if r.URL.Query().Get("claude") == "1" {
+		switch {
+		case eventName == "SessionStart":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"hookSpecificOutput": map[string]any{
+					"hookEventName":     "SessionStart",
+					"additionalContext": terminal.HarborSystemPrompt,
+				},
+			})
+			return
+		case eventName == "UserPromptSubmit" && promptRequestsPlan(in.Prompt):
+			log.Printf("hook agent=%s event=UserPromptSubmit injectedPlanHint=true", id)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"hookSpecificOutput": map[string]any{
+					"hookEventName":     "UserPromptSubmit",
+					"additionalContext": `HARBOR PLAN MODE REMINDER: The user is asking for a plan. Before finishing your reply, load mcp__harbor__harbor_submit_plan (via ToolSearch with query "select:mcp__harbor__harbor_submit_plan" if deferred) and call it with concise, easy-to-scan pointer steps (short title, 1-2 sentence summary, crisp 1-sentence step details with file refs, open questions, and key risks). Then keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing the full plan in the terminal.`,
+				},
+			})
+			return
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, agent)
 }

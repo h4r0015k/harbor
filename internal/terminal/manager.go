@@ -405,7 +405,7 @@ func buildCommandArgs(cmdName, harborURL string, agent model.Agent) []string {
 			args = append(args, "--settings", settingsPath)
 		}
 		if mcpPath != "" || settingsPath != "" {
-			args = append(args, "--append-system-prompt", harborSystemPrompt)
+			args = append(args, "--append-system-prompt", HarborSystemPrompt)
 		}
 	}
 
