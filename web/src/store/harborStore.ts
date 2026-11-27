@@ -615,6 +615,7 @@ function connectEventStream(): void {
           target.name = incoming.name;
           target.cwd = incoming.cwd;
           target.targets = incoming.targets;
+          target.claudeSessionId = incoming.claudeSessionId;
           target.status = incoming.status;
           target.statusDetail = incoming.statusDetail;
           target.updatedAt = incoming.updatedAt;
@@ -1426,22 +1427,42 @@ export function approveActivePlan(): void {
   announce(`Approved and started Plan v${plan.version}`);
 }
 
-export async function restartAgentSession(agentId: string): Promise<void> {
+export async function restartAgentSession(
+  agentId: string,
+  opts?: { fresh?: boolean },
+): Promise<void> {
   const agent = state.agents.find((a) => a.id === agentId);
   if (!agent) return;
 
   if (USE_MOCK_API) {
-    setAgentStatus(agentId, 'idle', 'Session restarted');
+    const updated = await api.restartAgent(agentId, opts);
+    setState(
+      'agents',
+      (a) => a.id === agentId,
+      produce((target) => {
+        target.claudeSessionId = updated.claudeSessionId;
+        target.status = updated.status;
+        target.statusDetail = updated.statusDetail;
+      }),
+    );
     appendTerminalOutput(
       agentId,
-      `\r\n\x1b[90m─── Restarted Claude session in ${agent.cwd} ───\x1b[0m\r\n\x1b[1;32mclaude>\x1b[0m `,
+      `\r\n\x1b[90m─── ${opts?.fresh ? 'Started fresh' : 'Restarted'} Claude session in ${agent.cwd} ───\x1b[0m\r\n\x1b[1;32mclaude>\x1b[0m `,
     );
     return;
   }
 
   try {
-    const updated = await api.restartAgent(agentId);
-    setAgentStatus(agentId, updated.status, updated.statusDetail);
+    const updated = await api.restartAgent(agentId, opts);
+    setState(
+      'agents',
+      (a) => a.id === agentId,
+      produce((target) => {
+        target.claudeSessionId = updated.claudeSessionId;
+        target.status = updated.status;
+        target.statusDetail = updated.statusDetail;
+      }),
+    );
     setState('terminalEpochByAgent', agentId, (n) => (n ?? 0) + 1);
   } catch (err) {
     console.warn('Restart session failed:', err);

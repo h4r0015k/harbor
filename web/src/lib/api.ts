@@ -20,7 +20,7 @@ interface HarborAPI {
   createAgent(input: CreateAgentInput): Promise<Agent>;
   renameAgent(id: string, name: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
-  restartAgent(id: string): Promise<Agent>;
+  restartAgent(id: string, opts?: { fresh?: boolean }): Promise<Agent>;
   getDiff(agentId: string, mode: DiffMode): Promise<DiffFile[]>;
   getSingleFileDiff(
     agentId: string,
@@ -153,13 +153,25 @@ const mockApi: HarborAPI = {
     delete ms.issues[id];
   },
 
-  async restartAgent(id) {
+  async restartAgent(id, opts) {
     const ms = await getMockState();
-    const found = ms.agents.find((a) => a.id === id);
-    if (!found) {
+    const idx = ms.agents.findIndex((a) => a.id === id);
+    if (idx === -1) {
       throw new Error(`agent ${id} not found`);
     }
-    return structuredClone({ ...found, status: 'idle', statusDetail: 'Session restarted' });
+    const existing = ms.agents[idx];
+    const next: Agent = {
+      ...existing,
+      claudeSessionId: opts?.fresh ? undefined : existing.claudeSessionId,
+      status: 'idle',
+      statusDetail: opts?.fresh
+        ? 'Fresh session started'
+        : existing.claudeSessionId
+          ? 'Session resumed'
+          : 'Session restarted',
+    };
+    ms.agents[idx] = next;
+    return structuredClone(next);
   },
 
   async getDiff(agentId, mode) {
@@ -272,8 +284,9 @@ const httpApi: HarborAPI = {
     });
   },
 
-  restartAgent(id) {
-    return jsonRequest<Agent>(`/api/agents/${encodeURIComponent(id)}/restart`, {
+  restartAgent(id, opts) {
+    const qs = opts?.fresh ? '?fresh=1' : '';
+    return jsonRequest<Agent>(`/api/agents/${encodeURIComponent(id)}/restart${qs}`, {
       method: 'POST',
     });
   },

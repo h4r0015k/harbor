@@ -69,14 +69,15 @@ type SessionRepoTouch struct {
 }
 
 type Agent struct {
-	ID           string                      `json:"id"`
-	Name         string                      `json:"name"`
-	Cwd          string                      `json:"cwd"`
-	Targets      []WorkspaceTarget           `json:"targets"`
-	TouchedRepos map[string]SessionRepoTouch `json:"touchedRepos,omitempty"`
-	Status       AgentStatus                 `json:"status"`
-	StatusDetail string                      `json:"statusDetail,omitempty"`
-	UpdatedAt    string                      `json:"updatedAt"`
+	ID              string                      `json:"id"`
+	Name            string                      `json:"name"`
+	Cwd             string                      `json:"cwd"`
+	Targets         []WorkspaceTarget           `json:"targets"`
+	TouchedRepos    map[string]SessionRepoTouch `json:"touchedRepos,omitempty"`
+	ClaudeSessionID string                      `json:"claudeSessionId,omitempty"`
+	Status          AgentStatus                 `json:"status"`
+	StatusDetail    string                      `json:"statusDetail,omitempty"`
+	UpdatedAt       string                      `json:"updatedAt"`
 }
 
 type DiffMode string
@@ -264,9 +265,10 @@ type CreateAgentInput struct {
 }
 
 type UpdateAgentInput struct {
-	Name         *string      `json:"name,omitempty"`
-	Status       *AgentStatus `json:"status,omitempty"`
-	StatusDetail *string      `json:"statusDetail,omitempty"`
+	Name            *string      `json:"name,omitempty"`
+	Status          *AgentStatus `json:"status,omitempty"`
+	StatusDetail    *string      `json:"statusDetail,omitempty"`
+	ClaudeSessionID *string      `json:"claudeSessionId,omitempty"`
 }
 
 type FeedbackItem struct {
@@ -281,6 +283,7 @@ type FeedbackItem struct {
 }
 
 type HookEventInput struct {
+	SessionID     string          `json:"session_id,omitempty"`
 	Status        AgentStatus     `json:"status"`
 	Detail        string          `json:"detail,omitempty"`
 	Message       string          `json:"message,omitempty"`

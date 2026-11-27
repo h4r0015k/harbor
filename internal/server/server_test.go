@@ -906,4 +906,50 @@ func TestTerminalWebSocketFeedbackAndRestart(t *testing.T) {
 	if restartRec.Code != http.StatusOK {
 		t.Fatalf("restart status = %d, body = %s", restartRec.Code, restartRec.Body.String())
 	}
+
+	// Hook capture + resume + fresh restart lifecycle.
+	ssHook := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
+		"hook_event_name": "SessionStart",
+		"session_id":      "sess-ignore-boot",
+	})
+	if ssHook.Code != http.StatusOK {
+		t.Fatalf("SessionStart hook status = %d", ssHook.Code)
+	}
+	listAfterBoot := doJSON(t, srv, http.MethodGet, "/api/agents", nil)
+	if strings.Contains(listAfterBoot.Body.String(), "sess-ignore-boot") {
+		t.Fatalf("SessionStart should not persist claudeSessionId yet: %s", listAfterBoot.Body.String())
+	}
+
+	upHook := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"session_id":      "sess-active-9999",
+		"prompt":          "check status",
+	})
+	if upHook.Code != http.StatusOK {
+		t.Fatalf("UserPromptSubmit hook status = %d", upHook.Code)
+	}
+
+	resumeRestart := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/restart", nil)
+	if resumeRestart.Code != http.StatusOK {
+		t.Fatalf("resume restart = %d, body = %s", resumeRestart.Code, resumeRestart.Body.String())
+	}
+	var resumedAgent model.Agent
+	if err := json.Unmarshal(resumeRestart.Body.Bytes(), &resumedAgent); err != nil {
+		t.Fatalf("unmarshal resumedAgent: %v", err)
+	}
+	if resumedAgent.ClaudeSessionID != "sess-active-9999" || resumedAgent.StatusDetail != "Session resumed" {
+		t.Fatalf("expected preserved claudeSessionId and 'Session resumed', got %+v", resumedAgent)
+	}
+
+	freshRestart := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/restart?fresh=1", nil)
+	if freshRestart.Code != http.StatusOK {
+		t.Fatalf("fresh restart = %d, body = %s", freshRestart.Code, freshRestart.Body.String())
+	}
+	var freshAgent model.Agent
+	if err := json.Unmarshal(freshRestart.Body.Bytes(), &freshAgent); err != nil {
+		t.Fatalf("unmarshal freshAgent: %v", err)
+	}
+	if freshAgent.ClaudeSessionID != "" || freshAgent.StatusDetail != "Fresh session started" {
+		t.Fatalf("expected cleared claudeSessionId and 'Fresh session started', got %+v", freshAgent)
+	}
 }

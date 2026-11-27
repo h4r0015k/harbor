@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -129,6 +130,16 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	fresh := r.URL.Query().Get("fresh") == "1" || strings.EqualFold(r.URL.Query().Get("fresh"), "true")
+	if fresh && agent.ClaudeSessionID != "" {
+		empty := ""
+		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
+			ClaudeSessionID: &empty,
+		}); err == nil {
+			agent = updated
+		}
+	}
+
 	if _, err := s.term.Restart(agent); err != nil {
 		if errors.Is(err, terminal.ErrInvalidCwd) {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -140,6 +151,11 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 
 	status := model.AgentStatusIdle
 	detail := "Session restarted"
+	if fresh {
+		detail = "Fresh session started"
+	} else if agent.ClaudeSessionID != "" {
+		detail = "Session resumed"
+	}
 	updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
 		Status:       &status,
 		StatusDetail: &detail,

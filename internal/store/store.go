@@ -219,7 +219,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 }
 
 func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, error) {
-	if in.Name == nil && in.Status == nil && in.StatusDetail == nil {
+	if in.Name == nil && in.Status == nil && in.StatusDetail == nil && in.ClaudeSessionID == nil {
 		return model.Agent{}, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
 	}
 
@@ -249,7 +249,13 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 	if in.StatusDetail != nil {
 		agent.StatusDetail = strings.TrimSpace(*in.StatusDetail)
 	}
-	if agent.Name == prev.Name && agent.Status == prev.Status && agent.StatusDetail == prev.StatusDetail {
+	if in.ClaudeSessionID != nil {
+		agent.ClaudeSessionID = strings.TrimSpace(*in.ClaudeSessionID)
+	}
+	if agent.Name == prev.Name &&
+		agent.Status == prev.Status &&
+		agent.StatusDetail == prev.StatusDetail &&
+		agent.ClaudeSessionID == prev.ClaudeSessionID {
 		return cloneAgent(prev), nil
 	}
 	agent.UpdatedAt = "just now"

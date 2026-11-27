@@ -25,6 +25,7 @@ export interface Agent {
   name: string;
   cwd: string;
   targets: WorkspaceTarget[];
+  claudeSessionId?: string;
   status: AgentStatus;
   statusDetail?: string;
   updatedAt: string;

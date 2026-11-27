@@ -188,3 +188,26 @@ func TestBuildClaudeConfigLiteralHookURL(t *testing.T) {
 		t.Fatalf("expected CleanupClaudeConfig to remove directory, stat err=%v", err)
 	}
 }
+
+func TestBuildCommandArgsIncludesResumeWhenSessionIDPresent(t *testing.T) {
+	workDir := t.TempDir()
+	agent := model.Agent{
+		ID:              "agent-resume-test",
+		Name:            "resume",
+		Cwd:             workDir,
+		ClaudeSessionID: "sess-1234-5678",
+	}
+	defer CleanupClaudeConfig(agent.ID)
+
+	args := buildCommandArgs("claude", "http://127.0.0.1:7777", agent)
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--resume sess-1234-5678") {
+		t.Fatalf("expected --resume sess-1234-5678 in args, got: %q", joined)
+	}
+
+	agent.ClaudeSessionID = ""
+	argsFresh := buildCommandArgs("claude", "http://127.0.0.1:7777", agent)
+	if strings.Contains(strings.Join(argsFresh, " "), "--resume") {
+		t.Fatalf("did not expect --resume when ClaudeSessionID is empty: %v", argsFresh)
+	}
+}

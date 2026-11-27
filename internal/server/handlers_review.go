@@ -666,6 +666,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	prevStatus := curAgent.Status
 	prevDetail := curAgent.StatusDetail
+	prevSessionID := curAgent.ClaudeSessionID
 
 	status := in.Status
 	if status == "" {
@@ -690,6 +691,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if detail != "" {
 		update.StatusDetail = &detail
 	}
+	if sid := strings.TrimSpace(in.SessionID); sid != "" && eventName != "SessionStart" && sid != prevSessionID {
+		update.ClaudeSessionID = &sid
+	}
 
 	agent, err := s.store.UpdateAgent(id, update)
 	if err != nil {
@@ -697,7 +701,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	statusChanged := agent.Status != prevStatus || agent.StatusDetail != prevDetail
+	statusChanged := agent.Status != prevStatus || agent.StatusDetail != prevDetail || agent.ClaudeSessionID != prevSessionID
 	if touchUpdated || targetAdded || statusChanged {
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",

@@ -41,6 +41,7 @@ export function TerminalPane() {
   const [editingName, setEditingName] = createSignal(false);
   const [mainPickerOpen, setMainPickerOpen] = createSignal(false);
   const [targetsOpen, setTargetsOpen] = createSignal(false);
+  const [restartMenuOpen, setRestartMenuOpen] = createSignal(false);
 
   const handleCopyTarget = async (target: WorkspaceTarget) => {
     const value = target.branch ?? target.path;
@@ -60,12 +61,19 @@ export function TerminalPane() {
     setEditingName(false);
     setMainPickerOpen(false);
     setTargetsOpen(false);
+    setRestartMenuOpen(false);
   });
 
   useDismissible(
     () => targetsOpen(),
     () => '[data-targets-picker]',
     () => setTargetsOpen(false),
+  );
+
+  useDismissible(
+    () => restartMenuOpen(),
+    () => '[data-restart-menu]',
+    () => setRestartMenuOpen(false),
   );
 
   const startVerticalResize = (startEvent: PointerEvent) => {
@@ -335,16 +343,78 @@ export function TerminalPane() {
         <div class="flex items-center gap-0.5 shrink-0">
           <Show when={activeAgent()}>
             {(agent) => (
-              <button
-                type="button"
-                aria-label="Restart Claude session"
-                title="Restart Claude session"
-                onClick={() => void restartAgentSession(agent().id)}
-                class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-              >
-                <IconRotate class="h-3.5 w-3.5" />
-                <span class="hidden 2xl:inline">Restart</span>
-              </button>
+              <div class="relative flex items-center" data-restart-menu>
+                <button
+                  type="button"
+                  aria-label={
+                    agent().claudeSessionId
+                      ? 'Restart and resume Claude session'
+                      : 'Restart Claude session'
+                  }
+                  title={
+                    agent().claudeSessionId
+                      ? 'Restart & resume same Claude session'
+                      : 'Restart Claude session'
+                  }
+                  onClick={() => {
+                    setRestartMenuOpen(false);
+                    void restartAgentSession(agent().id);
+                  }}
+                  class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                >
+                  <IconRotate class="h-3.5 w-3.5" />
+                  <span class="hidden 2xl:inline">Restart</span>
+                </button>
+                <Show when={agent().claudeSessionId}>
+                  <button
+                    type="button"
+                    aria-label="Session restart options"
+                    aria-haspopup="menu"
+                    aria-expanded={restartMenuOpen()}
+                    title="Resume or start fresh session"
+                    onClick={() => setRestartMenuOpen((v) => !v)}
+                    class="rounded px-0.5 py-1 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                  >
+                    <IconChevronDown class="h-3 w-3" />
+                  </button>
+                  <Show when={restartMenuOpen()}>
+                    <div
+                      role="menu"
+                      aria-label="Session restart options"
+                      class="absolute right-0 top-full mt-1 z-30 w-44 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setRestartMenuOpen(false);
+                          void restartAgentSession(agent().id);
+                        }}
+                        class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[11.5px] text-fg hover:bg-surface-2 transition cursor-pointer"
+                      >
+                        <span>Resume session</span>
+                        <span class="font-mono-code text-[9.5px] text-fg-subtle">
+                          --resume
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setRestartMenuOpen(false);
+                          void restartAgentSession(agent().id, { fresh: true });
+                        }}
+                        class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[11.5px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                      >
+                        <span>Fresh session</span>
+                        <span class="font-mono-code text-[9.5px] text-fg-subtle">
+                          new
+                        </span>
+                      </button>
+                    </div>
+                  </Show>
+                </Show>
+              </div>
             )}
           </Show>
 

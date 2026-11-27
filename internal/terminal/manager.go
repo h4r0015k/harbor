@@ -408,6 +408,9 @@ func buildCommandArgs(cmdName, harborURL string, agent model.Agent) []string {
 			args = append(args, "--append-system-prompt", HarborSystemPrompt)
 		}
 	}
+	if sid := strings.TrimSpace(agent.ClaudeSessionID); sid != "" {
+		args = append(args, "--resume", sid)
+	}
 
 	cleanCwd := filepath.Clean(model.ExpandHome(agent.Cwd))
 	seen := map[string]struct{}{cleanCwd: {}}
