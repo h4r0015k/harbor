@@ -10,16 +10,7 @@ import type {
   ReviewIssue,
   WorkspaceTarget,
 } from '../types';
-import { slugify } from './format';
-import {
-  formatFeedbackPrompt,
-  INITIAL_AGENTS,
-  INITIAL_DIFFS,
-  INITIAL_PLANS,
-  INITIAL_PRS,
-  INITIAL_REVIEW_ISSUES,
-  MOCK_REVIEW_ISSUES,
-} from './mockData';
+import { formatFeedbackPrompt, slugify } from './format';
 
 /**
  * HarborAPI is the narrow contract between the SolidJS UI and the Go daemon.
@@ -39,6 +30,10 @@ interface HarborAPI {
   ): Promise<DiffFile>;
   getPlan(agentId: string): Promise<AgentPlan | null>;
   submitPlan(agentId: string, plan: AgentPlan): Promise<AgentPlan>;
+  sendPlanFeedback(
+    agentId: string,
+    prompt: string,
+  ): Promise<{ injected?: boolean }>;
   getPRs(agentId: string): Promise<PullRequest[]>;
   getIssues(agentId: string): Promise<ReviewIssue[]>;
   runCodeReview(agentId: string): Promise<ReviewIssue[]>;
@@ -53,14 +48,30 @@ interface HarborAPI {
   ): Promise<{ formattedPrompt: string; injected?: boolean }>;
 }
 
-let mockAgents: Agent[] = structuredClone(INITIAL_AGENTS);
-const mockDiffs: Record<string, Record<DiffMode, DiffFile[]>> =
-  structuredClone(INITIAL_DIFFS);
-const mockPlans: Record<string, AgentPlan> = structuredClone(INITIAL_PLANS);
-const mockPRs: Record<string, PullRequest[]> = structuredClone(INITIAL_PRS);
-const mockIssues: Record<string, ReviewIssue[]> = structuredClone(
-  INITIAL_REVIEW_ISSUES,
-);
+interface MockState {
+  agents: Agent[];
+  diffs: Record<string, Record<DiffMode, DiffFile[]>>;
+  plans: Record<string, AgentPlan>;
+  prs: Record<string, PullRequest[]>;
+  issues: Record<string, ReviewIssue[]>;
+  reviewTemplates: Record<string, ReviewIssue[]>;
+}
+
+let mockStatePromise: Promise<MockState> | null = null;
+
+function getMockState(): Promise<MockState> {
+  if (!mockStatePromise) {
+    mockStatePromise = import('./mockData').then((m) => ({
+      agents: structuredClone(m.INITIAL_AGENTS),
+      diffs: structuredClone(m.INITIAL_DIFFS),
+      plans: structuredClone(m.INITIAL_PLANS),
+      prs: structuredClone(m.INITIAL_PRS),
+      issues: structuredClone(m.INITIAL_REVIEW_ISSUES),
+      reviewTemplates: m.MOCK_REVIEW_ISSUES,
+    }));
+  }
+  return mockStatePromise;
+}
 
 function buildTarget(input: CreateTargetInput): WorkspaceTarget {
   const slug = slugify(input.name, `item-${Date.now()}`);
@@ -89,10 +100,12 @@ function buildTarget(input: CreateTargetInput): WorkspaceTarget {
 
 const mockApi: HarborAPI = {
   async listAgents() {
-    return structuredClone(mockAgents);
+    const ms = await getMockState();
+    return structuredClone(ms.agents);
   },
 
   async createAgent(input) {
+    const ms = await getMockState();
     const slug = slugify(input.name, `item-${Date.now()}`);
     const targets = input.targets.map(buildTarget);
     const cwd = input.cwd.trim() || targets[0]?.path || `/Users/dev/work/${slug}`;
@@ -109,17 +122,18 @@ const mockApi: HarborAPI = {
       updatedAt: 'just now',
     };
 
-    mockAgents = [agent, ...mockAgents];
-    mockDiffs[agent.id] = { working: [], branch: [] };
-    mockPRs[agent.id] = [];
-    mockIssues[agent.id] = [];
+    ms.agents = [agent, ...ms.agents];
+    ms.diffs[agent.id] = { working: [], branch: [] };
+    ms.prs[agent.id] = [];
+    ms.issues[agent.id] = [];
     return structuredClone(agent);
   },
 
   async renameAgent(id, name) {
+    const ms = await getMockState();
     const trimmed = name.trim();
     let updated: Agent | undefined;
-    mockAgents = mockAgents.map((a) => {
+    ms.agents = ms.agents.map((a) => {
       if (a.id !== id) return a;
       updated = { ...a, name: trimmed, updatedAt: 'just now' };
       return updated;
@@ -131,15 +145,17 @@ const mockApi: HarborAPI = {
   },
 
   async deleteAgent(id) {
-    mockAgents = mockAgents.filter((a) => a.id !== id);
-    delete mockDiffs[id];
-    delete mockPlans[id];
-    delete mockPRs[id];
-    delete mockIssues[id];
+    const ms = await getMockState();
+    ms.agents = ms.agents.filter((a) => a.id !== id);
+    delete ms.diffs[id];
+    delete ms.plans[id];
+    delete ms.prs[id];
+    delete ms.issues[id];
   },
 
   async restartAgent(id) {
-    const found = mockAgents.find((a) => a.id === id);
+    const ms = await getMockState();
+    const found = ms.agents.find((a) => a.id === id);
     if (!found) {
       throw new Error(`agent ${id} not found`);
     }
@@ -147,11 +163,13 @@ const mockApi: HarborAPI = {
   },
 
   async getDiff(agentId, mode) {
-    return structuredClone(mockDiffs[agentId]?.[mode] ?? []);
+    const ms = await getMockState();
+    return structuredClone(ms.diffs[agentId]?.[mode] ?? []);
   },
 
   async getSingleFileDiff(agentId, targetId, path, mode) {
-    const list = mockDiffs[agentId]?.[mode] ?? [];
+    const ms = await getMockState();
+    const list = ms.diffs[agentId]?.[mode] ?? [];
     const found = list.find(
       (f) => (!targetId || f.targetId === targetId) && f.path === path,
     );
@@ -162,33 +180,43 @@ const mockApi: HarborAPI = {
   },
 
   async getPlan(agentId) {
-    const plan = mockPlans[agentId];
+    const ms = await getMockState();
+    const plan = ms.plans[agentId];
     return plan ? structuredClone(plan) : null;
   },
 
   async submitPlan(agentId, plan) {
-    mockPlans[agentId] = structuredClone(plan);
+    const ms = await getMockState();
+    ms.plans[agentId] = structuredClone(plan);
     return structuredClone(plan);
   },
 
+  async sendPlanFeedback() {
+    return { injected: false };
+  },
+
   async getPRs(agentId) {
-    return structuredClone(mockPRs[agentId] ?? []);
+    const ms = await getMockState();
+    return structuredClone(ms.prs[agentId] ?? []);
   },
 
   async getIssues(agentId) {
-    return structuredClone(mockIssues[agentId] ?? []);
+    const ms = await getMockState();
+    return structuredClone(ms.issues[agentId] ?? []);
   },
 
   async runCodeReview(agentId) {
-    const issues = structuredClone(MOCK_REVIEW_ISSUES[agentId] ?? []);
-    mockIssues[agentId] = issues;
+    const ms = await getMockState();
+    const issues = structuredClone(ms.reviewTemplates[agentId] ?? []);
+    ms.issues[agentId] = issues;
     return structuredClone(issues);
   },
 
   async updateIssueStatus(agentId, issueId, status) {
-    const list = mockIssues[agentId];
+    const ms = await getMockState();
+    const list = ms.issues[agentId];
     if (!list) return;
-    mockIssues[agentId] = list.map((iss) =>
+    ms.issues[agentId] = list.map((iss) =>
       iss.id === issueId ? { ...iss, status } : iss,
     );
   },
@@ -279,6 +307,16 @@ const httpApi: HarborAPI = {
       {
         method: 'POST',
         body: JSON.stringify(plan),
+      },
+    );
+  },
+
+  sendPlanFeedback(agentId, prompt) {
+    return jsonRequest<{ injected?: boolean }>(
+      `/api/agents/${encodeURIComponent(agentId)}/plan/feedback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt }),
       },
     );
   },

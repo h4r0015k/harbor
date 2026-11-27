@@ -87,7 +87,12 @@ export function ReviewPanel() {
             }`}
           >
             <span>Plan</span>
-            <Show when={planDotClass()}>
+            <Show when={activePlan()?.status === 'draft'}>
+              <span class="rounded border border-warn-border bg-warn-bg px-1 py-0.2 font-mono-code text-[9.5px] font-medium text-warn">
+                v{activePlan()!.version}
+              </span>
+            </Show>
+            <Show when={planDotClass() && activePlan()?.status !== 'draft'}>
               <span class={`h-1.5 w-1.5 rounded-full ${planDotClass()}`} />
             </Show>
             <Show when={activePlanNotes().length > 0}>

@@ -173,6 +173,9 @@ export interface PlanNote {
   agentId: string;
   stepId?: string;
   stepTitle?: string;
+  questionIndex?: number;
+  riskIndex?: number;
+  targetLabel?: string;
   kind: PlanNoteKind;
   body: string;
   createdAt: string;

@@ -1,14 +1,7 @@
 import { createMemo, createSignal } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
 import { api, USE_MOCK_API } from '../lib/api';
-import {
-  applyFeedbackToDiff,
-  applyMockFixToDiff,
-  createMockPlanForAgent,
-  formatPlanFollowupPrompt,
-  INITIAL_TERMINAL_SCROLLBACK,
-  reviseMockPlan,
-} from '../lib/mockData';
+import { formatPlanFollowupPrompt } from '../lib/format';
 import {
   resolveInitialTheme,
   THEME_STORAGE_KEY,
@@ -57,6 +50,7 @@ interface HarborState {
   lastDiffUpdateByAgent: Record<string, string>;
   draftComments: DraftComment[];
   planNotes: PlanNote[];
+  reviewedPlanStepsByAgent: Record<string, Record<string, true>>;
   viewedFilesByAgent: Record<string, Record<string, string>>;
   terminalBuffers: Record<string, string[]>;
   terminalEpochByAgent: Record<string, number>;
@@ -75,6 +69,7 @@ const [state, setState] = createStore<HarborState>({
   lastDiffUpdateByAgent: {},
   draftComments: [],
   planNotes: [],
+  reviewedPlanStepsByAgent: {},
   viewedFilesByAgent: {},
   terminalBuffers: {},
   terminalEpochByAgent: {},
@@ -109,11 +104,6 @@ const [sidebarOpen, setSidebarOpen] = createSignal(true);
 const [sidebarCompact, setSidebarCompact] = createSignal(false);
 const [reviewOpen, setReviewOpen] = createSignal(true);
 const [reviewSize, setReviewSize] = createSignal<ReviewSize>('wide');
-export function cycleReviewSize(): void {
-  setReviewSize((s) =>
-    s === 'normal' ? 'wide' : s === 'wide' ? 'full' : 'normal',
-  );
-}
 const [terminalLayout, setTerminalLayout] =
   createSignal<TerminalLayout>('single');
 const [mainSplitPercent, setMainSplitPercent] = createSignal(58);
@@ -327,7 +317,7 @@ export function getPrimaryDisplayTargets(agent: Agent): WorkspaceTarget[] {
   return nonContainers.length > 0 ? nonContainers : agent.targets;
 }
 
-export function diffFileFingerprint(file: DiffFile): string {
+function diffFileFingerprint(file: DiffFile): string {
   const hunkSig = file.hunks
     .map((h) => {
       const first = h.lines[0]?.content ?? '';
@@ -413,6 +403,83 @@ export function toggleFileViewed(
   markFileViewed(agentId, targetId, filePath);
 }
 
+function planStepReviewKey(
+  planId: string,
+  version: number,
+  stepId: string,
+): string {
+  return `${planId}:v${version}:${stepId}`;
+}
+
+export function isPlanStepReviewed(
+  agentId: string,
+  planId: string,
+  version: number,
+  stepId: string,
+): boolean {
+  const key = planStepReviewKey(planId, version, stepId);
+  return Boolean(state.reviewedPlanStepsByAgent[agentId]?.[key]);
+}
+
+export function togglePlanStepReviewed(
+  agentId: string,
+  planId: string,
+  version: number,
+  stepId: string,
+): void {
+  const key = planStepReviewKey(planId, version, stepId);
+  const current = isPlanStepReviewed(agentId, planId, version, stepId);
+  if (current) {
+    if (!state.reviewedPlanStepsByAgent[agentId]) return;
+    setState(
+      'reviewedPlanStepsByAgent',
+      agentId,
+      produce((map) => {
+        delete map[key];
+      }),
+    );
+    return;
+  }
+  if (!state.reviewedPlanStepsByAgent[agentId]) {
+    setState('reviewedPlanStepsByAgent', agentId, { [key]: true });
+    return;
+  }
+  setState('reviewedPlanStepsByAgent', agentId, key, true);
+}
+
+export function setAllPlanStepsReviewed(
+  agentId: string,
+  planId: string,
+  version: number,
+  stepIds: string[],
+  reviewed: boolean,
+): void {
+  if (stepIds.length === 0) return;
+  if (!state.reviewedPlanStepsByAgent[agentId]) {
+    if (!reviewed) return;
+    const initial: Record<string, true> = {};
+    for (const stepId of stepIds) {
+      initial[planStepReviewKey(planId, version, stepId)] = true;
+    }
+    setState('reviewedPlanStepsByAgent', agentId, initial);
+    return;
+  }
+  setState(
+    'reviewedPlanStepsByAgent',
+    agentId,
+    produce((map) => {
+      for (const stepId of stepIds) {
+        const key = planStepReviewKey(planId, version, stepId);
+        if (reviewed) {
+          map[key] = true;
+        } else {
+          delete map[key];
+        }
+      }
+    }),
+  );
+}
+
 function syncTargetStatsFromDiff(agentId: string): void {
   const working = state.diffsByAgent[agentId]?.working;
   if (!working) return;
@@ -447,16 +514,55 @@ async function hydrateAgentReviewData(agentId: string): Promise<void> {
   setState('issuesByAgent', agentId, issues);
 }
 
-function defaultBootScrollback(agent: Agent): string[] {
+function defaultBootScrollback(
+  agent: Agent,
+  scrollbackByAgent?: Record<string, string[]>,
+): string[] {
   return (
-    INITIAL_TERMINAL_SCROLLBACK[agent.id] ?? [
+    scrollbackByAgent?.[agent.id] ?? [
       `\x1b[90m╭─ harbor cwd: ${agent.cwd}\x1b[0m\r\n`,
       '\x1b[1;32mclaude>\x1b[0m ',
     ]
   );
 }
 
+const GLOBAL_SSE_KEY = '__harborEventSource';
+
 let eventSource: EventSource | null = null;
+let sseReconnectTimer: number | null = null;
+let sseNeedsResync = false;
+
+function globalSSEStore(): Record<string, EventSource | undefined> {
+  return globalThis as unknown as Record<string, EventSource | undefined>;
+}
+
+export function disconnectEventStream(): void {
+  if (sseReconnectTimer !== null) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  const store = globalSSEStore();
+  const existing = eventSource ?? store[GLOBAL_SSE_KEY];
+  if (existing) {
+    existing.close();
+  }
+  eventSource = null;
+  delete store[GLOBAL_SSE_KEY];
+}
+
+async function resyncAfterReconnect(): Promise<void> {
+  try {
+    const agents = await api.listAgents();
+    setState('agents', agents);
+    const cur = activeAgentId();
+    if (agents.length > 0 && (!cur || !agents.some((a) => a.id === cur))) {
+      setActiveAgentId(agents[0].id);
+    }
+    await Promise.all(agents.map((a) => hydrateAgentReviewData(a.id)));
+  } catch {
+    // Retry on next reconnect or user action
+  }
+}
 
 function parseSSE<T>(e: Event): T | null {
   try {
@@ -467,11 +573,37 @@ function parseSSE<T>(e: Event): T | null {
 }
 
 function connectEventStream(): void {
-  if (USE_MOCK_API || typeof EventSource === 'undefined' || eventSource) {
+  if (USE_MOCK_API || typeof EventSource === 'undefined') {
+    return;
+  }
+  if (eventSource && eventSource.readyState !== EventSource.CLOSED) {
     return;
   }
 
-  eventSource = new EventSource('/api/events');
+  disconnectEventStream();
+  const es = new EventSource('/api/events');
+  eventSource = es;
+  globalSSEStore()[GLOBAL_SSE_KEY] = es;
+
+  es.onopen = () => {
+    if (es !== eventSource) return;
+    if (sseNeedsResync) {
+      sseNeedsResync = false;
+      void resyncAfterReconnect();
+    }
+  };
+
+  es.onerror = () => {
+    if (es !== eventSource) return;
+    sseNeedsResync = true;
+    if (es.readyState === EventSource.CLOSED) {
+      disconnectEventStream();
+      sseReconnectTimer = window.setTimeout(() => {
+        sseReconnectTimer = null;
+        connectEventStream();
+      }, 2000);
+    }
+  };
 
   const upsertAgent = (incoming: Agent) => {
     const exists = state.agents.some((a) => a.id === incoming.id);
@@ -493,7 +625,15 @@ function connectEventStream(): void {
 
     setState('agents', (prev) => [incoming, ...prev]);
     if (USE_MOCK_API && !state.terminalBuffers[incoming.id]) {
-      setState('terminalBuffers', incoming.id, defaultBootScrollback(incoming));
+      void import('../lib/mockData').then((m) => {
+        if (!state.terminalBuffers[incoming.id]) {
+          setState(
+            'terminalBuffers',
+            incoming.id,
+            defaultBootScrollback(incoming, m.INITIAL_TERMINAL_SCROLLBACK),
+          );
+        }
+      });
     }
     if (!activeAgentId()) {
       setActiveAgentId(incoming.id);
@@ -501,30 +641,38 @@ function connectEventStream(): void {
     void hydrateAgentReviewData(incoming.id).catch(() => {});
   };
 
-  eventSource.addEventListener('agent.created', (e) => {
+  es.addEventListener('agent.created', (e) => {
     const ev = parseSSE<{ payload?: Agent }>(e);
     if (ev?.payload) upsertAgent(ev.payload);
   });
 
-  eventSource.addEventListener('agent.updated', (e) => {
+  es.addEventListener('agent.updated', (e) => {
     const ev = parseSSE<{ payload?: Agent }>(e);
     if (ev?.payload) upsertAgent(ev.payload);
   });
 
-  eventSource.addEventListener('agent.deleted', (e) => {
+  es.addEventListener('agent.deleted', (e) => {
     const ev = parseSSE<{ agentId?: string }>(e);
     if (ev?.agentId) removeAgentLocalState(ev.agentId);
   });
 
-  eventSource.addEventListener('plan.updated', (e) => {
+  es.addEventListener('plan.updated', (e) => {
     const ev = parseSSE<{ agentId?: string; payload?: AgentPlan }>(e);
     if (!ev?.agentId || !ev.payload) return;
+    const prev = state.plansByAgent[ev.agentId];
     setState('plansByAgent', ev.agentId, ev.payload);
     setState('planPendingByAgent', ev.agentId, false);
+    if (
+      ev.agentId === activeAgentId() &&
+      ev.payload.status === 'draft' &&
+      (!prev || ev.payload.version > prev.version)
+    ) {
+      setReviewTab('plan');
+    }
     announce(`Plan v${ev.payload.version} updated`);
   });
 
-  eventSource.addEventListener('issues.updated', (e) => {
+  es.addEventListener('issues.updated', (e) => {
     const ev = parseSSE<{ agentId?: string; payload?: ReviewIssue[] }>(e);
     if (!ev?.agentId || !ev.payload) return;
     setState('issuesByAgent', ev.agentId, ev.payload);
@@ -532,7 +680,7 @@ function connectEventStream(): void {
     announce(`Issues updated: ${openCount} open`);
   });
 
-  eventSource.addEventListener('diff.updated', (e) => {
+  es.addEventListener('diff.updated', (e) => {
     const ev = parseSSE<{ agentId?: string }>(e);
     if (!ev?.agentId) return;
     const id = ev.agentId;
@@ -548,6 +696,12 @@ function connectEventStream(): void {
         }
       })
       .catch(() => {});
+  });
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    disconnectEventStream();
   });
 }
 
@@ -578,8 +732,13 @@ export async function loadInitialData(): Promise<void> {
     setState('agents', agents);
 
     if (USE_MOCK_API) {
+      const { INITIAL_TERMINAL_SCROLLBACK } = await import('../lib/mockData');
       for (const agent of agents) {
-        setState('terminalBuffers', agent.id, defaultBootScrollback(agent));
+        setState(
+          'terminalBuffers',
+          agent.id,
+          defaultBootScrollback(agent, INITIAL_TERMINAL_SCROLLBACK),
+        );
       }
     }
 
@@ -760,6 +919,7 @@ function removeAgentLocalState(id: string): void {
   setState('reviewRunningByAgent', produce((m) => { delete m[id]; }));
   setState('planPendingByAgent', produce((m) => { delete m[id]; }));
   setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
+  setState('reviewedPlanStepsByAgent', produce((m) => { delete m[id]; }));
   setState('viewedFilesByAgent', produce((m) => { delete m[id]; }));
   setState('terminalBuffers', produce((m) => { delete m[id]; }));
   setState('terminalEpochByAgent', produce((m) => { delete m[id]; }));
@@ -966,13 +1126,18 @@ function commentToFeedbackItem(c: DraftComment): FeedbackItem {
   };
 }
 
-function applyAllFixesToAgentDiffs(
+async function applyAllFixesToAgentDiffs(
   agentId: string,
   items: FeedbackItem[],
   explicitIssues?: ReviewIssue[],
-): void {
+): Promise<void> {
   const agentDiffs = state.diffsByAgent[agentId];
   if (!agentDiffs) return;
+
+  const { applyFeedbackToDiff, applyMockFixToDiff } = await import(
+    '../lib/mockData'
+  );
+  if (!hasAgent(agentId)) return;
 
   const issuesToFix = new Set<string>(
     (explicitIssues ?? []).map((i) => i.id),
@@ -1062,14 +1227,17 @@ async function dispatchFeedbackToAgent(
   );
 
   setTimeout(() => {
-    if (!hasAgent(agentId)) return;
-    applyAllFixesToAgentDiffs(agentId, items, explicitIssues);
-    appendTerminalOutput(
-      agentId,
-      `\x1b[32m✓ Applied ${items.length} update${items.length > 1 ? 's' : ''}. Diff refreshed in Review sidepane.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-    );
-    setAgentStatus(agentId, 'idle', 'Changes updated · ready to review');
-    announce(`Applied ${items.length} review update${items.length > 1 ? 's' : ''} and refreshed diff`);
+    void (async () => {
+      if (!hasAgent(agentId)) return;
+      await applyAllFixesToAgentDiffs(agentId, items, explicitIssues);
+      if (!hasAgent(agentId)) return;
+      appendTerminalOutput(
+        agentId,
+        `\x1b[32m✓ Applied ${items.length} update${items.length > 1 ? 's' : ''}. Diff refreshed in Review sidepane.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+      );
+      setAgentStatus(agentId, 'idle', 'Changes updated · ready to review');
+      announce(`Applied ${items.length} review update${items.length > 1 ? 's' : ''} and refreshed diff`);
+    })();
   }, 1100);
 }
 
@@ -1136,45 +1304,13 @@ export function toggleTerminalLayout(): void {
   setReviewSize(reviewSizeBeforeMulti);
 }
 
-export async function requestAgentPlan(
-  targetAgentId?: string,
-  prompt?: string,
-): Promise<void> {
-  const id = targetAgentId ?? activeAgentId();
-  const agent = state.agents.find((a) => a.id === id);
-  if (!id || !agent || !hasAgent(id) || state.planPendingByAgent[id]) return;
-
-  setState('planPendingByAgent', id, true);
-  setAgentStatus(id, 'working', 'Drafting structured plan');
-  appendTerminalOutput(
-    id,
-    `\r\n\x1b[32m✻ Drafting plan via harbor_submit_plan (not dumping into terminal)...\x1b[0m\r\n`,
-  );
-
-  setTimeout(() => {
-    if (!hasAgent(id)) return;
-    const latestAgent = state.agents.find((a) => a.id === id);
-    if (!latestAgent) return;
-    const plan = createMockPlanForAgent(latestAgent, prompt);
-    setState('plansByAgent', id, plan);
-    setState('planPendingByAgent', id, false);
-    void api.submitPlan(id, plan).catch(() => {});
-    appendTerminalOutput(
-      id,
-      `\x1b[32m✓ Submitted Plan v${plan.version} ("${plan.title}") to Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-    );
-    setAgentStatus(id, 'needs_attention', `Plan v${plan.version} ready for review`);
-    announce(`Plan v${plan.version} ready for review`);
-    if (activeAgentId() === id) {
-      setReviewTab('plan');
-    }
-  }, 750);
-}
-
 export function addPlanNote(input: {
   agentId: string;
   stepId?: string;
   stepTitle?: string;
+  questionIndex?: number;
+  riskIndex?: number;
+  targetLabel?: string;
   kind: PlanNoteKind;
   body: string;
 }): void {
@@ -1186,6 +1322,9 @@ export function addPlanNote(input: {
     agentId: input.agentId,
     stepId: input.stepId,
     stepTitle: input.stepTitle,
+    questionIndex: input.questionIndex,
+    riskIndex: input.riskIndex,
+    targetLabel: input.targetLabel,
     kind: input.kind,
     body,
     createdAt: 'just now',
@@ -1221,28 +1360,47 @@ export async function sendPlanNotesToAgent(): Promise<void> {
     'working',
     `Revising plan from ${notes.length} note${notes.length > 1 ? 's' : ''}`,
   );
+
+  if (!USE_MOCK_API) {
+    try {
+      const res = await api.sendPlanFeedback(id, prompt);
+      if (!res.injected) {
+        setState('planPendingByAgent', id, false);
+        announce('Unable to deliver plan notes to terminal');
+      } else {
+        announce(`Sent ${notes.length} plan note(s) to Claude`);
+      }
+    } catch {
+      setState('planPendingByAgent', id, false);
+      announce('Failed to send plan notes');
+    }
+    return;
+  }
+
   appendTerminalOutput(
     id,
     `\r\n\x1b[34m❯ [harbor plan review]\x1b[0m\r\n${terminalFormatted}\r\n\r\n\x1b[32m✻ Updating plan via harbor_submit_plan...\x1b[0m\r\n`,
   );
 
   setTimeout(() => {
-    if (!hasAgent(id)) return;
-    const current = state.plansByAgent[id] ?? plan;
-    const revised = reviseMockPlan(current, notes);
-    setState('plansByAgent', id, revised);
-    setState('planPendingByAgent', id, false);
-    void api.submitPlan(id, revised).catch(() => {});
-    appendTerminalOutput(
-      id,
-      `\x1b[32m✓ Updated Plan v${revised.version} in Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-    );
-    setAgentStatus(
-      id,
-      'needs_attention',
-      `Plan v${revised.version} ready for review`,
-    );
-    announce(`Plan updated to v${revised.version}`);
+    void import('../lib/mockData').then(({ reviseMockPlan }) => {
+      if (!hasAgent(id)) return;
+      const current = state.plansByAgent[id] ?? plan;
+      const revised = reviseMockPlan(current, notes);
+      setState('plansByAgent', id, revised);
+      setState('planPendingByAgent', id, false);
+      void api.submitPlan(id, revised).catch(() => {});
+      appendTerminalOutput(
+        id,
+        `\x1b[32m✓ Updated Plan v${revised.version} in Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+      );
+      setAgentStatus(
+        id,
+        'needs_attention',
+        `Plan v${revised.version} ready for review`,
+      );
+      announce(`Plan updated to v${revised.version}`);
+    });
   }, 850);
 }
 

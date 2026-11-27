@@ -6,7 +6,6 @@ import type {
   DiffMode,
   FeedbackItem,
   PlanNote,
-  PlanStep,
   PullRequest,
   ReviewIssue,
 } from '../types';
@@ -607,34 +606,6 @@ export const INITIAL_PRS: Record<string, PullRequest[]> = {
   'agent-pr-cache': [],
 };
 
-export function formatFeedbackPrompt(items: FeedbackItem[]): string {
-  const header =
-    items[0]?.source === 'pr_review'
-      ? 'Please address these GitHub PR review comments:'
-      : 'Please address these review notes on your current changes:';
-
-  const body = items
-    .map((item, idx) => {
-      const who = item.author ? ` (from @${item.author})` : '';
-      const scope = `[${item.targetName}]`;
-      if (item.lineNumber !== undefined) {
-        const lines = [`${idx + 1}. ${scope} \`${item.filePath}:${item.lineNumber}\`${who}`];
-        if (item.codeSnippet) {
-          lines.push(`   Code: \`${item.codeSnippet.trim()}\``);
-        }
-        lines.push(`   Note: ${item.body}`);
-        return lines.join('\n');
-      }
-      return [
-        `${idx + 1}. ${scope} \`${item.filePath}\` (change review)${who}`,
-        `   Note: ${item.body}`,
-      ].join('\n');
-    })
-    .join('\n\n');
-
-  return `${header}\n\n${body}`;
-}
-
 export const MOCK_REVIEW_ISSUES: Record<string, ReviewIssue[]> = {
   'agent-auth-refresh': [
     {
@@ -1067,48 +1038,6 @@ export const INITIAL_PLANS: Record<string, AgentPlan> = {
   },
 };
 
-export function createMockPlanForAgent(
-  agent: Agent,
-  prompt?: string,
-): AgentPlan {
-  const primaryTarget = agent.targets[0]?.name ?? 'workspace';
-  const topic = prompt?.trim()
-    ? prompt.trim().replace(/^plan\s+/i, '')
-    : `Implementation plan for ${agent.name}`;
-
-  const steps: PlanStep[] = agent.targets.map((target, idx) => ({
-    id: `step-${idx + 1}`,
-    title: `Update ${target.name} for ${topic.slice(0, 48)}`,
-    detail: `Inspect ${target.kind} target (${target.path}) and apply minimal, reversible edits without breaking existing contracts.`,
-    status: 'pending',
-  }));
-
-  steps.push({
-    id: `step-${steps.length + 1}`,
-    title: `Verify changes and submit review issues in ${primaryTarget}`,
-    detail:
-      'Run typechecks/tests, call harbor_raise_issues for any remaining edge cases, and wait for final diff inspection.',
-    status: 'pending',
-  });
-
-  return {
-    id: `plan-${agent.id}-${Date.now()}`,
-    agentId: agent.id,
-    title: topic.length > 64 ? `${topic.slice(0, 61)}...` : topic,
-    summary: `Structured execution plan across ${agent.targets.length} attached target${agent.targets.length === 1 ? '' : 's'} submitted via harbor_submit_plan.`,
-    version: 1,
-    status: 'draft',
-    questions: [
-      `Confirm scope for ${primaryTarget}: should backwards-compatibility shims stay during rollout?`,
-    ],
-    risks: [
-      'Cross-target interface drift if shared types change before consumers are updated.',
-    ],
-    steps,
-    updatedAt: 'just now',
-  };
-}
-
 export function reviseMockPlan(
   plan: AgentPlan,
   notes: PlanNote[],
@@ -1161,20 +1090,5 @@ export function reviseMockPlan(
     steps: nextSteps,
     updatedAt: 'just now',
   };
-}
-
-export function formatPlanFollowupPrompt(
-  plan: AgentPlan,
-  notes: PlanNote[],
-): string {
-  const lines = [
-    `Review feedback on Plan v${plan.version} ("${plan.title}"). Update via harbor_submit_plan (v${plan.version + 1}):`,
-  ];
-  for (const note of notes) {
-    const tag = note.kind === 'question' ? 'QUESTION' : 'SUGGESTION';
-    const scope = note.stepTitle ? `Step "${note.stepTitle}"` : 'Overall plan';
-    lines.push(`- [${tag}] (${scope}): ${note.body}`);
-  }
-  return lines.join('\n');
 }
 
