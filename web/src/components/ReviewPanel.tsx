@@ -1,12 +1,12 @@
 import { createMemo, Show } from 'solid-js';
 import {
   activeAgentId,
-  activeDiffs,
   activeDraftComments,
   activeIssues,
   activePlan,
   activePlanNotes,
   activePRs,
+  cycleReviewSize,
   diffMode,
   diffViewStyle,
   getAgentReviewSummary,
@@ -15,8 +15,8 @@ import {
   reviewTab,
   setDiffMode,
   setDiffViewStyle,
-  setReviewSize,
   setReviewTab,
+  setShortcutsModalOpen,
 } from '../store/harborStore';
 import { ISSUE_SEVERITY_META, ISSUE_SEVERITY_RANK } from './AgentMeta';
 import { IconCheck, IconColumns } from './Icons';
@@ -25,12 +25,29 @@ import { LocalDiffView } from './LocalDiffView';
 import { PlanReviewView } from './PlanReviewView';
 import { PRReviewView } from './PRReviewView';
 
+const REVIEW_SIZE_LABEL = {
+  normal: 'Std',
+  wide: 'Wide',
+  full: 'Full',
+} as const;
+
 export function ReviewPanel() {
   const reviewSummary = createMemo(() => {
     const id = activeAgentId();
     return id
       ? getAgentReviewSummary(id)
-      : { total: 0, unreviewed: 0, outdated: 0, openIssues: 0 };
+      : {
+          total: 0,
+          unreviewed: 0,
+          outdated: 0,
+          openIssues: 0,
+          blockingIssues: 0,
+          unansweredDecisions: 0,
+          unackedRisks: 0,
+          unreviewedSteps: 0,
+          offPlanFiles: 0,
+          needsHuman: false,
+        };
   });
 
   const unresolvedPRCount = createMemo(() =>
@@ -52,18 +69,16 @@ export function ReviewPanel() {
     return best;
   });
 
-  const severityDotClass = () => {
+  const showCriticalIssueDot = () => {
     const sev = highestOpenSeverity();
-    return sev ? ISSUE_SEVERITY_META[sev].dot : '';
+    return sev === 'critical' || sev === 'high';
   };
 
-  const planDotClass = () => {
-    const status = activePlan()?.status;
-    if (status === 'draft') return 'bg-warn';
-    if (status === 'executing') return 'bg-info';
-    if (status === 'approved') return 'bg-ok';
-    return '';
-  };
+  const unreviewedDiffCount = () =>
+    reviewSummary().unreviewed + reviewSummary().outdated;
+
+  const showPlanDot = () =>
+    reviewSummary().unansweredDecisions > 0 || activePlan()?.status === 'draft';
 
   return (
     <aside
@@ -89,16 +104,23 @@ export function ReviewPanel() {
             }`}
           >
             <span>Plan</span>
-            <Show when={activePlan()?.status === 'draft'}>
-              <span class="rounded border border-warn-border bg-warn-bg px-1 py-0.2 font-mono-code text-[9.5px] font-medium text-warn">
+            <Show when={activePlan()}>
+              <span class="font-mono-code text-[10.5px] text-fg-subtle tabular-nums">
                 v{activePlan()!.version}
               </span>
             </Show>
-            <Show when={planDotClass() && activePlan()?.status !== 'draft'}>
-              <span class={`h-1.5 w-1.5 rounded-full ${planDotClass()}`} />
+            <Show when={showPlanDot()}>
+              <span
+                title={
+                  reviewSummary().unansweredDecisions > 0
+                    ? `${reviewSummary().unansweredDecisions} decision(s) waiting`
+                    : 'Draft plan needs review'
+                }
+                class="h-1.5 w-1.5 rounded-full bg-warn"
+              />
             </Show>
             <Show when={activePlanNotes().length > 0}>
-              <span class="rounded bg-primary-bg px-1.5 py-0.5 text-[10px] font-semibold text-primary-fg tabular-nums">
+              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-[10px] font-semibold text-primary-fg tabular-nums">
                 {activePlanNotes().length}
               </span>
             </Show>
@@ -119,9 +141,14 @@ export function ReviewPanel() {
             }`}
           >
             <span>Changes</span>
-            <span class="tabular-nums text-[11px] text-fg-subtle">
-              {activeDiffs().length}
-            </span>
+            <Show when={unreviewedDiffCount() > 0}>
+              <span
+                title={`${unreviewedDiffCount()} file(s) need review`}
+                class="tabular-nums text-[11px] text-fg-muted"
+              >
+                {unreviewedDiffCount()}
+              </span>
+            </Show>
             <Show when={reviewSummary().outdated > 0}>
               <span
                 title={`${reviewSummary().outdated} file(s) changed since you reviewed them`}
@@ -138,7 +165,7 @@ export function ReviewPanel() {
               <IconCheck class="h-3 w-3 text-ok" />
             </Show>
             <Show when={activeDraftComments().length > 0}>
-              <span class="rounded bg-primary-bg px-1.5 py-0.5 text-[10px] font-semibold text-primary-fg tabular-nums">
+              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-[10px] font-semibold text-primary-fg tabular-nums">
                 {activeDraftComments().length}
               </span>
             </Show>
@@ -161,7 +188,11 @@ export function ReviewPanel() {
             <span>Issues</span>
             <Show when={openIssueCount() > 0}>
               <span class="inline-flex items-center gap-1 tabular-nums text-[11px] text-fg-muted">
-                <span class={`h-1.5 w-1.5 rounded-full ${severityDotClass()}`} />
+                <Show when={showCriticalIssueDot()}>
+                  <span
+                    class={`h-1.5 w-1.5 rounded-full ${ISSUE_SEVERITY_META[highestOpenSeverity()!].dot}`}
+                  />
+                </Show>
                 {openIssueCount()}
               </span>
             </Show>
@@ -178,7 +209,9 @@ export function ReviewPanel() {
             class={`relative flex h-full items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
               reviewTab() === 'pr'
                 ? 'text-fg'
-                : 'text-fg-subtle hover:text-fg-muted'
+                : activePRs().length === 0
+                  ? 'text-fg-subtle/60 hover:text-fg-muted'
+                  : 'text-fg-subtle hover:text-fg-muted'
             }`}
           >
             <span>PR</span>
@@ -239,37 +272,24 @@ export function ReviewPanel() {
             <div class="mx-0.5 h-3.5 w-px bg-border" />
           </Show>
 
-          <div
-            role="group"
-            aria-label="Review panel width"
-            class="inline-flex items-center rounded border border-border bg-canvas p-0.5 text-[10.5px]"
+          <button
+            type="button"
+            onClick={cycleReviewSize}
+            title="Cycle panel width (Ctrl+\) · or drag edge"
+            class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[10.5px] font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
           >
-            {(
-              [
-                { id: 'normal', label: 'Std', title: 'Standard side review panel' },
-                { id: 'wide', label: 'Wide', title: 'Widen review panel' },
-                {
-                  id: 'full',
-                  label: 'Full',
-                  title: 'Expand review to full width (Esc to exit)',
-                },
-              ] as const
-            ).map((opt) => (
-              <button
-                type="button"
-                title={opt.title}
-                aria-pressed={reviewSize() === opt.id}
-                onClick={() => setReviewSize(opt.id)}
-                class={`rounded px-1.5 py-0.5 font-medium transition cursor-pointer ${
-                  reviewSize() === opt.id
-                    ? 'bg-surface-2 text-fg'
-                    : 'text-fg-subtle hover:text-fg-muted'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+            {REVIEW_SIZE_LABEL[reviewSize()]}
+          </button>
+
+          <button
+            type="button"
+            aria-label="Keyboard shortcuts and theme"
+            title="Keyboard shortcuts & theme (?)"
+            onClick={() => setShortcutsModalOpen(true)}
+            class="rounded px-1.5 py-0.5 font-mono-code text-[11px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+          >
+            ?
+          </button>
         </div>
       </div>
 

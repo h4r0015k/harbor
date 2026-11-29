@@ -1,6 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
-import { getThemeDefinition, THEMES } from '../lib/themes';
-import { useDismissible } from '../lib/useDismissible';
+import { getThemeDefinition } from '../lib/themes';
 import type { Agent } from '../types';
 import {
   activeAgentId,
@@ -15,8 +14,8 @@ import {
   renameAgent,
   selectAgent,
   setNewAgentModalOpen,
+  setShortcutsModalOpen,
   setSidebarCompact,
-  setTheme,
   sidebarCompact,
   state,
   terminalLayout,
@@ -24,7 +23,6 @@ import {
 } from '../store/harborStore';
 import { AGENT_STATUS_META, TargetKindIcon } from './AgentMeta';
 import {
-  IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconMoon,
@@ -63,13 +61,6 @@ function agentMonogram(name: string): string {
 
 export function AgentSidebar() {
   const [editingId, setEditingId] = createSignal<string | null>(null);
-  const [themeMenuOpen, setThemeMenuOpen] = createSignal(false);
-
-  useDismissible(
-    () => themeMenuOpen(),
-    () => '[data-theme-picker]',
-    () => setThemeMenuOpen(false),
-  );
 
   const startEditing = (agent: Agent, e?: MouseEvent) => {
     e?.stopPropagation();
@@ -82,6 +73,31 @@ export function AgentSidebar() {
   };
 
   const currentTheme = () => getThemeDefinition(theme());
+
+  const agentControlLine = (agent: Agent): { text: string; warn: boolean } | null => {
+    if (agent.status === 'needs_attention' && agent.statusDetail) {
+      return { text: agent.statusDetail, warn: true };
+    }
+    const s = getAgentReviewSummary(agent.id);
+    const parts: string[] = [];
+    if (s.outdated > 0) parts.push(`${s.outdated} changed`);
+    if (s.unansweredDecisions > 0) {
+      parts.push(
+        `${s.unansweredDecisions} decision${s.unansweredDecisions === 1 ? '' : 's'}`,
+      );
+    }
+    const needReview = s.unreviewed;
+    if (needReview > 0) {
+      parts.push(`${needReview} file${needReview === 1 ? '' : 's'} unreviewed`);
+    }
+    if (s.blockingIssues > 0) {
+      parts.push(`${s.blockingIssues} high`);
+    } else if (s.openIssues > 0) {
+      parts.push(`${s.openIssues} issue${s.openIssues === 1 ? '' : 's'}`);
+    }
+    if (parts.length === 0) return null;
+    return { text: parts.join(' · '), warn: s.needsHuman };
+  };
 
   return (
     <aside
@@ -200,9 +216,6 @@ export function AgentSidebar() {
             <span class="text-[13px] font-semibold tracking-tight text-fg">
               harbor
             </span>
-            <span class="tabular-nums text-[11px] text-fg-subtle">
-              {state.agents.length}
-            </span>
             <Show when={needsAttentionCount() > 0}>
               <span
                 title="Agents waiting for your input"
@@ -214,6 +227,15 @@ export function AgentSidebar() {
           </div>
 
           <div class="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              aria-label="Keyboard shortcuts and theme"
+              title="Shortcuts & theme (?)"
+              onClick={() => setShortcutsModalOpen(true)}
+              class="flex h-6 w-6 items-center justify-center rounded font-mono-code text-[11px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+            >
+              ?
+            </button>
             <button
               type="button"
               aria-label="Collapse sidebar to compact rail"
@@ -263,7 +285,7 @@ export function AgentSidebar() {
                     displayTargets().find(
                       (t) => t.filesChanged > 0 && isProtectedBranch(t.branch),
                     );
-                  const reviewSummary = () => getAgentReviewSummary(agent.id);
+                  const controlLine = () => agentControlLine(agent);
                   const multiBadge = () => {
                     if (terminalLayout() !== 'multi') return null;
                     const place = getAgentPlacement(agent.id);
@@ -382,51 +404,17 @@ export function AgentSidebar() {
                               </div>
                             </div>
 
-                            {/* Row 3: high-signal attention strip */}
-                            <Show
-                              when={
-                                agent.status === 'needs_attention' &&
-                                agent.statusDetail
-                              }
-                              fallback={
-                                <Show
-                                  when={reviewSummary().outdated > 0}
-                                  fallback={
-                                    <Show
-                                      when={reviewSummary().openIssues > 0}
-                                      fallback={
-                                        <Show
-                                          when={reviewSummary().unreviewed > 0}
-                                        >
-                                          <p class="mt-1 pl-3.5 text-[10.5px] text-fg-muted">
-                                            {reviewSummary().unreviewed}{' '}
-                                            unreviewed file
-                                            {reviewSummary().unreviewed > 1
-                                              ? 's'
-                                              : ''}
-                                          </p>
-                                        </Show>
-                                      }
-                                    >
-                                      <p class="mt-1 pl-3.5 text-[10.5px] text-warn">
-                                        {reviewSummary().openIssues} open issue
-                                        {reviewSummary().openIssues > 1
-                                          ? 's'
-                                          : ''}
-                                      </p>
-                                    </Show>
-                                  }
+                            {/* Row 3: high-signal control summary */}
+                            <Show when={controlLine()}>
+                              {(line) => (
+                                <p
+                                  class={`mt-1 pl-3.5 truncate text-[10.5px] ${
+                                    line().warn ? 'text-warn' : 'text-fg-subtle'
+                                  }`}
                                 >
-                                  <p class="mt-1 pl-3.5 text-[10.5px] text-warn">
-                                    {reviewSummary().outdated} changed since
-                                    viewed
-                                  </p>
-                                </Show>
-                              }
-                            >
-                              <p class="mt-1.5 pl-3.5 line-clamp-2 text-[11px] leading-snug text-warn">
-                                {agent.statusDetail}
-                              </p>
+                                  {line().text}
+                                </p>
+                              )}
                             </Show>
                           </button>
                         }
@@ -477,76 +465,6 @@ export function AgentSidebar() {
               </For>
             </ul>
           </Show>
-        </div>
-
-        {/* Calm Footer with Extensible Theme Switcher */}
-        <div class="shrink-0 border-t border-border px-2.5 py-1.5 flex items-center justify-between text-[11px] text-fg-subtle">
-          <div class="relative" data-theme-picker>
-            <button
-              type="button"
-              aria-label="Choose color theme"
-              aria-haspopup="menu"
-              aria-expanded={themeMenuOpen()}
-              onClick={() => setThemeMenuOpen((v) => !v)}
-              class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-            >
-              <Show
-                when={currentTheme().colorScheme === 'light'}
-                fallback={<IconMoon class="h-3 w-3" />}
-              >
-                <IconSun class="h-3 w-3" />
-              </Show>
-              <span>{currentTheme().name}</span>
-            </button>
-
-            <Show when={themeMenuOpen()}>
-              <div
-                role="menu"
-                aria-label="Themes"
-                class="absolute bottom-full left-0 mb-1.5 z-30 w-44 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
-              >
-                <div class="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-fg-subtle">
-                  Theme (Alt+T)
-                </div>
-                <For each={THEMES}>
-                  {(item) => {
-                    const active = () => theme() === item.id;
-                    return (
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active()}
-                        onClick={() => {
-                          setTheme(item.id);
-                          setThemeMenuOpen(false);
-                        }}
-                        class={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                          active()
-                            ? 'bg-surface-2 text-fg font-medium'
-                            : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
-                        }`}
-                      >
-                        <span class="flex items-center gap-2">
-                          <span
-                            class="h-3 w-3 rounded-full border border-border-strong shrink-0"
-                            style={{ background: item.swatch.bg }}
-                          />
-                          <span>{item.name}</span>
-                        </span>
-                        <Show when={active()}>
-                          <IconCheck class="h-3 w-3 text-accent" />
-                        </Show>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-          </div>
-
-          <span class="font-mono-code text-[10px] text-fg-subtle">
-            Alt+T theme
-          </span>
         </div>
       </Show>
     </aside>

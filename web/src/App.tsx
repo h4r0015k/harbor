@@ -2,9 +2,11 @@ import { onCleanup, onMount, Show } from 'solid-js';
 import { AgentSidebar } from './components/AgentSidebar';
 import { NewAgentModal } from './components/NewAgentModal';
 import { ReviewPanel } from './components/ReviewPanel';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { TerminalPane } from './components/TerminalPane';
 import { isTypingContext } from './lib/format';
 import {
+  cycleReviewSize,
   cycleTheme,
   disconnectEventStream,
   loadInitialData,
@@ -14,6 +16,7 @@ import {
   setReviewOpen,
   setReviewSize,
   setReviewWidth,
+  setShortcutsModalOpen,
   setSidebarCompact,
   setSidebarOpen,
   setSidebarWidth,
@@ -46,9 +49,26 @@ export function App() {
         toggleTerminalLayout();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === '\\') {
+        e.preventDefault();
+        cycleReviewSize();
+        return;
+      }
       if (e.altKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
         cycleTheme();
+        return;
+      }
+
+      if (
+        e.key === '?' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isTypingContext(e.target)
+      ) {
+        e.preventDefault();
+        setShortcutsModalOpen((v) => !v);
         return;
       }
 
@@ -198,6 +218,7 @@ export function App() {
       </Show>
 
       <NewAgentModal />
+      <ShortcutsModal />
     </main>
   );
 }
