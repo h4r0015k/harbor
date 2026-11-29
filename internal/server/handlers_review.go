@@ -629,22 +629,29 @@ func (s *Server) handleSendFeedback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload struct {
-		Items []model.FeedbackItem `json:"items"`
+		Items  []model.FeedbackItem `json:"items"`
+		Prompt string               `json:"prompt,omitempty"`
 	}
 	if err := decodeJSON(w, r, &payload); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(payload.Items) == 0 {
-		writeError(w, http.StatusBadRequest, "items cannot be empty")
+	prompt := strings.TrimSpace(payload.Prompt)
+	if len(payload.Items) == 0 && prompt == "" {
+		writeError(w, http.StatusBadRequest, "items or prompt cannot be empty")
 		return
 	}
 
-	prompt := model.FormatFeedbackPrompt(payload.Items)
+	if prompt == "" {
+		prompt = model.FormatFeedbackPrompt(payload.Items)
+	}
 	injected := s.term.SubmitPrompt(id, prompt) == nil
 	if injected {
 		status := model.AgentStatusWorking
-		detail := fmt.Sprintf("Addressing %d review point(s)", len(payload.Items))
+		detail := "Addressing review feedback"
+		if len(payload.Items) > 0 {
+			detail = fmt.Sprintf("Addressing %d review point(s)", len(payload.Items))
+		}
 		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
 			Status:       &status,
 			StatusDetail: &detail,

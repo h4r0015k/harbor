@@ -1057,4 +1057,21 @@ func TestReviewHookAndGitHubCommentValidation(t *testing.T) {
 			t.Fatalf("expected updated GitHub comment metadata on %s, got %+v", iss.ID, iss)
 		}
 	}
+
+	// Verify custom feedback prompt override works without requiring items.
+	fbRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/feedback", map[string]any{
+		"prompt": "Custom fix prompt",
+	})
+	if fbRec.Code != http.StatusOK {
+		t.Fatalf("custom prompt feedback = %d, body = %s", fbRec.Code, fbRec.Body.String())
+	}
+	var fbBody struct {
+		FormattedPrompt string `json:"formattedPrompt"`
+	}
+	if err := json.Unmarshal(fbRec.Body.Bytes(), &fbBody); err != nil {
+		t.Fatalf("unmarshal feedback: %v", err)
+	}
+	if fbBody.FormattedPrompt != "Custom fix prompt" {
+		t.Fatalf("formattedPrompt = %q, want %q", fbBody.FormattedPrompt, "Custom fix prompt")
+	}
 }
