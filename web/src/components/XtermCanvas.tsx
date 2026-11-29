@@ -5,6 +5,7 @@ import { USE_MOCK_API } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
 import {
   appendTerminalOutput,
+  detectAutonomyModeFromTerminal,
   getTerminalEpoch,
   getTerminalScrollback,
   hasAgent,
@@ -113,6 +114,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
   let ws: WebSocket | null = null;
   let lastSessionKey: string | null = null;
   let fitFrameId: number | null = null;
+  const textDecoder = new TextDecoder('utf-8');
 
   const sessionKey = () =>
     `${props.agentId}:${getTerminalEpoch(props.agentId)}`;
@@ -181,9 +183,16 @@ export function XtermCanvas(props: XtermCanvasProps) {
     socket.onmessage = (event) => {
       if (ws !== socket || !term) return;
       if (event.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(event.data));
+        const bytes = new Uint8Array(event.data);
+        term.write(bytes);
+        detectAutonomyModeFromTerminal(
+          agentId,
+          textDecoder.decode(bytes, { stream: true }),
+        );
       } else {
-        term.write(String(event.data));
+        const text = String(event.data);
+        term.write(text);
+        detectAutonomyModeFromTerminal(agentId, text);
       }
     };
 

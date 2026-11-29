@@ -1,9 +1,12 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { useDismissible } from '../lib/useDismissible';
-import type { WorkspaceTarget } from '../types';
+import type { AutonomyMode, WorkspaceTarget } from '../types';
 import {
   activeAgent,
   activeAgentId,
+  activeAutonomyMode,
+  activeTerminalBanner,
+  dismissTerminalBanner,
   getPrimaryDisplayTargets,
   isProtectedBranch,
   mainSplitPercent,
@@ -13,6 +16,7 @@ import {
   selectAgent,
   setMainSplitPercent,
   setReviewOpen,
+  setReviewTab,
   setSidebarOpen,
   sidebarOpen,
   state,
@@ -28,11 +32,42 @@ import {
   IconPencil,
   IconRotate,
   IconSidebar,
+  IconX,
 } from './Icons';
 import { InlineRenameInput } from './InlineRenameInput';
 import { MultiAgentDock } from './MultiAgentDock';
 import { SessionPicker } from './SessionPicker';
 import { XtermCanvas } from './XtermCanvas';
+
+const AUTONOMY_META: Record<
+  AutonomyMode,
+  { label: string; cls: string; description: string }
+> = {
+  ask: {
+    label: 'Ask',
+    cls: 'border-border bg-canvas text-fg-muted',
+    description:
+      'Claude asks for approval before edits and potentially risky shell commands.',
+  },
+  auto: {
+    label: 'Auto-edit',
+    cls: 'border-warn-border bg-warn-bg text-warn',
+    description:
+      'Auto mode is on — file edits execute automatically without prompting.',
+  },
+  plan: {
+    label: 'Plan',
+    cls: 'border-info-border bg-info-bg text-info',
+    description:
+      'Read-only Plan Mode — Claude inspects code and proposes a plan before modifying files.',
+  },
+  bypass: {
+    label: 'Bypass',
+    cls: 'border-danger-border bg-danger-bg text-danger',
+    description:
+      'Permission prompts are bypassed in this session. Review Changes closely.',
+  },
+};
 
 export function TerminalPane() {
   let stageRef: HTMLDivElement | undefined;
@@ -42,6 +77,7 @@ export function TerminalPane() {
   const [mainPickerOpen, setMainPickerOpen] = createSignal(false);
   const [targetsOpen, setTargetsOpen] = createSignal(false);
   const [restartMenuOpen, setRestartMenuOpen] = createSignal(false);
+  const [autonomyInfoOpen, setAutonomyInfoOpen] = createSignal(false);
 
   const handleCopyTarget = async (target: WorkspaceTarget) => {
     const value = target.branch ?? target.path;
@@ -62,6 +98,7 @@ export function TerminalPane() {
     setMainPickerOpen(false);
     setTargetsOpen(false);
     setRestartMenuOpen(false);
+    setAutonomyInfoOpen(false);
   });
 
   useDismissible(
@@ -74,6 +111,12 @@ export function TerminalPane() {
     () => restartMenuOpen(),
     () => '[data-restart-menu]',
     () => setRestartMenuOpen(false),
+  );
+
+  useDismissible(
+    () => autonomyInfoOpen(),
+    () => '[data-autonomy-pill]',
+    () => setAutonomyInfoOpen(false),
   );
 
   const startVerticalResize = (startEvent: PointerEvent) => {
@@ -334,6 +377,38 @@ export function TerminalPane() {
                       </Show>
                     )}
                   </Show>
+
+                  {/* C5: Autonomy mode pill */}
+                  <Show when={activeAutonomyMode()}>
+                    {(mode) => {
+                      const meta = () => AUTONOMY_META[mode()];
+                      return (
+                        <div class="relative shrink-0" data-autonomy-pill>
+                          <button
+                            type="button"
+                            onClick={() => setAutonomyInfoOpen((v) => !v)}
+                            title={meta().description}
+                            class={`rounded border px-1.5 py-0.5 font-mono-code text-[10px] font-medium transition cursor-pointer ${meta().cls}`}
+                          >
+                            {meta().label}
+                          </button>
+                          <Show when={autonomyInfoOpen()}>
+                            <div class="absolute left-0 top-full mt-1 z-30 w-64 rounded-md border border-border-strong bg-surface p-2.5 shadow-xl space-y-1">
+                              <div class="text-[11px] font-semibold text-fg">
+                                Mode: {meta().label}
+                              </div>
+                              <p class="text-[11px] leading-relaxed text-fg-muted">
+                                {meta().description}
+                              </p>
+                              <p class="font-mono-code text-[10px] text-fg-subtle">
+                                Press Shift+Tab in terminal to cycle.
+                              </p>
+                            </div>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </Show>
                 </div>
               );
             }}
@@ -420,10 +495,15 @@ export function TerminalPane() {
 
           <button
             type="button"
+            disabled={state.agents.length <= 1 && terminalLayout() !== 'multi'}
             aria-pressed={terminalLayout() === 'multi'}
             onClick={toggleTerminalLayout}
-            title="Toggle multi-agent view: 1 main top + 3 bottom (Alt+M)"
-            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition cursor-pointer ${
+            title={
+              state.agents.length <= 1 && terminalLayout() !== 'multi'
+                ? 'Start another session to use Multi (Alt+M)'
+                : 'Toggle multi-agent view: 1 main top + bottom dock (Alt+M)'
+            }
+            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               terminalLayout() === 'multi'
                 ? 'bg-surface-2 text-fg font-medium'
                 : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
@@ -465,6 +545,35 @@ export function TerminalPane() {
         >
           {(agent) => (
             <>
+              <Show when={activeTerminalBanner()}>
+                {(banner) => (
+                  <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/90 px-3 py-1 text-[11px]">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="truncate text-fg-muted">{banner().text}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewOpen(true);
+                          setReviewTab(banner().tab);
+                          dismissTerminalBanner(agent().id);
+                        }}
+                        class="shrink-0 font-medium text-accent hover:underline underline-offset-2 cursor-pointer"
+                      >
+                        Open {banner().tab === 'issues' ? 'Issues' : 'Plan'} →
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Dismiss notification"
+                      onClick={() => dismissTerminalBanner(agent().id)}
+                      class="shrink-0 rounded p-0.5 text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
+                    >
+                      <IconX class="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+              </Show>
+
               <div
                 class={
                   terminalLayout() === 'multi'

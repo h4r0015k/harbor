@@ -3,8 +3,11 @@ import { TOKEN_CLASS, tokenizeCodeLine } from '../lib/syntax';
 import type { CICheck, PullRequest } from '../types';
 import {
   activeAgentId,
+  activePlan,
   activePRs,
+  getAgentReviewSummary,
   sendPRThreadsToAgent,
+  setReviewTab,
 } from '../store/harborStore';
 import { IconCheck, IconExternal, IconSend, IconX } from './Icons';
 
@@ -114,17 +117,157 @@ export function PRReviewView() {
       <div class="flex-1 overflow-y-auto divide-y divide-border select-text">
         <Show
           when={visiblePRs().length > 0}
-          fallback={
-            <div class="m-4 rounded-md border border-dashed border-border p-6 text-center space-y-2">
-              <p class="text-xs font-medium text-fg">
-                No open pull requests linked to this session&apos;s targets
-              </p>
-              <p class="text-[11px] text-fg-subtle">
-                Harbor surfaces open PRs, CI checks, and unresolved review threads
-                for each attached repository or worktree target.
-              </p>
-            </div>
-          }
+          fallback={(() => {
+            const summary = () => {
+              const id = activeAgentId();
+              return id
+                ? getAgentReviewSummary(id)
+                : {
+                    total: 0,
+                    unreviewed: 0,
+                    outdated: 0,
+                    openIssues: 0,
+                    blockingIssues: 0,
+                    unansweredDecisions: 0,
+                    unackedRisks: 0,
+                    unreviewedSteps: 0,
+                    offPlanFiles: 0,
+                    needsHuman: false,
+                  };
+            };
+            const reviewedFiles = () =>
+              Math.max(
+                0,
+                summary().total - summary().unreviewed - summary().outdated,
+              );
+            const planOk = () => {
+              const p = activePlan();
+              return Boolean(
+                p &&
+                  (p.status === 'approved' ||
+                    p.status === 'executing' ||
+                    p.status === 'completed'),
+              );
+            };
+            const changesOk = () =>
+              summary().total === 0 ||
+              (summary().unreviewed === 0 && summary().outdated === 0);
+            const issuesOk = () => summary().blockingIssues === 0;
+            const scopeOk = () => summary().offPlanFiles === 0;
+
+            return (
+              <div class="p-4 space-y-3">
+                <div>
+                  <h3 class="text-[12.5px] font-semibold text-fg">
+                    Ship readiness
+                  </h3>
+                  <p class="mt-0.5 text-[11px] text-fg-subtle">
+                    No open pull request linked to this session yet.
+                  </p>
+                </div>
+
+                <div class="divide-y divide-border rounded border border-border bg-surface/40">
+                  <button
+                    type="button"
+                    onClick={() => setReviewTab('plan')}
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                  >
+                    <span class="flex items-center gap-2 text-fg">
+                      <span
+                        class={`h-1.5 w-1.5 rounded-full ${
+                          planOk()
+                            ? 'bg-ok'
+                            : activePlan()
+                              ? 'bg-warn'
+                              : 'bg-fg-subtle'
+                        }`}
+                      />
+                      <span>Plan</span>
+                    </span>
+                    <span class="text-fg-muted">
+                      {!activePlan()
+                        ? 'None yet'
+                        : planOk()
+                          ? `v${activePlan()!.version} approved`
+                          : summary().unansweredDecisions > 0
+                            ? `${summary().unansweredDecisions} decision(s) open`
+                            : `v${activePlan()!.version} draft`}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setReviewTab('local')}
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                  >
+                    <span class="flex items-center gap-2 text-fg">
+                      <span
+                        class={`h-1.5 w-1.5 rounded-full ${
+                          changesOk()
+                            ? 'bg-ok'
+                            : summary().outdated > 0
+                              ? 'bg-warn'
+                              : 'bg-fg-subtle'
+                        }`}
+                      />
+                      <span>Changes reviewed</span>
+                    </span>
+                    <span class="font-mono-code tabular-nums text-fg-muted">
+                      {reviewedFiles()}/{summary().total}
+                      <Show when={summary().outdated > 0}>
+                        <span class="text-warn">
+                          {' '}
+                          ({summary().outdated} changed)
+                        </span>
+                      </Show>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setReviewTab('issues')}
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                  >
+                    <span class="flex items-center gap-2 text-fg">
+                      <span
+                        class={`h-1.5 w-1.5 rounded-full ${
+                          issuesOk() ? 'bg-ok' : 'bg-danger'
+                        }`}
+                      />
+                      <span>Blocking issues</span>
+                    </span>
+                    <span class="font-mono-code tabular-nums text-fg-muted">
+                      {summary().blockingIssues > 0
+                        ? `${summary().blockingIssues} crit/high`
+                        : summary().openIssues > 0
+                          ? `0 (${summary().openIssues} low/med)`
+                          : '0 open'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setReviewTab('local')}
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                  >
+                    <span class="flex items-center gap-2 text-fg">
+                      <span
+                        class={`h-1.5 w-1.5 rounded-full ${
+                          scopeOk() ? 'bg-ok' : 'bg-warn'
+                        }`}
+                      />
+                      <span>Scope</span>
+                    </span>
+                    <span class="font-mono-code tabular-nums text-fg-muted">
+                      {summary().offPlanFiles === 0
+                        ? 'On plan'
+                        : `${summary().offPlanFiles} off-plan`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         >
           <For each={visiblePRs()}>
             {(pr) => {

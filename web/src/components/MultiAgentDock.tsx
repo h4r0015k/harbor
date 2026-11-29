@@ -1,5 +1,6 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
+  activeAgentId,
   assignDockSlot,
   type DockSlotIndex,
   dockSlots,
@@ -9,7 +10,12 @@ import {
   state,
 } from '../store/harborStore';
 import { AGENT_STATUS_META } from './AgentMeta';
-import { IconArrowUp, IconChevronDown, IconPlus, IconX } from './Icons';
+import {
+  IconArrowUp,
+  IconChevronDown,
+  IconPlus,
+  IconX,
+} from './Icons';
 import { SessionPicker } from './SessionPicker';
 import { XtermCanvas } from './XtermCanvas';
 
@@ -18,62 +24,98 @@ const SLOTS: DockSlotIndex[] = [0, 1, 2];
 export function MultiAgentDock() {
   const [openSlot, setOpenSlot] = createSignal<DockSlotIndex | null>(null);
 
-  return (
-    <div class="grid h-full w-full grid-cols-[repeat(3,minmax(0,1fr))] grid-rows-[minmax(0,1fr)] overflow-hidden divide-x divide-border bg-canvas">
-      <For each={SLOTS}>
-        {(slotIdx) => {
-          const slotAgentId = () => dockSlots()[slotIdx];
-          const agent = () => {
-            const id = slotAgentId();
-            return id ? state.agents.find((a) => a.id === id) : undefined;
-          };
-          const isOpen = () => openSlot() === slotIdx;
+  const otherAgentsCount = createMemo(
+    () => state.agents.filter((a) => a.id !== activeAgentId()).length,
+  );
 
-          return (
-            <div class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-canvas">
-              <Show
-                when={agent()}
-                fallback={
-                  <div class="flex h-full flex-col items-center justify-center gap-2 p-3 text-center">
-                    <span class="font-mono-code text-[10px] text-fg-subtle">
-                      Slot {slotIdx + 1} · unassigned
-                    </span>
-                    <div class="relative flex items-center gap-1.5" data-slot-picker>
-                      <button
-                        type="button"
-                        aria-label={`Assign session to slot ${slotIdx + 1}`}
-                        aria-haspopup="menu"
-                        aria-expanded={isOpen()}
-                        onClick={() => setOpenSlot(isOpen() ? null : slotIdx)}
-                        class="inline-flex items-center gap-1 rounded border border-border bg-surface hover:border-border-strong px-2.5 py-1 text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
-                      >
-                        <span>Assign session</span>
-                        <IconChevronDown class="h-3 w-3 text-fg-subtle" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Spawn new agent"
-                        title="Spawn new agent"
-                        onClick={() => setNewAgentModalOpen(true)}
-                        class="inline-flex items-center justify-center rounded border border-border bg-surface hover:border-border-strong p-1 text-fg-subtle hover:text-fg transition cursor-pointer"
-                      >
-                        <IconPlus class="h-3.5 w-3.5" />
-                      </button>
-                      <SessionPicker
-                        title={`Slot ${slotIdx + 1} session`}
-                        open={isOpen()}
-                        selectedId={slotAgentId()}
-                        anchorSelector="[data-slot-picker]"
-                        alignRight={slotIdx === 2}
-                        showNew
-                        onSelect={(id) => assignDockSlot(slotIdx, id)}
-                        onNew={() => setNewAgentModalOpen(true)}
-                        onClose={() => setOpenSlot(null)}
-                      />
+  const assignedSlotCount = createMemo(() => {
+    let last = 0;
+    const slots = dockSlots();
+    slots.forEach((id, idx) => {
+      if (id) last = idx + 1;
+    });
+    return last;
+  });
+
+  const visibleSlots = createMemo<DockSlotIndex[]>(() => {
+    const count = Math.min(
+      3,
+      Math.max(otherAgentsCount(), assignedSlotCount()),
+    );
+    return SLOTS.slice(0, count);
+  });
+
+  const gridColsClass = () => {
+    const n = visibleSlots().length;
+    if (n <= 1) return 'grid-cols-1';
+    if (n === 2) return 'grid-cols-2';
+    return 'grid-cols-3';
+  };
+
+  return (
+    <Show
+      when={visibleSlots().length > 0}
+      fallback={
+        <div class="flex h-full flex-col items-center justify-center gap-2.5 bg-canvas p-6 text-center">
+          <p class="text-xs text-fg-subtle">
+            Start another session to compare agents side by side.
+          </p>
+          <button
+            type="button"
+            onClick={() => setNewAgentModalOpen(true)}
+            class="inline-flex items-center gap-1.5 rounded border border-border bg-surface hover:border-border-strong px-2.5 py-1 text-[11px] font-medium text-fg transition cursor-pointer"
+          >
+            <IconPlus class="h-3.5 w-3.5" />
+            <span>New session</span>
+          </button>
+        </div>
+      }
+    >
+      <div
+        class={`grid h-full w-full ${gridColsClass()} grid-rows-[minmax(0,1fr)] overflow-hidden divide-x divide-border bg-canvas`}
+      >
+        <For each={visibleSlots()}>
+          {(slotIdx) => {
+            const slotAgentId = () => dockSlots()[slotIdx];
+            const agent = () => {
+              const id = slotAgentId();
+              return id ? state.agents.find((a) => a.id === id) : undefined;
+            };
+            const isOpen = () => openSlot() === slotIdx;
+
+            return (
+              <div class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-canvas">
+                <Show
+                  when={agent()}
+                  fallback={
+                    <div class="flex h-full flex-col items-center justify-center gap-2 p-3 text-center">
+                      <div class="relative flex items-center" data-slot-picker>
+                        <button
+                          type="button"
+                          aria-label={`Assign session to slot ${slotIdx + 1}`}
+                          aria-haspopup="menu"
+                          aria-expanded={isOpen()}
+                          onClick={() => setOpenSlot(isOpen() ? null : slotIdx)}
+                          class="inline-flex items-center gap-1 rounded border border-border bg-surface hover:border-border-strong px-2.5 py-1 text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
+                        >
+                          <span>Assign session</span>
+                          <IconChevronDown class="h-3 w-3 text-fg-subtle" />
+                        </button>
+                        <SessionPicker
+                          title={`Slot ${slotIdx + 1} session`}
+                          open={isOpen()}
+                          selectedId={slotAgentId()}
+                          anchorSelector="[data-slot-picker]"
+                          alignRight={slotIdx === visibleSlots().length - 1}
+                          showNew
+                          onSelect={(id) => assignDockSlot(slotIdx, id)}
+                          onNew={() => setNewAgentModalOpen(true)}
+                          onClose={() => setOpenSlot(null)}
+                        />
+                      </div>
                     </div>
-                  </div>
-                }
-              >
+                  }
+                >
                 {(ag) => {
                   const stats = () => getAgentStats(ag());
                   const tooltip = () => {
@@ -120,7 +162,7 @@ export function MultiAgentDock() {
                             open={isOpen()}
                             selectedId={slotAgentId()}
                             anchorSelector="[data-slot-picker]"
-                            alignRight={slotIdx === 2}
+                            alignRight={slotIdx === visibleSlots().length - 1}
                             showClear
                             showNew
                             onSelect={(id) => assignDockSlot(slotIdx, id)}
@@ -175,5 +217,6 @@ export function MultiAgentDock() {
         }}
       </For>
     </div>
+    </Show>
   );
 }
