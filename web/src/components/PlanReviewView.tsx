@@ -44,6 +44,7 @@ import {
   IconSend,
   IconX,
 } from './Icons';
+import { RichInlineText } from './RichInlineText';
 
 const STATUS_BADGE: Record<
   PlanStatus,
@@ -70,55 +71,6 @@ const STATUS_BADGE: Record<
     dot: 'bg-fg-subtle',
   },
 };
-
-interface TextSegment {
-  text: string;
-  code: boolean;
-}
-
-const PLAN_TOKEN_RE =
-  /`[^`\n]+`|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/[A-Za-z0-9_./:{}-]+|\b[A-Za-z_][A-Za-z0-9_]*=(?:\{[^}\s]+\}|'[^']*')|\b[A-Za-z_][A-Za-z0-9_]*\([^()\n]{1,40}\)|\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.*]*(?:\/[A-Za-z0-9_.*]+)*|\b(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}\b|\b(?:[1-5]xx|401\/403)\b/g;
-
-function tokenizePlanText(text: string): TextSegment[] {
-  if (!text) return [];
-  const out: TextSegment[] = [];
-  let lastIdx = 0;
-  PLAN_TOKEN_RE.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  while ((match = PLAN_TOKEN_RE.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      out.push({ text: text.slice(lastIdx, match.index), code: false });
-    }
-    const raw = match[0];
-    const clean =
-      raw.startsWith('`') && raw.endsWith('`') && raw.length >= 2
-        ? raw.slice(1, -1)
-        : raw;
-    out.push({ text: clean, code: true });
-    lastIdx = match.index + raw.length;
-  }
-
-  if (lastIdx < text.length) {
-    out.push({ text: text.slice(lastIdx), code: false });
-  }
-  return out;
-}
-
-function RichPlanText(props: { text: string }) {
-  const segments = createMemo(() => tokenizePlanText(props.text));
-  return (
-    <For each={segments()}>
-      {(seg) => (
-        <Show when={seg.code} fallback={<>{seg.text}</>}>
-          <code class="rounded bg-surface-2 border border-border/70 px-1 py-0.2 font-mono-code text-[11px] text-fg">
-            {seg.text}
-          </code>
-        </Show>
-      )}
-    </For>
-  );
-}
 
 interface SplitFileRef {
   repo: string;
@@ -638,7 +590,7 @@ export function PlanReviewView() {
                     </div>
                   </div>
                   <p class="mt-1.5 text-[12px] leading-[1.55] text-fg-muted">
-                    <RichPlanText text={plan().summary} />
+                    <RichInlineText text={plan().summary} />
                   </p>
                 </div>
 
@@ -818,7 +770,7 @@ export function PlanReviewView() {
                                     Q{idx() + 1}
                                   </span>
                                   <p class="text-[12px] leading-[1.55] text-fg">
-                                    <RichPlanText text={question} />
+                                    <RichInlineText text={question} />
                                   </p>
                                 </div>
 
@@ -1024,7 +976,7 @@ export function PlanReviewView() {
                                 </div>
 
                                 <p class="text-[12px] leading-[1.55] text-fg-muted">
-                                  <RichPlanText text={step.detail} />
+                                  <RichInlineText text={step.detail} />
                                 </p>
 
                                 {/* Split File Target Chips */}
@@ -1281,7 +1233,7 @@ export function PlanReviewView() {
                                         </span>
                                       </Show>
                                       <span class="text-fg-muted">
-                                        <RichPlanText text={parsed().body} />
+                                        <RichInlineText text={parsed().body} />
                                       </span>
                                     </div>
                                   </div>
