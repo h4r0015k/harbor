@@ -147,6 +147,8 @@ interface DiffFileCardProps {
   file: DiffFile;
   compositeKey: string;
   viewStyle: DiffViewStyle;
+  wrapLines: boolean;
+  isOffPlan?: boolean;
   hideHeader?: boolean;
   hideComposer?: boolean;
   collapsed?: boolean;
@@ -473,12 +475,20 @@ export function DiffFileCard(props: DiffFileCardProps) {
           </Show>
 
           <div class="flex items-center gap-2 shrink-0">
+            <Show when={props.isOffPlan}>
+              <span
+                title="File not listed in current plan steps"
+                class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[10px] text-fg-subtle"
+              >
+                off-plan
+              </span>
+            </Show>
             <Show when={isOutdated()}>
               <span
                 title="Changed since you last marked this file viewed"
                 class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10px] font-medium text-warn"
               >
-                Updated
+                changed
               </span>
             </Show>
 
@@ -598,246 +608,280 @@ export function DiffFileCard(props: DiffFileCardProps) {
                   when={props.viewStyle === 'unified'}
                   fallback={
                     /* SPLIT SIDE-BY-SIDE VIEW */
-                    <div class="font-mono-code text-[12px] leading-[1.6]">
-                      <For each={splitPairs()}>
-                        {(pair) => {
-                          const leftKey = pair.left
-                            ? diffLineKey(
-                                props.file.targetId,
-                                props.file.path,
-                                pair.left,
-                              )
-                            : null;
-                          const rightKey =
-                            pair.right && pair.right !== pair.left
+                    <div class={!props.wrapLines ? 'overflow-x-auto' : ''}>
+                      <div
+                        class={`font-mono-code text-[12px] leading-[1.6] ${
+                          !props.wrapLines ? 'min-w-max' : ''
+                        }`}
+                      >
+                        <For each={splitPairs()}>
+                          {(pair) => {
+                            const leftKey = pair.left
                               ? diffLineKey(
                                   props.file.targetId,
                                   props.file.path,
-                                  pair.right,
+                                  pair.left,
                                 )
                               : null;
+                            const rightKey =
+                              pair.right && pair.right !== pair.left
+                                ? diffLineKey(
+                                    props.file.targetId,
+                                    props.file.path,
+                                    pair.right,
+                                  )
+                                : null;
+
+                            const isHighlighted = () =>
+                              (leftKey !== null &&
+                                props.highlightedLineKey === leftKey) ||
+                              (rightKey !== null &&
+                                props.highlightedLineKey === rightKey);
+
+                            return (
+                              <div
+                                data-line-key={rightKey ?? leftKey ?? undefined}
+                              >
+                                <div
+                                  class={`grid grid-cols-2 divide-x divide-border ${
+                                    isHighlighted()
+                                      ? 'ring-1 ring-inset ring-warn bg-warn-bg'
+                                      : ''
+                                  }`}
+                                >
+                                  {/* Left (Before) */}
+                                  <div
+                                    class={`group flex items-stretch min-w-0 border-l-2 ${
+                                      pair.left?.type === 'del'
+                                        ? 'diff-line-del'
+                                        : pair.left
+                                          ? 'border-transparent'
+                                          : 'border-transparent bg-surface/50'
+                                    }`}
+                                  >
+                                    <Show
+                                      when={pair.left}
+                                      fallback={<div class="flex-1" />}
+                                    >
+                                      {(leftLine) => {
+                                        const lineNum = () =>
+                                          leftLine().oldLine ?? '';
+                                        return (
+                                          <>
+                                            <div class="relative flex w-9 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
+                                              <span class="tabular-nums text-[10.5px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                                {lineNum()}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                aria-label={`Comment on old line ${lineNum()}`}
+                                                title="Comment on this line"
+                                                onClick={() =>
+                                                  props.onOpenLineComposer(
+                                                    leftLine(),
+                                                  )
+                                                }
+                                                class="absolute inset-0 flex items-center justify-center bg-surface-2 text-fg opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                                              >
+                                                <IconPlus class="h-3 w-3" />
+                                              </button>
+                                            </div>
+                                            <pre
+                                              class={`flex-1 px-2 ${
+                                                props.wrapLines
+                                                  ? 'min-w-0 whitespace-pre-wrap break-words'
+                                                  : 'whitespace-pre'
+                                              }`}
+                                            >
+                                              {renderCodeSegments(
+                                                leftLine().content,
+                                                wordDiffMap().get(leftLine()),
+                                                'diff-word-del',
+                                              )}
+                                            </pre>
+                                          </>
+                                        );
+                                      }}
+                                    </Show>
+                                  </div>
+
+                                  {/* Right (After) */}
+                                  <div
+                                    class={`group flex items-stretch min-w-0 border-l-2 ${
+                                      pair.right?.type === 'add'
+                                        ? 'diff-line-add'
+                                        : pair.right
+                                          ? 'border-transparent'
+                                          : 'border-transparent bg-surface/50'
+                                    }`}
+                                  >
+                                    <Show
+                                      when={pair.right}
+                                      fallback={<div class="flex-1" />}
+                                    >
+                                      {(rightLine) => {
+                                        const lineNum = () =>
+                                          rightLine().newLine ??
+                                          rightLine().oldLine ??
+                                          '';
+                                        return (
+                                          <>
+                                            <div class="relative flex w-9 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
+                                              <span class="tabular-nums text-[10.5px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                                {lineNum()}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                aria-label={`Comment on new line ${lineNum()}`}
+                                                title="Comment on this line"
+                                                onClick={() =>
+                                                  props.onOpenLineComposer(
+                                                    rightLine(),
+                                                  )
+                                                }
+                                                class="absolute inset-0 flex items-center justify-center bg-surface-2 text-fg opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                                              >
+                                                <IconPlus class="h-3 w-3" />
+                                              </button>
+                                            </div>
+                                            <pre
+                                              class={`flex-1 px-2 ${
+                                                props.wrapLines
+                                                  ? 'min-w-0 whitespace-pre-wrap break-words'
+                                                  : 'whitespace-pre'
+                                              }`}
+                                            >
+                                              {renderCodeSegments(
+                                                rightLine().content,
+                                                wordDiffMap().get(rightLine()),
+                                                'diff-word-add',
+                                              )}
+                                            </pre>
+                                          </>
+                                        );
+                                      }}
+                                    </Show>
+                                  </div>
+                                </div>
+
+                                <Show when={leftKey}>
+                                  {(k) => renderAnnotationsForKey(k())}
+                                </Show>
+                                <Show when={rightKey}>
+                                  {(k) => renderAnnotationsForKey(k())}
+                                </Show>
+                              </div>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </div>
+                  }
+                >
+                  {/* UNIFIED VIEW */}
+                  <div class={!props.wrapLines ? 'overflow-x-auto' : ''}>
+                    <div
+                      class={`font-mono-code text-[12.5px] leading-[1.65] ${
+                        !props.wrapLines ? 'min-w-max' : ''
+                      }`}
+                    >
+                      <For each={hunk.lines}>
+                        {(line) => {
+                          const key = diffLineKey(
+                            props.file.targetId,
+                            props.file.path,
+                            line,
+                          );
+
+                          const rowClass =
+                            line.type === 'add'
+                              ? 'diff-line-add border-l-2'
+                              : line.type === 'del'
+                                ? 'diff-line-del border-l-2'
+                                : 'border-l-2 border-transparent hover:bg-surface/60';
+
+                          const prefix =
+                            line.type === 'add'
+                              ? '+'
+                              : line.type === 'del'
+                                ? '-'
+                                : ' ';
+
+                          const prefixClass =
+                            line.type === 'add'
+                              ? 'text-ok'
+                              : line.type === 'del'
+                                ? 'text-danger'
+                                : 'text-fg-subtle';
 
                           const isHighlighted = () =>
-                            (leftKey !== null &&
-                              props.highlightedLineKey === leftKey) ||
-                            (rightKey !== null &&
-                              props.highlightedLineKey === rightKey);
+                            props.highlightedLineKey === key;
+
+                          const lineLabel =
+                            line.newLine ?? line.oldLine ?? '';
 
                           return (
                             <div
-                              data-line-key={rightKey ?? leftKey ?? undefined}
+                              data-line-key={key}
+                              class={
+                                isHighlighted()
+                                  ? 'ring-1 ring-inset ring-warn bg-warn-bg'
+                                  : ''
+                              }
                             >
                               <div
-                                class={`grid grid-cols-2 divide-x divide-border ${
-                                  isHighlighted()
-                                    ? 'ring-1 ring-inset ring-warn bg-warn-bg'
-                                    : ''
-                                }`}
+                                class={`group flex items-stretch ${rowClass}`}
                               >
-                                {/* Left (Before) */}
-                                <div
-                                  class={`group flex items-stretch min-w-0 border-l-2 ${
-                                    pair.left?.type === 'del'
-                                      ? 'diff-line-del'
-                                      : pair.left
-                                        ? 'border-transparent'
-                                        : 'border-transparent bg-surface/50'
-                                  }`}
-                                >
-                                  <Show
-                                    when={pair.left}
-                                    fallback={<div class="flex-1" />}
+                                {/* Compact line-number gutter with hover/focus + */}
+                                <div class="relative flex w-16 shrink-0 items-center justify-end gap-1.5 border-r border-border bg-surface/50 pr-2 select-none">
+                                  <span class="w-6 text-right tabular-nums text-[11px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                    {line.oldLine ?? ''}
+                                  </span>
+                                  <span class="w-6 text-right tabular-nums text-[11px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                    {line.newLine ?? ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label={`Comment on line ${lineLabel}`}
+                                    title="Comment on this line"
+                                    onClick={() =>
+                                      props.onOpenLineComposer(line)
+                                    }
+                                    class="absolute inset-0 flex items-center justify-center bg-surface-2 text-fg opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
                                   >
-                                    {(leftLine) => {
-                                      const lineNum = () =>
-                                        leftLine().oldLine ?? '';
-                                      return (
-                                        <>
-                                          <div class="relative flex w-9 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
-                                            <span class="tabular-nums text-[10.5px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
-                                              {lineNum()}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              aria-label={`Comment on old line ${lineNum()}`}
-                                              title="Comment on this line"
-                                              onClick={() =>
-                                                props.onOpenLineComposer(
-                                                  leftLine(),
-                                                )
-                                              }
-                                              class="absolute inset-0 flex items-center justify-center bg-surface-2 text-fg opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-                                            >
-                                              <IconPlus class="h-3 w-3" />
-                                            </button>
-                                          </div>
-                                          <pre class="flex-1 overflow-x-auto whitespace-pre px-2">
-                                            {renderCodeSegments(
-                                              leftLine().content,
-                                              wordDiffMap().get(leftLine()),
-                                              'diff-word-del',
-                                            )}
-                                          </pre>
-                                        </>
-                                      );
-                                    }}
-                                  </Show>
+                                    <IconPlus class="h-3 w-3" />
+                                  </button>
                                 </div>
 
-                                {/* Right (After) */}
-                                <div
-                                  class={`group flex items-stretch min-w-0 border-l-2 ${
-                                    pair.right?.type === 'add'
-                                      ? 'diff-line-add'
-                                      : pair.right
-                                        ? 'border-transparent'
-                                        : 'border-transparent bg-surface/50'
+                                <span
+                                  class={`w-5 shrink-0 select-none text-center ${prefixClass}`}
+                                >
+                                  {prefix}
+                                </span>
+
+                                <pre
+                                  class={`flex-1 pr-4 ${
+                                    props.wrapLines
+                                      ? 'min-w-0 whitespace-pre-wrap break-words'
+                                      : 'whitespace-pre'
                                   }`}
                                 >
-                                  <Show
-                                    when={pair.right}
-                                    fallback={<div class="flex-1" />}
-                                  >
-                                    {(rightLine) => {
-                                      const lineNum = () =>
-                                        rightLine().newLine ??
-                                        rightLine().oldLine ??
-                                        '';
-                                      return (
-                                        <>
-                                          <div class="relative flex w-9 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
-                                            <span class="tabular-nums text-[10.5px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
-                                              {lineNum()}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              aria-label={`Comment on new line ${lineNum()}`}
-                                              title="Comment on this line"
-                                              onClick={() =>
-                                                props.onOpenLineComposer(
-                                                  rightLine(),
-                                                )
-                                              }
-                                              class="absolute inset-0 flex items-center justify-center bg-surface-2 text-fg opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-                                            >
-                                              <IconPlus class="h-3 w-3" />
-                                            </button>
-                                          </div>
-                                          <pre class="flex-1 overflow-x-auto whitespace-pre px-2">
-                                            {renderCodeSegments(
-                                              rightLine().content,
-                                              wordDiffMap().get(rightLine()),
-                                              'diff-word-add',
-                                            )}
-                                          </pre>
-                                        </>
-                                      );
-                                    }}
-                                  </Show>
-                                </div>
+                                  {renderCodeSegments(
+                                    line.content,
+                                    wordDiffMap().get(line),
+                                    line.type === 'del'
+                                      ? 'diff-word-del'
+                                      : 'diff-word-add',
+                                  )}
+                                </pre>
                               </div>
 
-                              <Show when={leftKey}>
-                                {(k) => renderAnnotationsForKey(k())}
-                              </Show>
-                              <Show when={rightKey}>
-                                {(k) => renderAnnotationsForKey(k())}
-                              </Show>
+                              {renderAnnotationsForKey(key)}
                             </div>
                           );
                         }}
                       </For>
                     </div>
-                  }
-                >
-                  {/* UNIFIED VIEW */}
-                  <div class="font-mono-code text-[12.5px] leading-[1.65]">
-                    <For each={hunk.lines}>
-                      {(line) => {
-                        const key = diffLineKey(
-                          props.file.targetId,
-                          props.file.path,
-                          line,
-                        );
-
-                        const rowClass =
-                          line.type === 'add'
-                            ? 'diff-line-add border-l-2'
-                            : line.type === 'del'
-                              ? 'diff-line-del border-l-2'
-                              : 'border-l-2 border-transparent hover:bg-surface/60';
-
-                        const prefix =
-                          line.type === 'add'
-                            ? '+'
-                            : line.type === 'del'
-                              ? '-'
-                              : ' ';
-
-                        const prefixClass =
-                          line.type === 'add'
-                            ? 'text-ok'
-                            : line.type === 'del'
-                              ? 'text-danger'
-                              : 'text-fg-subtle';
-
-                        const isHighlighted = () =>
-                          props.highlightedLineKey === key;
-
-                        const lineLabel =
-                          line.newLine ?? line.oldLine ?? '';
-
-                        return (
-                          <div
-                            data-line-key={key}
-                            class={
-                              isHighlighted()
-                                ? 'ring-1 ring-inset ring-warn bg-warn-bg'
-                                : ''
-                            }
-                          >
-                            <div class={`group flex items-stretch ${rowClass}`}>
-                              {/* Compact line-number gutter with hover/focus + */}
-                              <div class="relative flex w-16 shrink-0 items-center justify-end gap-1.5 border-r border-border bg-surface/50 pr-2 select-none">
-                                <span class="w-6 text-right tabular-nums text-[11px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
-                                  {line.oldLine ?? ''}
-                                </span>
-                                <span class="w-6 text-right tabular-nums text-[11px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
-                                  {line.newLine ?? ''}
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={`Comment on line ${lineLabel}`}
-                                  title="Comment on this line"
-                                  onClick={() => props.onOpenLineComposer(line)}
-                                  class="absolute inset-0 flex items-center justify-center bg-surface-2 text-fg opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-                                >
-                                  <IconPlus class="h-3 w-3" />
-                                </button>
-                              </div>
-
-                              <span
-                                class={`w-5 shrink-0 select-none text-center ${prefixClass}`}
-                              >
-                                {prefix}
-                              </span>
-
-                              <pre class="flex-1 overflow-x-auto whitespace-pre pr-4">
-                                {renderCodeSegments(
-                                  line.content,
-                                  wordDiffMap().get(line),
-                                  line.type === 'del'
-                                    ? 'diff-word-del'
-                                    : 'diff-word-add',
-                                )}
-                              </pre>
-                            </div>
-
-                            {renderAnnotationsForKey(key)}
-                          </div>
-                        );
-                      }}
-                    </For>
                   </div>
                 </Show>
               </div>

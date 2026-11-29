@@ -7,7 +7,7 @@ import {
   onMount,
   Show,
 } from 'solid-js';
-import { fileBaseName, isTypingContext } from '../lib/format';
+import { fileBaseName, isFileInPlan, isTypingContext } from '../lib/format';
 import { useDismissible } from '../lib/useDismissible';
 import type {
   DiffFile,
@@ -23,6 +23,7 @@ import {
   activeDiffUpdatedLabel,
   activeDraftComments,
   activeIssues,
+  activePlan,
   addDraftComment,
   clearActiveDraftComments,
   diffFileKey,
@@ -37,7 +38,6 @@ import {
   jumpToDiffLocation,
   loadSingleFileDiff,
   markFileViewed,
-  openIssueCount,
   queueIssueAsComment,
   removeDraftComment,
   reviewSize,
@@ -45,7 +45,6 @@ import {
   sendDraftCommentsToAgent,
   sendImmediateFeedback,
   setJumpTarget,
-  setReviewTab,
   toggleFileViewed,
 } from '../store/harborStore';
 import {
@@ -89,12 +88,15 @@ export function LocalDiffView() {
   >({});
   const [fileFilter, setFileFilter] = createSignal('');
   const [railOpen, setRailOpen] = createSignal(true);
+  const [wrapLines, setWrapLines] = createSignal(true);
+  const [offPlanOnly, setOffPlanOnly] = createSignal(false);
 
   let scrollContainerRef: HTMLDivElement | undefined;
 
   createEffect(() => {
     activeAgentId();
     setSelectedTargetId('all');
+    setOffPlanOnly(false);
     setQueueOpen(false);
     setFileMenuOpen(false);
     setHighlightedLineKey(null);
@@ -112,6 +114,7 @@ export function LocalDiffView() {
     activeAgentId();
     diffMode();
     selectedTargetId();
+    offPlanOnly();
     setCurrentIndex(0);
     setLineTarget(null);
   });
@@ -125,11 +128,28 @@ export function LocalDiffView() {
   const agentTargets = createMemo(() => activeAgent()?.targets ?? []);
   const isMultiTarget = createMemo(() => agentTargets().length > 1);
 
+  const offPlanKeys = createMemo(() => {
+    const plan = activePlan();
+    const keys = new Set<string>();
+    for (const f of activeDiffs()) {
+      if (!isFileInPlan(f, plan)) {
+        keys.add(diffFileKey(f.targetId, f.path));
+      }
+    }
+    return keys;
+  });
+
   const filteredDiffs = createMemo<DiffFile[]>(() => {
     const scope = selectedTargetId();
-    const all = activeDiffs();
-    if (scope === 'all') return all;
-    return all.filter((f) => f.targetId === scope);
+    const onlyOffPlan = offPlanOnly() && offPlanKeys().size > 0;
+    const offSet = offPlanKeys();
+    return activeDiffs().filter((f) => {
+      if (scope !== 'all' && f.targetId !== scope) return false;
+      if (onlyOffPlan && !offSet.has(diffFileKey(f.targetId, f.path))) {
+        return false;
+      }
+      return true;
+    });
   });
 
   createEffect(() => {
@@ -311,7 +331,7 @@ export function LocalDiffView() {
   );
 
   const showFileRail = createMemo(
-    () => reviewSize() !== 'normal' && railOpen() && activeDiffs().length > 0,
+    () => reviewSize() !== 'normal' && railOpen() && activeDiffs().length > 1,
   );
 
   const railGroups = createMemo(() => {
@@ -354,6 +374,11 @@ export function LocalDiffView() {
       ) {
         return;
       }
+      if (e.key === '\\' && activeDiffs().length > 1) {
+        e.preventDefault();
+        setRailOpen((v) => !v);
+        return;
+      }
       const list = filteredDiffs();
       if (list.length === 0) return;
       if (e.key === 'j') {
@@ -362,6 +387,12 @@ export function LocalDiffView() {
       } else if (e.key === 'k') {
         e.preventDefault();
         goToChange(currentIndex() - 1);
+      } else if (e.key === 'n') {
+        const file = activeFile();
+        if (file) {
+          e.preventDefault();
+          advanceToNextUnreviewed(file);
+        }
       } else if (e.key === 'v') {
         const file = activeFile();
         const id = activeAgentId();
@@ -668,6 +699,15 @@ export function LocalDiffView() {
                       <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
                     </button>
 
+                  <Show when={offPlanKeys().has(fKey())}>
+                    <span
+                      title="File not listed in current plan steps"
+                      class="hidden sm:inline-flex shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 font-mono-code text-[10px] text-fg-subtle"
+                    >
+                      off-plan
+                    </span>
+                  </Show>
+
                   <Show when={fileIssues().length > 0 && openSev()}>
                     {(sev) => {
                       const first = () => fileIssues()[0];
@@ -683,7 +723,7 @@ export function LocalDiffView() {
                           }
                           title="Jump to first open issue in this file"
                           class={`hidden sm:inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition cursor-pointer ${
-                            sev() === 'high'
+                            sev() === 'critical' || sev() === 'high'
                               ? 'border-danger-border bg-danger-bg text-danger'
                               : sev() === 'medium'
                                 ? 'border-warn-border bg-warn-bg text-warn'
@@ -877,7 +917,7 @@ export function LocalDiffView() {
                     title="Changed since you last marked this file viewed"
                     class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10px] font-medium text-warn"
                   >
-                    Updated
+                    changed
                   </span>
                 </Show>
                 <button
@@ -909,7 +949,7 @@ export function LocalDiffView() {
             )}
           </Show>
 
-          <Show when={viewLayout() === 'step' && filteredDiffs().length > 0}>
+          <Show when={filteredDiffs().length > 1 && viewLayout() === 'step'}>
             <div class="flex items-center gap-0.5 rounded border border-border bg-surface px-1 py-0.5">
               <button
                 type="button"
@@ -937,12 +977,42 @@ export function LocalDiffView() {
             </div>
           </Show>
 
-          <Show when={reviewSize() !== 'normal' && activeDiffs().length > 0}>
+          <Show when={offPlanKeys().size > 0}>
+            <button
+              type="button"
+              aria-pressed={offPlanOnly()}
+              onClick={() => setOffPlanOnly((v) => !v)}
+              title="Show only files not listed in current plan steps"
+              class={`rounded px-1.5 py-0.5 text-[11px] transition cursor-pointer ${
+                offPlanOnly()
+                  ? 'bg-warn-bg text-warn border border-warn-border font-medium'
+                  : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+              }`}
+            >
+              Off-plan ({offPlanKeys().size})
+            </button>
+          </Show>
+
+          <button
+            type="button"
+            aria-pressed={wrapLines()}
+            onClick={() => setWrapLines((v) => !v)}
+            title="Toggle line soft-wrapping"
+            class={`rounded px-1.5 py-0.5 text-[11px] transition cursor-pointer ${
+              wrapLines()
+                ? 'bg-surface-2 text-fg'
+                : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+            }`}
+          >
+            Wrap
+          </button>
+
+          <Show when={reviewSize() !== 'normal' && activeDiffs().length > 1}>
             <button
               type="button"
               aria-label="Toggle file list rail"
               aria-pressed={showFileRail()}
-              title="Toggle file list rail"
+              title="Toggle file list rail (\)"
               onClick={() => setRailOpen((v) => !v)}
               class={`rounded p-1 transition cursor-pointer ${
                 showFileRail()
@@ -1022,18 +1092,19 @@ export function LocalDiffView() {
                     <div class="py-1.5">
                       <div class="flex items-center justify-between gap-1.5 px-2.5 py-1 text-[10.5px]">
                         <span
-                          title={group.targetName}
+                          title={
+                            group.targetBranch
+                              ? `${group.targetName} (${group.targetBranch})`
+                              : group.targetName
+                          }
                           class="truncate font-medium text-fg-muted"
                         >
                           {group.targetName}
                         </span>
-                        <Show when={group.targetBranch}>
+                        <Show when={group.targetBranch && protectedGrp()}>
                           <span
-                            class={`shrink-0 rounded border px-1 font-mono-code text-[9.5px] ${
-                              protectedGrp()
-                                ? 'border-warn-border bg-warn-bg text-warn'
-                                : 'border-border bg-canvas text-fg-subtle'
-                            }`}
+                            title={`Protected branch: ${group.targetBranch}`}
+                            class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[9.5px] text-warn"
                           >
                             {group.targetBranch}
                           </span>
@@ -1096,6 +1167,14 @@ export function LocalDiffView() {
                                 </div>
 
                                 <div class="flex items-center gap-1 shrink-0 pt-0.5">
+                                  <Show when={offPlanKeys().has(fKey())}>
+                                    <span
+                                      title="File not listed in current plan steps"
+                                      class="rounded px-1 font-mono-code text-[9px] text-fg-subtle bg-surface-2"
+                                    >
+                                      off
+                                    </span>
+                                  </Show>
                                   <Show when={openSev()}>
                                     {(sev) => (
                                       <span
@@ -1149,9 +1228,10 @@ export function LocalDiffView() {
           <Show
             when={visibleFiles().length > 0}
             fallback={
-              <div class="m-4 rounded-md border border-dashed border-border p-8 text-center text-xs text-fg-subtle">
-                No {diffMode() === 'working' ? 'uncommitted' : 'branch'} changes
-                made by this session yet.
+              <div class="p-8 text-center text-xs text-fg-subtle">
+                {offPlanOnly()
+                  ? 'No off-plan files changed.'
+                  : `No ${diffMode() === 'working' ? 'uncommitted' : 'branch'} changes made by this session yet.`}
               </div>
             }
           >
@@ -1173,6 +1253,8 @@ export function LocalDiffView() {
                       file={file}
                       compositeKey={compositeKey()}
                       viewStyle={diffViewStyle()}
+                      wrapLines={wrapLines()}
+                      isOffPlan={offPlanKeys().has(compositeKey())}
                       hideHeader={viewLayout() === 'step'}
                       hideComposer={viewLayout() === 'step'}
                       cardFramed={viewLayout() === 'all'}
@@ -1335,9 +1417,10 @@ export function LocalDiffView() {
                   <button
                     type="button"
                     onClick={() => advanceToNextUnreviewed(file())}
+                    title="Next unreviewed file (n)"
                     class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-[11px] text-fg transition cursor-pointer"
                   >
-                    <span>Next unreviewed</span>
+                    <span>Next</span>
                     <IconChevronRight class="h-3 w-3" />
                   </button>
                 </Show>
@@ -1367,23 +1450,8 @@ export function LocalDiffView() {
 
             <Show when={outdatedCount() > 0}>
               <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-medium text-warn tabular-nums">
-                {outdatedCount()} updated
+                {outdatedCount()} changed
               </span>
-            </Show>
-
-            <Show when={openIssueCount() > 0}>
-              <button
-                type="button"
-                onClick={() => setReviewTab('issues')}
-                title="Open Issues tab to triage flagged bugs and edge cases"
-                class="inline-flex items-center gap-1 rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-medium text-warn hover:brightness-110 transition cursor-pointer"
-              >
-                <span class="h-1.5 w-1.5 rounded-full bg-warn" />
-                <span>
-                  {openIssueCount()} open issue
-                  {openIssueCount() > 1 ? 's' : ''}
-                </span>
-              </button>
             </Show>
 
             <Show when={activeDraftComments().length > 0}>

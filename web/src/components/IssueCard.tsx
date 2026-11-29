@@ -75,6 +75,9 @@ export function buildFinalPRBody(
 
 export interface IssueCardProps {
   issue: ReviewIssue;
+  grouped: boolean;
+  targetPrefix?: string;
+  displayPath: string;
   compact: boolean;
   expanded: boolean;
   checked: boolean;
@@ -109,20 +112,22 @@ export function IssueCard(props: IssueCardProps) {
     props.issue.endLine && props.issue.endLine > props.issue.lineNumber
       ? `${props.issue.lineNumber}-${props.issue.endLine}`
       : `${props.issue.lineNumber}`;
-  const locationText = () =>
-    `${props.issue.targetName ? `${props.issue.targetName}:` : ''}${props.issue.filePath}:${lineLabel()}`;
+  const locationText = () => `${props.displayPath}:${lineLabel()}`;
   const hasCodeSuggestion = () =>
     Boolean(props.issue.suggestion && looksLikeCodeSnippet(props.issue.suggestion));
+  const actionsVisible = () => props.focused || Boolean(props.composer);
 
   return (
     <div
       ref={(el) => props.onMountRef(el)}
       onClick={() => props.onFocus()}
-      class={`relative transition ${props.compact ? 'px-3 py-2' : 'px-3.5 py-2.5'} ${
+      class={`group relative transition ${props.compact ? 'px-3 py-2' : 'px-3.5 py-2.5'} ${
+        props.focused ? 'ring-1 ring-inset ring-accent/50 bg-surface/50' : ''
+      } ${
         isCritical() && isOpen()
           ? 'bg-danger-bg/35'
           : props.focused
-            ? 'bg-surface/45'
+            ? ''
             : 'hover:bg-surface/35'
       }`}
     >
@@ -150,14 +155,16 @@ export function IssueCard(props: IssueCardProps) {
         </Show>
 
         <div class="min-w-0 flex-1 space-y-1">
-          {/* Row 1: Severity badge + Title + Inline actions */}
+          {/* Row 1: Title + optional flat severity badge + inline actions */}
           <div class="flex items-start justify-between gap-2">
             <div class="flex items-start gap-1.5 min-w-0 flex-1">
-              <span
-                class={`mt-0.5 rounded border px-1.5 py-0.2 font-mono-code text-[10px] font-semibold uppercase shrink-0 ${sev().badge}`}
-              >
-                {sev().shortLabel}
-              </span>
+              <Show when={!props.grouped}>
+                <span
+                  class={`mt-0.5 rounded border px-1.5 py-0.2 font-mono-code text-[10px] font-semibold uppercase shrink-0 ${sev().badge}`}
+                >
+                  {sev().shortLabel}
+                </span>
+              </Show>
               <h4
                 class={`text-[12.5px] leading-snug min-w-0 ${
                   isCritical() || props.issue.severity === 'high'
@@ -202,69 +209,85 @@ export function IssueCard(props: IssueCardProps) {
                 </span>
               </Show>
 
-              <Show when={isOpen()}>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onDismiss();
-                  }}
-                  class="rounded px-1.5 py-0.5 text-[11px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                >
-                  Dismiss
-                </button>
-                <Show when={props.canJumpDiff}>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onQueue();
-                    }}
-                    class="rounded border border-border bg-surface hover:border-border-strong px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
-                  >
-                    Queue
-                  </button>
-                </Show>
-                <button
-                  type="button"
-                  disabled={props.fixing}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onFix();
-                  }}
-                  class="rounded border border-border-strong bg-surface-2 hover:bg-surface-3 disabled:opacity-40 px-2 py-0.5 text-[11px] font-medium text-fg transition cursor-pointer"
-                >
-                  Fix
-                </button>
-              </Show>
-
-              <Show when={hasPR() && !props.issue.githubCommentId}>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onToggleComposer();
-                  }}
-                  title="Edit and post inline comment on GitHub PR (p)"
-                  class={`rounded border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
-                    props.composer
-                      ? 'border-border-strong bg-surface-2 text-fg'
-                      : 'border-info-border bg-info-bg text-info hover:brightness-110'
+              <Show when={isOpen() || (hasPR() && !props.issue.githubCommentId)}>
+                <div
+                  class={`flex items-center gap-1 transition-opacity ${
+                    actionsVisible()
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
                   }`}
                 >
-                  {props.composer ? 'Close' : 'Post to PR'}
-                </button>
+                  <Show when={isOpen()}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onDismiss();
+                      }}
+                      class="rounded px-1.5 py-0.5 text-[11px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                    <Show when={props.canJumpDiff}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onQueue();
+                        }}
+                        class="rounded border border-border bg-surface hover:border-border-strong px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
+                      >
+                        Queue
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      disabled={props.fixing}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onFix();
+                      }}
+                      class="rounded border border-border-strong bg-surface-2 hover:bg-surface-3 disabled:opacity-40 px-2 py-0.5 text-[11px] font-medium text-fg transition cursor-pointer"
+                    >
+                      Fix
+                    </button>
+                  </Show>
+
+                  <Show when={hasPR() && !props.issue.githubCommentId}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onToggleComposer();
+                      }}
+                      title="Edit and post inline comment on GitHub PR (p)"
+                      class={`rounded border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                        props.composer
+                          ? 'border-border-strong bg-surface-2 text-fg'
+                          : 'border-info-border bg-info-bg text-info hover:brightness-110'
+                      }`}
+                    >
+                      {props.composer ? 'Close' : 'Post to PR'}
+                    </button>
+                  </Show>
+                </div>
               </Show>
             </div>
           </div>
 
-          {/* Row 2: Compact location + category + compact expand toggle */}
+          {/* Row 2: Compact category + clean path + expand toggle */}
           <div class="flex items-center justify-between gap-2 text-[11px]">
             <div class="flex items-center gap-1.5 min-w-0">
-              <span class="font-mono-code text-[10px] uppercase text-fg-subtle shrink-0">
+              <span class="font-mono-code text-[10.5px] text-fg-subtle shrink-0">
                 {props.issue.category}
               </span>
               <span class="text-border-strong shrink-0">·</span>
+              <Show when={props.targetPrefix}>
+                <span class="font-mono-code text-[10.5px] text-fg-subtle shrink-0">
+                  {props.targetPrefix}
+                </span>
+                <span class="text-border-strong shrink-0">·</span>
+              </Show>
               <Show
                 when={props.canJumpDiff}
                 fallback={
@@ -274,10 +297,10 @@ export function IssueCard(props: IssueCardProps) {
                       e.stopPropagation();
                       props.onCopy(
                         `loc:${props.issue.id}`,
-                        `${props.issue.filePath}:${lineLabel()}`,
+                        `${props.displayPath}:${lineLabel()}`,
                       );
                     }}
-                    title="Click to copy file:line"
+                    title={`${props.issue.filePath}:${lineLabel()} (click to copy)`}
                     class="inline-flex items-center gap-1.5 min-w-0 truncate font-mono-code text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
                   >
                     <span class="truncate">{locationText()}</span>
@@ -335,9 +358,9 @@ export function IssueCard(props: IssueCardProps) {
                   <Show
                     when={looksLikeCodeSnippet(sug())}
                     fallback={
-                      <div class="flex items-start gap-2 rounded border border-border/80 bg-surface/70 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-fg-muted">
-                        <span class="mt-0.5 shrink-0 font-mono-code text-[10px] font-semibold uppercase tracking-wide text-fg-subtle">
-                          Fix
+                      <div class="flex items-start gap-2 rounded bg-surface/60 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-fg-muted">
+                        <span class="mt-0.5 shrink-0 font-mono-code text-[10px] text-fg-subtle">
+                          fix
                         </span>
                         <span class="min-w-0 flex-1">
                           <RichInlineText text={sug()} />
@@ -345,45 +368,81 @@ export function IssueCard(props: IssueCardProps) {
                       </div>
                     }
                   >
-                    <div class="rounded border border-border bg-surface overflow-hidden">
-                      <div class="flex items-center justify-between border-b border-border/70 bg-surface-2/50 px-2.5 py-1 text-[10px] font-mono-code text-fg-subtle">
-                        <span>Suggested fix</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onCopy(`sug:${props.issue.id}`, sug());
-                          }}
-                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                        >
-                          <Show when={props.sugCopied}>
-                            <IconCheck class="h-2.5 w-2.5 text-ok" />
-                          </Show>
-                          <span class={props.sugCopied ? 'text-ok' : ''}>
+                    <Show
+                      when={sug().includes('\n')}
+                      fallback={
+                        <div class="group/sug flex items-start justify-between gap-2 rounded bg-surface/80 px-2.5 py-1.5 font-mono-code text-[11px]">
+                          <div class="flex items-start gap-2 min-w-0 flex-1">
+                            <span class="shrink-0 text-[10px] text-fg-subtle mt-0.5">
+                              fix
+                            </span>
+                            <code class="min-w-0 flex-1 whitespace-pre-wrap break-words leading-relaxed">
+                              <For each={tokenizeCodeLine(sug())}>
+                                {(tok) => (
+                                  <span class={TOKEN_CLASS[tok.kind]}>
+                                    {tok.text}
+                                  </span>
+                                )}
+                              </For>
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              props.onCopy(`sug:${props.issue.id}`, sug());
+                            }}
+                            class={`shrink-0 rounded px-1.5 py-0.5 text-[10px] transition cursor-pointer ${
+                              props.sugCopied
+                                ? 'opacity-100 text-ok'
+                                : 'opacity-0 group-hover/sug:opacity-100 group-focus-within/sug:opacity-100 text-fg-muted hover:bg-surface-2 hover:text-fg'
+                            }`}
+                          >
                             {props.sugCopied ? 'Copied' : 'Copy'}
-                          </span>
-                        </button>
+                          </button>
+                        </div>
+                      }
+                    >
+                      <div class="rounded border border-border bg-surface overflow-hidden">
+                        <div class="flex items-center justify-between border-b border-border/70 bg-surface-2/50 px-2.5 py-1 text-[10px] font-mono-code text-fg-subtle">
+                          <span>Suggested fix</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              props.onCopy(`sug:${props.issue.id}`, sug());
+                            }}
+                            class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                          >
+                            <Show when={props.sugCopied}>
+                              <IconCheck class="h-2.5 w-2.5 text-ok" />
+                            </Show>
+                            <span class={props.sugCopied ? 'text-ok' : ''}>
+                              {props.sugCopied ? 'Copied' : 'Copy'}
+                            </span>
+                          </button>
+                        </div>
+                        <pre class="px-2.5 py-2 font-mono-code text-[11px] leading-relaxed whitespace-pre-wrap break-words">
+                          <For each={sug().split('\n')}>
+                            {(line, lineIdx) => {
+                              const tokens = tokenizeCodeLine(line);
+                              return (
+                                <>
+                                  <Show when={lineIdx() > 0}>{'\n'}</Show>
+                                  <For each={tokens}>
+                                    {(tok) => (
+                                      <span class={TOKEN_CLASS[tok.kind]}>
+                                        {tok.text}
+                                      </span>
+                                    )}
+                                  </For>
+                                </>
+                              );
+                            }}
+                          </For>
+                        </pre>
                       </div>
-                      <pre class="px-2.5 py-2 font-mono-code text-[11px] leading-relaxed whitespace-pre-wrap break-words">
-                        <For each={sug().split('\n')}>
-                          {(line, lineIdx) => {
-                            const tokens = tokenizeCodeLine(line);
-                            return (
-                              <>
-                                <Show when={lineIdx() > 0}>{'\n'}</Show>
-                                <For each={tokens}>
-                                  {(tok) => (
-                                    <span class={TOKEN_CLASS[tok.kind]}>
-                                      {tok.text}
-                                    </span>
-                                  )}
-                                </For>
-                              </>
-                            );
-                          }}
-                        </For>
-                      </pre>
-                    </div>
+                    </Show>
                   </Show>
                 )}
               </Show>

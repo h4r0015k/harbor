@@ -8,8 +8,13 @@ import {
   Show,
 } from 'solid-js';
 import { ApiError } from '../lib/api';
-import { isTypingContext } from '../lib/format';
 import {
+  buildIssuesFixPrompt,
+  formatDisplayPath,
+  isTypingContext,
+} from '../lib/format';
+import {
+  activeAgent,
   activeAgentId,
   activeDiffs,
   activeIssues,
@@ -43,14 +48,11 @@ import {
 } from './IssueCard';
 
 type StatusFilter = 'open' | 'resolved' | 'all';
-type SeverityFilter = 'all' | IssueSeverity;
 
 const SEVERITY_ORDER: IssueSeverity[] = ['critical', 'high', 'medium', 'low'];
 
 export function IssuesReviewView() {
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('open');
-  const [severityFilter, setSeverityFilter] =
-    createSignal<SeverityFilter>('all');
   const [compactMode, setCompactMode] = createSignal(false);
   const [expandedIds, setExpandedIds] = createSignal<Record<string, boolean>>(
     {},
@@ -67,6 +69,10 @@ export function IssuesReviewView() {
   const [selectedIds, setSelectedIds] = createSignal<string[]>([]);
   const [focusedIdx, setFocusedIdx] = createSignal(0);
   const [fixing, setFixing] = createSignal(false);
+  const [fixPreview, setFixPreview] = createSignal<{
+    issueIds: string[];
+    prompt: string;
+  } | null>(null);
   const [composer, setComposer] = createSignal<PRComposerState | null>(null);
   const [batchEvent, setBatchEvent] = createSignal<'PENDING' | 'COMMENT'>(
     'PENDING',
@@ -104,7 +110,6 @@ export function IssuesReviewView() {
     rowRefs.clear();
     setSelectedIds([]);
     setStatusFilter('open');
-    setSeverityFilter('all');
     setExpandedIds({});
     setCollapsedSeverities({
       critical: false,
@@ -114,10 +119,17 @@ export function IssuesReviewView() {
     });
     setCopiedKey(null);
     setFocusedIdx(0);
+    setFixPreview(null);
     setComposer(null);
     setBatchError(null);
     setLastBatchReview(null);
   });
+
+  const targets = createMemo(() => activeAgent()?.targets ?? []);
+  const validTargetNames = createMemo(
+    () => new Set(targets().map((t) => t.name)),
+  );
+  const isMultiTarget = () => validTargetNames().size > 1;
 
   const sortedAllIssues = createMemo<ReviewIssue[]>(() => {
     return [...activeIssues()].sort((a, b) => {
@@ -134,7 +146,7 @@ export function IssuesReviewView() {
     sortedAllIssues().filter((i) => i.status === 'open'),
   );
 
-  const statusScopedIssues = createMemo(() => {
+  const visibleIssues = createMemo<ReviewIssue[]>(() => {
     const f = statusFilter();
     const list = sortedAllIssues();
     if (f === 'open') return list.filter((i) => i.status === 'open');
@@ -142,31 +154,9 @@ export function IssuesReviewView() {
     return list;
   });
 
-  const severityCounts = createMemo(() => {
-    const counts: Record<IssueSeverity, number> = {
-      critical: 0,
-      high: 0,
-      medium: 0,
-      low: 0,
-    };
-    for (const iss of statusScopedIssues()) {
-      counts[iss.severity]++;
-    }
-    return counts;
-  });
-
-  const visibleIssues = createMemo<ReviewIssue[]>(() => {
-    const sev = severityFilter();
-    const scoped = statusScopedIssues();
-    if (sev === 'all') return scoped;
-    return scoped.filter((i) => i.severity === sev);
-  });
-
   const navigableIssues = createMemo<ReviewIssue[]>(() => {
-    const list = visibleIssues();
-    if (severityFilter() !== 'all') return list;
     const collapsed = collapsedSeverities();
-    return list.filter((i) => !collapsed[i.severity]);
+    return visibleIssues().filter((i) => !collapsed[i.severity]);
   });
 
   const issueIndexMap = createMemo(() => {
@@ -317,13 +307,6 @@ export function IssuesReviewView() {
     });
   };
 
-  const selectAllVisibleOpen = () => {
-    const ids = visibleIssues()
-      .filter((i) => i.status === 'open')
-      .map((i) => i.id);
-    setSelectedIds(ids);
-  };
-
   const selectedIssues = createMemo(() => {
     const idSet = new Set(selectedIds());
     return sortedAllIssues().filter((i) => idSet.has(i.id));
@@ -345,24 +328,28 @@ export function IssuesReviewView() {
     return list;
   });
 
-  const handleFixSelected = async () => {
-    const id = activeAgentId();
-    const ids = selectedOpenIssues().map((i) => i.id);
-    if (!id || ids.length === 0 || fixing()) return;
-    setFixing(true);
-    try {
-      setSelectedIds([]);
-      await fixIssuesNow(id, ids);
-    } finally {
-      setFixing(false);
-    }
+  const selectOpenForFix = () => openFixPreview(selectedOpenIssues());
+
+  const openFixPreview = (issues: ReviewIssue[]) => {
+    const openOnly = issues.filter((i) => i.status === 'open');
+    if (openOnly.length === 0) return;
+    setFixPreview({
+      issueIds: openOnly.map((i) => i.id),
+      prompt: buildIssuesFixPrompt(openOnly),
+    });
   };
 
-  const handleFixSingle = async (issue: ReviewIssue) => {
-    if (fixing()) return;
+  const submitFixPreview = async () => {
+    const id = activeAgentId();
+    const preview = fixPreview();
+    if (!id || !preview || !preview.prompt.trim() || fixing()) return;
     setFixing(true);
     try {
-      await fixIssuesNow(issue.agentId, [issue.id]);
+      const ids = preview.issueIds;
+      const prompt = preview.prompt.trim();
+      setFixPreview(null);
+      setSelectedIds((prev) => prev.filter((x) => !ids.includes(x)));
+      await fixIssuesNow(id, ids, prompt);
     } finally {
       setFixing(false);
     }
@@ -459,9 +446,17 @@ export function IssuesReviewView() {
       const c = composer();
       return c && c.issueId === issue.id ? c : null;
     };
+    const targetPrefix = () =>
+      isMultiTarget() && validTargetNames().has(issue.targetName)
+        ? issue.targetName
+        : undefined;
+    const displayPath = () => formatDisplayPath(issue.filePath, targets());
     return (
       <IssueCard
         issue={issue}
+        grouped
+        targetPrefix={targetPrefix()}
+        displayPath={displayPath()}
         compact={compactMode()}
         expanded={Boolean(expandedIds()[issue.id])}
         checked={selectedIds().includes(issue.id)}
@@ -480,7 +475,7 @@ export function IssuesReviewView() {
         onToggleExpand={() => toggleExpanded(issue.id)}
         onDismiss={() => dismissIssue(issue.agentId, issue.id)}
         onQueue={() => queueIssueAsComment(issue)}
-        onFix={() => void handleFixSingle(issue)}
+        onFix={() => openFixPreview([issue])}
         onJumpDiff={() =>
           jumpToDiffLocation(issue.targetId, issue.filePath, issue.lineNumber)
         }
@@ -529,100 +524,48 @@ export function IssuesReviewView() {
         )}
       </Show>
 
-      {/* Severity Triage & Status Filter Bar */}
-      <div class="flex flex-wrap shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5 text-[11px]">
+      {/* Clean Single Status & View Filter Bar */}
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5 text-[11px]">
         <div
           role="group"
-          aria-label="Filter issues by severity"
-          class="flex items-center gap-1 flex-wrap"
+          aria-label="Filter issues by status"
+          class="inline-flex rounded border border-border bg-canvas p-0.5 shrink-0"
         >
-          <button
-            type="button"
-            aria-pressed={severityFilter() === 'all'}
-            onClick={() => setSeverityFilter('all')}
-            class={`rounded px-2 py-0.5 font-medium transition cursor-pointer ${
-              severityFilter() === 'all'
-                ? 'bg-surface-2 text-fg border border-border-strong'
-                : 'text-fg-subtle hover:text-fg-muted border border-transparent'
-            }`}
-          >
-            All ({statusScopedIssues().length})
-          </button>
-
-          <For
-            each={SEVERITY_ORDER.filter(
-              (s) => severityCounts()[s] > 0 || severityFilter() === s,
-            )}
-          >
-            {(sev) => {
-              const meta = ISSUE_SEVERITY_META[sev];
-              const count = () => severityCounts()[sev];
-              const active = () => severityFilter() === sev;
-              return (
-                <button
-                  type="button"
-                  aria-pressed={active()}
-                  onClick={() =>
-                    setSeverityFilter((cur) => (cur === sev ? 'all' : sev))
-                  }
-                  class={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono-code text-[10.5px] tabular-nums transition cursor-pointer ${
-                    active()
-                      ? meta.badge
-                      : 'border-border/60 bg-canvas text-fg-muted hover:border-border-strong hover:text-fg'
-                  }`}
-                >
-                  <span class={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                  <span>
-                    {count()} {meta.shortLabel}
-                  </span>
-                </button>
-              );
-            }}
-          </For>
+          {(
+            [
+              { id: 'open', label: `Open (${openIssues().length})` },
+              { id: 'resolved', label: 'Resolved' },
+              { id: 'all', label: 'All' },
+            ] as const
+          ).map((opt) => (
+            <button
+              type="button"
+              aria-pressed={statusFilter() === opt.id}
+              onClick={() => setStatusFilter(opt.id)}
+              class={`rounded-xs px-2 py-0.5 transition cursor-pointer ${
+                statusFilter() === opt.id
+                  ? 'bg-surface-2 text-fg font-medium'
+                  : 'text-fg-subtle hover:text-fg-muted'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
 
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            aria-pressed={compactMode()}
-            onClick={() => setCompactMode((v) => !v)}
-            title="Toggle compact scan mode (hide details until expanded)"
-            class={`rounded border px-2 py-0.5 transition cursor-pointer ${
-              compactMode()
-                ? 'border-border-strong bg-surface-2 text-fg font-medium'
-                : 'border-border bg-canvas text-fg-subtle hover:text-fg-muted'
-            }`}
-          >
-            Compact
-          </button>
-
-          <div
-            role="group"
-            aria-label="Filter issues by status"
-            class="inline-flex rounded border border-border bg-canvas p-0.5 shrink-0"
-          >
-            {(
-              [
-                { id: 'open', label: `Open (${openIssues().length})` },
-                { id: 'resolved', label: 'Resolved' },
-                { id: 'all', label: 'All' },
-              ] as const
-            ).map((opt) => (
-              <button
-                type="button"
-                aria-pressed={statusFilter() === opt.id}
-                onClick={() => setStatusFilter(opt.id)}
-                class={`rounded-xs px-2 py-0.5 transition cursor-pointer ${
-                  statusFilter() === opt.id
-                    ? 'bg-surface-2 text-fg font-medium'
-                    : 'text-fg-subtle hover:text-fg-muted'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <button
+          type="button"
+          aria-pressed={compactMode()}
+          onClick={() => setCompactMode((v) => !v)}
+          title="Toggle compact scan mode (hide details until expanded)"
+          class={`rounded border px-2 py-0.5 transition cursor-pointer ${
+            compactMode()
+              ? 'border-border-strong bg-surface-2 text-fg font-medium'
+              : 'border-border bg-canvas text-fg-subtle hover:text-fg-muted'
+          }`}
+        >
+          Compact
+        </button>
       </div>
 
       {/* Issue List */}
@@ -630,7 +573,7 @@ export function IssuesReviewView() {
         <Show
           when={visibleIssues().length > 0}
           fallback={
-            <div class="flex h-full flex-col items-center justify-center gap-2.5 p-8 text-center">
+            <div class="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
               <IconAlertCircle class="h-5 w-5 text-fg-subtle" />
               <div class="max-w-xs space-y-1">
                 <p class="text-xs font-medium text-fg">
@@ -640,88 +583,79 @@ export function IssuesReviewView() {
                 </p>
                 <p class="text-[11px] leading-relaxed text-fg-subtle">
                   {activeIssues().length === 0
-                    ? 'Ask Claude to review your code, local changes, or a GitHub PR in the terminal. Harbor captures ranked findings here automatically.'
-                    : 'Adjust the severity or status filter above to inspect other findings.'}
+                    ? 'Ask Claude to review your code, changes, or a PR to triage findings here.'
+                    : 'Switch status filter above to inspect other findings.'}
                 </p>
               </div>
             </div>
           }
         >
-          <Show
-            when={severityFilter() === 'all'}
-            fallback={
-              <div class="divide-y divide-border">
-                <For each={visibleIssues()}>{(issue) => renderIssue(issue)}</For>
-              </div>
-            }
-          >
-            <For each={groupedSections()}>
-              {(group) => {
-                const meta = () => ISSUE_SEVERITY_META[group.severity];
-                const collapsed = () =>
-                  Boolean(collapsedSeverities()[group.severity]);
-                const openInGroup = () =>
-                  group.items.filter((i) => i.status === 'open');
-                const allGroupOpenSelected = () => {
-                  const open = openInGroup();
-                  if (open.length === 0) return false;
-                  const sel = new Set(selectedIds());
-                  return open.every((i) => sel.has(i.id));
-                };
+          <For each={groupedSections()}>
+            {(group) => {
+              const meta = () => ISSUE_SEVERITY_META[group.severity];
+              const collapsed = () =>
+                Boolean(collapsedSeverities()[group.severity]);
+              const openInGroup = () =>
+                group.items.filter((i) => i.status === 'open');
+              const allGroupOpenSelected = () => {
+                const open = openInGroup();
+                if (open.length === 0) return false;
+                const sel = new Set(selectedIds());
+                return open.every((i) => sel.has(i.id));
+              };
 
-                return (
-                  <section class="border-b border-border last:border-b-0">
-                    <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-surface/95 backdrop-blur-xs px-3 py-1.5 text-[11px]">
+              return (
+                <section class="border-b border-border last:border-b-0">
+                  <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-surface/95 backdrop-blur-xs px-3 py-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => toggleSeverityCollapse(group.severity)}
+                      aria-expanded={!collapsed()}
+                      class="flex items-center gap-1.5 text-left hover:text-fg text-fg-muted transition cursor-pointer"
+                    >
+                      <Show
+                        when={!collapsed()}
+                        fallback={
+                          <IconChevronRight class="h-3.5 w-3.5 text-fg-subtle" />
+                        }
+                      >
+                        <IconChevronDown class="h-3.5 w-3.5 text-fg-subtle" />
+                      </Show>
+                      <span
+                        class={`h-2 w-2 rounded-full shrink-0 ${meta().dot}`}
+                      />
+                      <span class="font-mono-code text-[10.5px] font-semibold uppercase tracking-wide text-fg">
+                        {meta().label}
+                      </span>
+                      <span class="font-mono-code text-[10.5px] text-fg-subtle tabular-nums">
+                        ({group.items.length})
+                      </span>
+                    </button>
+
+                    <Show when={openInGroup().length > 0}>
                       <button
                         type="button"
-                        onClick={() => toggleSeverityCollapse(group.severity)}
-                        aria-expanded={!collapsed()}
-                        class="flex items-center gap-1.5 text-left hover:text-fg text-fg-muted transition cursor-pointer"
+                        onClick={() => selectSeverityOpen(group.severity)}
+                        class="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer tabular-nums"
                       >
-                        <Show
-                          when={!collapsed()}
-                          fallback={
-                            <IconChevronRight class="h-3.5 w-3.5 text-fg-subtle" />
-                          }
-                        >
-                          <IconChevronDown class="h-3.5 w-3.5 text-fg-subtle" />
-                        </Show>
-                        <span
-                          class={`h-2 w-2 rounded-full shrink-0 ${meta().dot}`}
-                        />
-                        <span class="font-mono-code text-[10.5px] font-semibold uppercase tracking-wide text-fg">
-                          {meta().label}
-                        </span>
-                        <span class="font-mono-code text-[10.5px] text-fg-subtle tabular-nums">
-                          ({group.items.length})
-                        </span>
+                        {allGroupOpenSelected()
+                          ? 'Deselect group'
+                          : `Select ${openInGroup().length}`}
                       </button>
-
-                      <Show when={openInGroup().length > 0}>
-                        <button
-                          type="button"
-                          onClick={() => selectSeverityOpen(group.severity)}
-                          class="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer tabular-nums"
-                        >
-                          {allGroupOpenSelected()
-                            ? 'Deselect group'
-                            : `Select ${openInGroup().length}`}
-                        </button>
-                      </Show>
-                    </div>
-
-                    <Show when={!collapsed()}>
-                      <div class="divide-y divide-border">
-                        <For each={group.items}>
-                          {(issue) => renderIssue(issue)}
-                        </For>
-                      </div>
                     </Show>
-                  </section>
-                );
-              }}
-            </For>
-          </Show>
+                  </div>
+
+                  <Show when={!collapsed()}>
+                    <div class="divide-y divide-border">
+                      <For each={group.items}>
+                        {(issue) => renderIssue(issue)}
+                      </For>
+                    </div>
+                  </Show>
+                </section>
+              );
+            }}
+          </For>
         </Show>
       </div>
 
@@ -767,30 +701,82 @@ export function IssuesReviewView() {
         )}
       </Show>
 
-      {/* Adaptive sticky bottom batch footer */}
-      <Show when={visibleIssues().length > 0 || selectedIds().length > 0}>
+      {/* C6: Prompt Preview Dock before dispatching Fix to agent */}
+      <Show when={fixPreview()}>
+        {(preview) => (
+          <div class="shrink-0 border-t border-border-strong bg-surface p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2 text-[11px]">
+              <span class="font-medium text-fg">
+                Preview prompt for agent ({preview().issueIds.length} issue
+                {preview().issueIds.length === 1 ? '' : 's'})
+              </span>
+              <button
+                type="button"
+                aria-label="Close prompt preview"
+                onClick={() => setFixPreview(null)}
+                class="rounded p-0.5 text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
+              >
+                <IconX class="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <textarea
+              rows={5}
+              autofocus
+              value={preview().prompt}
+              onInput={(e) =>
+                setFixPreview({ ...preview(), prompt: e.currentTarget.value })
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setFixPreview(null);
+                } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void submitFixPreview();
+                }
+              }}
+              class="w-full resize-y rounded border border-border bg-canvas px-2.5 py-1.5 font-mono-code text-[11.5px] leading-relaxed text-fg focus:border-border-strong focus:outline-none"
+            />
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono-code text-[10px] text-fg-subtle">
+                Ctrl+Enter to send
+              </span>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFixPreview(null)}
+                  class="rounded px-2 py-1 text-[11px] text-fg-muted hover:text-fg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={fixing() || !preview().prompt.trim()}
+                  onClick={() => void submitFixPreview()}
+                  class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-2.5 py-1 text-[11px] font-semibold text-primary-fg transition cursor-pointer"
+                >
+                  <IconSend class="h-3 w-3" />
+                  <span>{fixing() ? 'Sending...' : 'Send to agent'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      {/* Selection-only sticky bottom action footer */}
+      <Show when={selectedIds().length > 0}>
         <div class="flex flex-wrap shrink-0 items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2">
           <div class="flex items-center gap-2.5 text-[11px]">
             <span class="text-fg-subtle tabular-nums">
-              {selectedIds().length > 0
-                ? `${selectedIds().length} selected`
-                : `${openIssues().length} open`}
+              {selectedIds().length} selected
             </span>
             <button
               type="button"
-              onClick={() =>
-                selectedIds().length > 0
-                  ? setSelectedIds([])
-                  : selectAllVisibleOpen()
-              }
+              onClick={() => setSelectedIds([])}
               class="text-fg-muted hover:text-fg underline underline-offset-2 cursor-pointer"
             >
-              {selectedIds().length > 0 ? 'Clear' : 'Select all'}
+              Clear
             </button>
-            <span class="hidden sm:inline font-mono-code text-[10px] text-fg-subtle">
-              j/k · x select · d dismiss
-              <Show when={prBannerInfo()}> · p post</Show>
-            </span>
           </div>
 
           <div class="flex items-center gap-1.5">
@@ -846,16 +832,14 @@ export function IssuesReviewView() {
             <button
               type="button"
               disabled={selectedOpenIssues().length === 0 || fixing()}
-              onClick={() => void handleFixSelected()}
+              onClick={selectOpenForFix}
               class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:bg-surface-2 disabled:text-fg-subtle disabled:border disabled:border-border px-2.5 py-1 text-[11px] font-medium text-primary-fg transition cursor-pointer"
             >
               <IconSend class="h-3 w-3" />
               <span>
                 {fixing()
-                  ? 'Fixing...'
-                  : selectedOpenIssues().length > 0
-                    ? `Fix Selected (${selectedOpenIssues().length})`
-                    : 'Fix Selected'}
+                  ? 'Sending...'
+                  : `Fix Selected (${selectedOpenIssues().length})`}
               </span>
             </button>
           </div>
