@@ -36,16 +36,50 @@ interface HarborAPI {
   ): Promise<{ injected?: boolean }>;
   getPRs(agentId: string): Promise<PullRequest[]>;
   getIssues(agentId: string): Promise<ReviewIssue[]>;
-  runCodeReview(agentId: string): Promise<ReviewIssue[]>;
   updateIssueStatus(
     agentId: string,
     issueId: string,
     status: 'open' | 'fixed' | 'dismissed',
   ): Promise<void>;
+  postIssueGitHubComment(
+    agentId: string,
+    issueId: string,
+    payload: {
+      body: string;
+      path?: string;
+      line?: number;
+      startLine?: number;
+      side?: 'RIGHT' | 'LEFT';
+      fallbackGeneral?: boolean;
+    },
+  ): Promise<{ issue: ReviewIssue; commentId: number; commentUrl: string }>;
+  postIssuesGitHubReview(
+    agentId: string,
+    payload: {
+      issueIds: string[];
+      event: 'PENDING' | 'COMMENT';
+      body?: string;
+      commentBodies?: Record<string, string>;
+    },
+  ): Promise<{
+    reviewId: number;
+    reviewUrl: string;
+    state: string;
+    count: number;
+    issues: ReviewIssue[];
+  }>;
   sendFeedback(
     agentId: string,
     items: FeedbackItem[],
   ): Promise<{ formattedPrompt: string; injected?: boolean }>;
+}
+
+export class ApiError extends Error {
+  code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
 }
 
 interface MockState {
@@ -54,7 +88,6 @@ interface MockState {
   plans: Record<string, AgentPlan>;
   prs: Record<string, PullRequest[]>;
   issues: Record<string, ReviewIssue[]>;
-  reviewTemplates: Record<string, ReviewIssue[]>;
 }
 
 let mockStatePromise: Promise<MockState> | null = null;
@@ -67,7 +100,6 @@ function getMockState(): Promise<MockState> {
       plans: structuredClone(m.INITIAL_PLANS),
       prs: structuredClone(m.INITIAL_PRS),
       issues: structuredClone(m.INITIAL_REVIEW_ISSUES),
-      reviewTemplates: m.MOCK_REVIEW_ISSUES,
     }));
   }
   return mockStatePromise;
@@ -217,13 +249,6 @@ const mockApi: HarborAPI = {
     return structuredClone(ms.issues[agentId] ?? []);
   },
 
-  async runCodeReview(agentId) {
-    const ms = await getMockState();
-    const issues = structuredClone(ms.reviewTemplates[agentId] ?? []);
-    ms.issues[agentId] = issues;
-    return structuredClone(issues);
-  },
-
   async updateIssueStatus(agentId, issueId, status) {
     const ms = await getMockState();
     const list = ms.issues[agentId];
@@ -231,6 +256,45 @@ const mockApi: HarborAPI = {
     ms.issues[agentId] = list.map((iss) =>
       iss.id === issueId ? { ...iss, status } : iss,
     );
+  },
+
+  async postIssueGitHubComment(agentId, issueId) {
+    const ms = await getMockState();
+    const list = ms.issues[agentId] ?? [];
+    const target = list.find((iss) => iss.id === issueId);
+    if (!target) {
+      throw new Error(`issue ${issueId} not found`);
+    }
+    const commentId = Math.floor(Date.now() % 100000);
+    const commentUrl = `${target.prUrl ?? 'https://github.com/mock/repo/pull/1'}#discussion_r${commentId}`;
+    const updated: ReviewIssue = {
+      ...target,
+      githubCommentId: commentId,
+      githubCommentUrl: commentUrl,
+    };
+    ms.issues[agentId] = list.map((iss) =>
+      iss.id === issueId ? updated : iss,
+    );
+    return { issue: structuredClone(updated), commentId, commentUrl };
+  },
+
+  async postIssuesGitHubReview(agentId, payload) {
+    const ms = await getMockState();
+    const reviewId = Math.floor(Date.now() % 100000);
+    const reviewUrl = `https://github.com/mock/repo/pull/1#pullrequestreview-${reviewId}`;
+    const list = ms.issues[agentId] ?? [];
+    ms.issues[agentId] = list.map((iss) =>
+      payload.issueIds.includes(iss.id)
+        ? { ...iss, githubCommentId: reviewId, githubCommentUrl: reviewUrl }
+        : iss,
+    );
+    return {
+      reviewId,
+      reviewUrl,
+      state: payload.event,
+      count: payload.issueIds.length,
+      issues: structuredClone(ms.issues[agentId]),
+    };
   },
 
   async sendFeedback(_agentId, items) {
@@ -251,7 +315,18 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`${res.status} ${res.statusText}${text ? `: ${text}` : ''}`);
+    let msg = `${res.status} ${res.statusText}${text ? `: ${text}` : ''}`;
+    let code: string | undefined;
+    if (text) {
+      try {
+        const parsed = JSON.parse(text) as { error?: string; code?: string };
+        if (parsed.error) msg = parsed.error;
+        if (parsed.code) code = parsed.code;
+      } catch {
+        // Keep raw error text
+      }
+    }
+    throw new ApiError(msg, code);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -346,19 +421,42 @@ const httpApi: HarborAPI = {
     );
   },
 
-  runCodeReview(agentId) {
-    return jsonRequest<ReviewIssue[]>(
-      `/api/agents/${encodeURIComponent(agentId)}/review`,
-      { method: 'POST' },
-    );
-  },
-
   updateIssueStatus(agentId, issueId, status) {
     return jsonRequest<void>(
       `/api/agents/${encodeURIComponent(agentId)}/issues/${encodeURIComponent(issueId)}`,
       {
         method: 'PATCH',
         body: JSON.stringify({ status }),
+      },
+    );
+  },
+
+  postIssueGitHubComment(agentId, issueId, payload) {
+    return jsonRequest<{
+      issue: ReviewIssue;
+      commentId: number;
+      commentUrl: string;
+    }>(
+      `/api/agents/${encodeURIComponent(agentId)}/issues/${encodeURIComponent(issueId)}/github-comment`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  postIssuesGitHubReview(agentId, payload) {
+    return jsonRequest<{
+      reviewId: number;
+      reviewUrl: string;
+      state: string;
+      count: number;
+      issues: ReviewIssue[];
+    }>(
+      `/api/agents/${encodeURIComponent(agentId)}/issues/github-review`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       },
     );
   },

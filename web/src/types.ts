@@ -35,7 +35,7 @@ export type DiffMode = 'working' | 'branch';
 export type DiffViewStyle = 'unified' | 'split';
 export type ReviewSize = 'normal' | 'wide' | 'full';
 type DiffLineType = 'context' | 'add' | 'del';
-export type IssueSeverity = 'high' | 'medium' | 'low';
+export type IssueSeverity = 'critical' | 'high' | 'medium' | 'low';
 type IssueStatus = 'open' | 'fixed' | 'dismissed';
 
 export interface ReviewIssue {
@@ -45,11 +45,20 @@ export interface ReviewIssue {
   targetName: string;
   filePath: string;
   lineNumber: number;
+  endLine?: number;
+  diffSide?: 'RIGHT' | 'LEFT';
   severity: IssueSeverity;
-  category: 'bug' | 'security' | 'race' | 'edge-case' | 'quality';
+  category: 'bug' | 'security' | 'race' | 'edge-case' | 'perf' | 'quality' | string;
   title: string;
   detail: string;
   suggestion?: string;
+  prComment?: string;
+  prRepo?: string;
+  prNumber?: number;
+  prUrl?: string;
+  commitSha?: string;
+  githubCommentId?: number;
+  githubCommentUrl?: string;
   status: IssueStatus;
   createdAt: string;
 }

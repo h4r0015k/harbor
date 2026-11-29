@@ -10,18 +10,16 @@ import {
   diffMode,
   diffViewStyle,
   getAgentReviewSummary,
-  isActiveReviewRunning,
   openIssueCount,
   reviewSize,
   reviewTab,
-  runAgentCodeReview,
   setDiffMode,
   setDiffViewStyle,
   setReviewSize,
   setReviewTab,
 } from '../store/harborStore';
-import { ISSUE_SEVERITY_META } from './AgentMeta';
-import { IconAlertCircle, IconCheck, IconColumns } from './Icons';
+import { ISSUE_SEVERITY_META, ISSUE_SEVERITY_RANK } from './AgentMeta';
+import { IconCheck, IconColumns } from './Icons';
 import { IssuesReviewView } from './IssuesReviewView';
 import { LocalDiffView } from './LocalDiffView';
 import { PlanReviewView } from './PlanReviewView';
@@ -44,10 +42,14 @@ export function ReviewPanel() {
 
   const highestOpenSeverity = createMemo(() => {
     const open = activeIssues().filter((i) => i.status === 'open');
-    if (open.some((i) => i.severity === 'high')) return 'high';
-    if (open.some((i) => i.severity === 'medium')) return 'medium';
-    if (open.length > 0) return 'low';
-    return null;
+    if (open.length === 0) return null;
+    let best = open[0].severity;
+    for (const iss of open) {
+      if (ISSUE_SEVERITY_RANK[iss.severity] < ISSUE_SEVERITY_RANK[best]) {
+        best = iss.severity;
+      }
+    }
+    return best;
   });
 
   const severityDotClass = () => {
@@ -236,19 +238,6 @@ export function ReviewPanel() {
 
             <div class="mx-0.5 h-3.5 w-px bg-border" />
           </Show>
-
-          <button
-            type="button"
-            disabled={!activeAgentId() || isActiveReviewRunning()}
-            onClick={() => void runAgentCodeReview()}
-            title="Ask agent to review current code changes and raise issues"
-            class="inline-flex items-center gap-1.5 rounded border border-border bg-surface-2 hover:border-border-strong disabled:opacity-50 px-2 py-1 text-[11px] font-medium text-fg transition cursor-pointer"
-          >
-            <IconAlertCircle
-              class={`h-3 w-3 ${isActiveReviewRunning() ? 'text-warn animate-pulse' : 'text-fg-subtle'}`}
-            />
-            <span>{isActiveReviewRunning() ? 'Reviewing...' : 'AI Review'}</span>
-          </button>
 
           <div
             role="group"

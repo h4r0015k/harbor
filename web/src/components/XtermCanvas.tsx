@@ -9,7 +9,6 @@ import {
   getTerminalScrollback,
   hasAgent,
   recordTerminalHistoryOnly,
-  runAgentCodeReview,
   setAgentStatus,
   subscribeTerminalOutput,
   theme,
@@ -70,8 +69,6 @@ function attachMockTerminal(
             );
             setAgentStatus(currentId, 'idle', 'Tests passing · ready for review');
           }, 900);
-        } else if (/\breview\b/i.test(submitted)) {
-          void runAgentCodeReview(currentId);
         } else {
           setAgentStatus(currentId, 'working', `Running: ${submitted}`);
           appendTerminalOutput(

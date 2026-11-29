@@ -606,7 +606,7 @@ export const INITIAL_PRS: Record<string, PullRequest[]> = {
   'agent-pr-cache': [],
 };
 
-export const MOCK_REVIEW_ISSUES: Record<string, ReviewIssue[]> = {
+export const INITIAL_REVIEW_ISSUES: Record<string, ReviewIssue[]> = {
   'agent-auth-refresh': [
     {
       id: 'iss-auth-1',
@@ -657,80 +657,6 @@ export const MOCK_REVIEW_ISSUES: Record<string, ReviewIssue[]> = {
       createdAt: 'just now',
     },
   ],
-  'agent-diff-parser': [
-    {
-      id: 'iss-diff-1',
-      agentId: 'agent-diff-parser',
-      targetId: 'tgt-harbor-diff',
-      targetName: 'harbor',
-      filePath: 'internal/git/diff.go',
-      lineNumber: 10,
-      severity: 'high',
-      category: 'bug',
-      title: 'Slice element pointer `current` becomes stale after `append`',
-      detail:
-        'Holding `&files[len(files)-1]` across subsequent `append(files, ...)` calls causes `current` to point into the old backing array once capacity grows.',
-      suggestion: 'Track `currentIdx := len(files) - 1` or store `[]*DiffFile`.',
-      status: 'open',
-      createdAt: 'just now',
-    },
-    {
-      id: 'iss-diff-2',
-      agentId: 'agent-diff-parser',
-      targetId: 'tgt-harbor-diff',
-      targetName: 'harbor',
-      filePath: 'internal/git/diff.go',
-      lineNumber: 7,
-      severity: 'medium',
-      category: 'edge-case',
-      title: 'Raw strings.Split("\\n") leaves trailing \\r on CRLF repos',
-      detail:
-        'Diff headers or context lines from Windows-formatted files keep `\\r`, breaking prefix checks and line matching.',
-      suggestion: 'Use bufio.NewScanner(strings.NewReader(raw)) or TrimSuffix(line, "\\r").',
-      status: 'open',
-      createdAt: 'just now',
-    },
-  ],
-  'agent-ws-leak': [
-    {
-      id: 'iss-ws-1',
-      agentId: 'agent-ws-leak',
-      targetId: 'tgt-harbor-ws',
-      targetName: 'harbor',
-      filePath: 'internal/agent/pty_stream.go',
-      lineNumber: 49,
-      severity: 'medium',
-      category: 'race',
-      title: 'Watcher goroutine blocks until ctx cancels even if session closes',
-      detail:
-        'If the PTY exits before the request context cancels, the `<-ctx.Done()` goroutine remains parked until client disconnect.',
-      suggestion: 'select { case <-ctx.Done(): case <-s.closed: }',
-      status: 'open',
-      createdAt: 'just now',
-    },
-  ],
-  'agent-pr-cache': [
-    {
-      id: 'iss-cache-1',
-      agentId: 'agent-pr-cache',
-      targetId: 'tgt-harbor-pr-cache',
-      targetName: 'harbor',
-      filePath: 'internal/github/cache.go',
-      lineNumber: 5,
-      severity: 'low',
-      category: 'quality',
-      title: 'TTL cache has no max entries bound',
-      detail:
-        'Long-running harbor sessions across many branches accumulate expired cache entries until read.',
-      suggestion: 'Add `maxEntries int` with simple sweep on write.',
-      status: 'open',
-      createdAt: 'just now',
-    },
-  ],
-};
-
-export const INITIAL_REVIEW_ISSUES: Record<string, ReviewIssue[]> = {
-  'agent-auth-refresh': structuredClone(MOCK_REVIEW_ISSUES['agent-auth-refresh']),
 };
 
 interface FixPatch {
@@ -764,39 +690,6 @@ const ISSUE_FIX_PATCHES: Record<string, FixPatch> = {
     replacementLines: [
       '      if (res.status === 401) redirectToLogin();',
       '      if (!res.ok) throw new Error("refresh_failed");',
-    ],
-  },
-  'iss-diff-1': {
-    replaceLine: 10,
-    replacementLines: [
-      '\t\t\tcurrentIdx := len(files) - 1',
-      '\t\t\t_ = currentIdx // indexed safely across slice growth',
-    ],
-  },
-  'iss-diff-2': {
-    replaceLine: 7,
-    replacementLines: [
-      '\tfor _, rawLine := range strings.Split(raw, "\\n") {',
-      '\t\tline := strings.TrimSuffix(rawLine, "\\r")',
-    ],
-  },
-  'iss-ws-1': {
-    replaceLine: 49,
-    replacementLines: [
-      '\tgo func() {',
-      '\t\tselect {',
-      '\t\tcase <-ctx.Done():',
-      '\t\tcase <-s.closed:',
-      '\t\t}',
-      '\t\ts.unsubscribe(ch)',
-      '\t}()',
-    ],
-  },
-  'iss-cache-1': {
-    replaceLine: 5,
-    replacementLines: [
-      '\tmu         sync.RWMutex',
-      '\tmaxEntries int',
     ],
   },
 };

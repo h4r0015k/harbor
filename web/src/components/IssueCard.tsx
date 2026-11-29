@@ -1,0 +1,550 @@
+import { For, Show } from 'solid-js';
+import { TOKEN_CLASS, tokenizeCodeLine } from '../lib/syntax';
+import type { ReviewIssue } from '../types';
+import { ISSUE_SEVERITY_META } from './AgentMeta';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconExternal,
+  IconSend,
+} from './Icons';
+import { RichInlineText } from './RichInlineText';
+
+export interface PRComposerState {
+  issueId: string;
+  body: string;
+  line: number;
+  startLine: number;
+  side: 'RIGHT' | 'LEFT';
+  includeSuggestion: boolean;
+  posting: boolean;
+  error: string | null;
+  lineNotInDiff: boolean;
+}
+
+export function looksLikeCodeSnippet(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (t.includes('\n')) return true;
+  if (
+    /^(?:if|for|while|switch|return|const|let|var|throw|await|async|func|def|import|export)\b[\s({]/.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:=>|===|!==|==|!=|<=|>=|\?\.|::|:=|&&|\|\||\$\{|;\s*$|\{\s*\}|\)\s*\{)/.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  if (
+    !/\.\s+[A-Z]/.test(t) &&
+    !/^[A-Z][a-z]+\s+[a-z]+\s+[a-z]+/.test(t) &&
+    /[=()[\]{}]/.test(t)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function defaultPRCommentBody(issue: ReviewIssue): string {
+  if (issue.prComment?.trim()) return issue.prComment.trim();
+  return `**[${issue.severity.toUpperCase()}] ${issue.title}**\n\n${issue.detail}`;
+}
+
+export function buildFinalPRBody(
+  body: string,
+  suggestion: string | undefined,
+  includeSuggestion: boolean,
+): string {
+  const trimmed = body.trim();
+  if (
+    !includeSuggestion ||
+    !suggestion?.trim() ||
+    !looksLikeCodeSnippet(suggestion)
+  ) {
+    return trimmed;
+  }
+  if (trimmed.includes('```suggestion')) return trimmed;
+  return `${trimmed}\n\n\`\`\`suggestion\n${suggestion.trim()}\n\`\`\``;
+}
+
+export interface IssueCardProps {
+  issue: ReviewIssue;
+  compact: boolean;
+  expanded: boolean;
+  checked: boolean;
+  focused: boolean;
+  canJumpDiff: boolean;
+  fixing: boolean;
+  locCopied: boolean;
+  sugCopied: boolean;
+  composer: PRComposerState | null;
+  onMountRef: (el: HTMLDivElement) => void;
+  onFocus: () => void;
+  onToggleSelect: () => void;
+  onToggleExpand: () => void;
+  onDismiss: () => void;
+  onQueue: () => void;
+  onFix: () => void;
+  onJumpDiff: () => void;
+  onCopy: (key: string, value: string) => void;
+  onToggleComposer: () => void;
+  onUpdateComposer: (next: PRComposerState | null) => void;
+  onSubmitComposer: (fallbackGeneral?: boolean) => void;
+}
+
+export function IssueCard(props: IssueCardProps) {
+  const sev = () => ISSUE_SEVERITY_META[props.issue.severity];
+  const isOpen = () => props.issue.status === 'open';
+  const isCritical = () => props.issue.severity === 'critical';
+  const isLow = () => props.issue.severity === 'low';
+  const showDetails = () => !props.compact || props.expanded;
+  const hasPR = () => Boolean(props.issue.prRepo && props.issue.prNumber);
+  const lineLabel = () =>
+    props.issue.endLine && props.issue.endLine > props.issue.lineNumber
+      ? `${props.issue.lineNumber}-${props.issue.endLine}`
+      : `${props.issue.lineNumber}`;
+  const locationText = () =>
+    `${props.issue.targetName ? `${props.issue.targetName}:` : ''}${props.issue.filePath}:${lineLabel()}`;
+  const hasCodeSuggestion = () =>
+    Boolean(props.issue.suggestion && looksLikeCodeSnippet(props.issue.suggestion));
+
+  return (
+    <div
+      ref={(el) => props.onMountRef(el)}
+      onClick={() => props.onFocus()}
+      class={`relative transition ${props.compact ? 'px-3 py-2' : 'px-3.5 py-2.5'} ${
+        isCritical() && isOpen()
+          ? 'bg-danger-bg/35'
+          : props.focused
+            ? 'bg-surface/45'
+            : 'hover:bg-surface/35'
+      }`}
+    >
+      {/* Severity Rail */}
+      <div
+        class={`absolute inset-y-0 left-0 w-[2px] ${
+          !isOpen()
+            ? 'bg-border-strong'
+            : isLow()
+              ? 'bg-info/45'
+              : sev().dot
+        }`}
+      />
+
+      <div class="flex items-start gap-2.5">
+        <Show when={isOpen() || (hasPR() && !props.issue.githubCommentId)}>
+          <input
+            type="checkbox"
+            aria-label={`Select issue: ${props.issue.title}`}
+            checked={props.checked}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => props.onToggleSelect()}
+            class="mt-1 rounded border-border-strong bg-canvas accent-accent cursor-pointer shrink-0"
+          />
+        </Show>
+
+        <div class="min-w-0 flex-1 space-y-1">
+          {/* Row 1: Severity badge + Title + Inline actions */}
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-start gap-1.5 min-w-0 flex-1">
+              <span
+                class={`mt-0.5 rounded border px-1.5 py-0.2 font-mono-code text-[10px] font-semibold uppercase shrink-0 ${sev().badge}`}
+              >
+                {sev().shortLabel}
+              </span>
+              <h4
+                class={`text-[12.5px] leading-snug min-w-0 ${
+                  isCritical() || props.issue.severity === 'high'
+                    ? 'font-semibold text-fg'
+                    : isLow()
+                      ? 'font-medium text-fg-muted'
+                      : 'font-medium text-fg'
+                }`}
+              >
+                {props.issue.title}
+              </h4>
+            </div>
+
+            <div class="flex items-center gap-1 shrink-0 -mt-0.5">
+              <Show when={props.issue.githubCommentUrl}>
+                <a
+                  href={props.issue.githubCommentUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  title="View comment on GitHub PR"
+                  class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[10px] font-medium text-ok hover:brightness-110 transition"
+                >
+                  <IconCheck class="h-2.5 w-2.5" />
+                  <span>Posted</span>
+                  <IconExternal class="h-2.5 w-2.5" />
+                </a>
+              </Show>
+
+              <Show when={!isOpen()}>
+                <span
+                  class={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                    props.issue.status === 'fixed'
+                      ? 'border-ok-border bg-ok-bg text-ok'
+                      : 'border-border bg-surface text-fg-subtle'
+                  }`}
+                >
+                  <Show when={props.issue.status === 'fixed'}>
+                    <IconCheck class="h-2.5 w-2.5" />
+                  </Show>
+                  <span>{props.issue.status}</span>
+                </span>
+              </Show>
+
+              <Show when={isOpen()}>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onDismiss();
+                  }}
+                  class="rounded px-1.5 py-0.5 text-[11px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                >
+                  Dismiss
+                </button>
+                <Show when={props.canJumpDiff}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onQueue();
+                    }}
+                    class="rounded border border-border bg-surface hover:border-border-strong px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
+                  >
+                    Queue
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  disabled={props.fixing}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onFix();
+                  }}
+                  class="rounded border border-border-strong bg-surface-2 hover:bg-surface-3 disabled:opacity-40 px-2 py-0.5 text-[11px] font-medium text-fg transition cursor-pointer"
+                >
+                  Fix
+                </button>
+              </Show>
+
+              <Show when={hasPR() && !props.issue.githubCommentId}>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onToggleComposer();
+                  }}
+                  title="Edit and post inline comment on GitHub PR (p)"
+                  class={`rounded border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                    props.composer
+                      ? 'border-border-strong bg-surface-2 text-fg'
+                      : 'border-info-border bg-info-bg text-info hover:brightness-110'
+                  }`}
+                >
+                  {props.composer ? 'Close' : 'Post to PR'}
+                </button>
+              </Show>
+            </div>
+          </div>
+
+          {/* Row 2: Compact location + category + compact expand toggle */}
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="font-mono-code text-[10px] uppercase text-fg-subtle shrink-0">
+                {props.issue.category}
+              </span>
+              <span class="text-border-strong shrink-0">·</span>
+              <Show
+                when={props.canJumpDiff}
+                fallback={
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onCopy(
+                        `loc:${props.issue.id}`,
+                        `${props.issue.filePath}:${lineLabel()}`,
+                      );
+                    }}
+                    title="Click to copy file:line"
+                    class="inline-flex items-center gap-1.5 min-w-0 truncate font-mono-code text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
+                  >
+                    <span class="truncate">{locationText()}</span>
+                    <Show when={props.locCopied}>
+                      <span class="shrink-0 rounded bg-ok-bg px-1 py-0.2 text-[9.5px] text-ok">
+                        copied
+                      </span>
+                    </Show>
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onJumpDiff();
+                  }}
+                  title="Jump to this line in Changes"
+                  class="truncate font-mono-code text-[11px] text-info hover:underline underline-offset-2 cursor-pointer"
+                >
+                  {locationText()}
+                </button>
+              </Show>
+            </div>
+
+            <Show when={props.compact}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onToggleExpand();
+                }}
+                class="shrink-0 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              >
+                <Show
+                  when={props.expanded}
+                  fallback={<IconChevronRight class="h-3 w-3" />}
+                >
+                  <IconChevronDown class="h-3 w-3" />
+                </Show>
+                <span>{props.expanded ? 'Hide' : 'Details'}</span>
+              </button>
+            </Show>
+          </div>
+
+          {/* Row 3: Detail & Smart Suggestion */}
+          <Show when={showDetails()}>
+            <div class="pt-1 space-y-2">
+              <p class="text-[12px] text-fg-muted leading-[1.55]">
+                <RichInlineText text={props.issue.detail} />
+              </p>
+
+              <Show when={props.issue.suggestion}>
+                {(sug) => (
+                  <Show
+                    when={looksLikeCodeSnippet(sug())}
+                    fallback={
+                      <div class="flex items-start gap-2 rounded border border-border/80 bg-surface/70 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-fg-muted">
+                        <span class="mt-0.5 shrink-0 font-mono-code text-[10px] font-semibold uppercase tracking-wide text-fg-subtle">
+                          Fix
+                        </span>
+                        <span class="min-w-0 flex-1">
+                          <RichInlineText text={sug()} />
+                        </span>
+                      </div>
+                    }
+                  >
+                    <div class="rounded border border-border bg-surface overflow-hidden">
+                      <div class="flex items-center justify-between border-b border-border/70 bg-surface-2/50 px-2.5 py-1 text-[10px] font-mono-code text-fg-subtle">
+                        <span>Suggested fix</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onCopy(`sug:${props.issue.id}`, sug());
+                          }}
+                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                        >
+                          <Show when={props.sugCopied}>
+                            <IconCheck class="h-2.5 w-2.5 text-ok" />
+                          </Show>
+                          <span class={props.sugCopied ? 'text-ok' : ''}>
+                            {props.sugCopied ? 'Copied' : 'Copy'}
+                          </span>
+                        </button>
+                      </div>
+                      <pre class="px-2.5 py-2 font-mono-code text-[11px] leading-relaxed whitespace-pre-wrap break-words">
+                        <For each={sug().split('\n')}>
+                          {(line, lineIdx) => {
+                            const tokens = tokenizeCodeLine(line);
+                            return (
+                              <>
+                                <Show when={lineIdx() > 0}>{'\n'}</Show>
+                                <For each={tokens}>
+                                  {(tok) => (
+                                    <span class={TOKEN_CLASS[tok.kind]}>
+                                      {tok.text}
+                                    </span>
+                                  )}
+                                </For>
+                              </>
+                            );
+                          }}
+                        </For>
+                      </pre>
+                    </div>
+                  </Show>
+                )}
+              </Show>
+            </div>
+          </Show>
+
+          {/* Inline Editable "Post to PR" Composer */}
+          <Show when={props.composer}>
+            {(comp) => (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                class="mt-2 rounded border border-border-strong bg-surface p-2.5 space-y-2"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                  <span class="font-mono-code text-fg-muted">
+                    Inline comment on {props.issue.prRepo} #{props.issue.prNumber}
+                  </span>
+                  <div class="flex items-center gap-1.5">
+                    <label class="inline-flex items-center gap-1 text-fg-subtle">
+                      <span>Line</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={comp().line}
+                        onInput={(e) => {
+                          const val = parseInt(e.currentTarget.value, 10);
+                          if (!Number.isNaN(val) && val > 0) {
+                            props.onUpdateComposer({ ...comp(), line: val });
+                          }
+                        }}
+                        class="w-16 rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[11px] text-fg focus:border-border-strong focus:outline-none"
+                      />
+                    </label>
+                    <label class="inline-flex items-center gap-1 text-fg-subtle">
+                      <span>Start</span>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="—"
+                        value={comp().startLine > 0 ? comp().startLine : ''}
+                        onInput={(e) => {
+                          const raw = e.currentTarget.value.trim();
+                          const val = raw ? parseInt(raw, 10) : 0;
+                          props.onUpdateComposer({
+                            ...comp(),
+                            startLine:
+                              !Number.isNaN(val) && val > 0 ? val : 0,
+                          });
+                        }}
+                        class="w-14 rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[11px] text-fg focus:border-border-strong focus:outline-none"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        props.onUpdateComposer({
+                          ...comp(),
+                          side: comp().side === 'RIGHT' ? 'LEFT' : 'RIGHT',
+                        })
+                      }
+                      title="Toggle GitHub diff side (RIGHT = new, LEFT = base)"
+                      class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[10px] text-fg-muted hover:text-fg cursor-pointer"
+                    >
+                      {comp().side}
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={4}
+                  autofocus
+                  value={comp().body}
+                  onInput={(e) =>
+                    props.onUpdateComposer({
+                      ...comp(),
+                      body: e.currentTarget.value,
+                    })
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      props.onUpdateComposer(null);
+                    } else if (
+                      e.key === 'Enter' &&
+                      (e.metaKey || e.ctrlKey)
+                    ) {
+                      e.preventDefault();
+                      props.onSubmitComposer();
+                    }
+                  }}
+                  class="w-full resize-y rounded border border-border bg-canvas px-2.5 py-1.5 text-xs leading-relaxed text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+                />
+
+                <Show when={hasCodeSuggestion()}>
+                  <label class="flex items-center gap-2 text-[11px] text-fg-muted cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={comp().includeSuggestion}
+                      onChange={(e) =>
+                        props.onUpdateComposer({
+                          ...comp(),
+                          includeSuggestion: e.currentTarget.checked,
+                        })
+                      }
+                      class="rounded border-border-strong bg-canvas accent-accent"
+                    />
+                    <span>
+                      Append GitHub{' '}
+                      <code class="font-mono-code text-fg">
+                        ```suggestion
+                      </code>{' '}
+                      block
+                    </span>
+                  </label>
+                </Show>
+
+                <Show when={comp().error}>
+                  <div class="rounded border border-danger-border bg-danger-bg px-2.5 py-2 text-[11px] text-danger space-y-1.5">
+                    <p class="leading-relaxed">{comp().error}</p>
+                    <Show when={comp().lineNotInDiff}>
+                      <button
+                        type="button"
+                        disabled={comp().posting}
+                        onClick={() => props.onSubmitComposer(true)}
+                        class="rounded border border-border-strong bg-canvas px-2 py-0.5 text-[11px] font-medium text-fg hover:bg-surface-2 transition cursor-pointer"
+                      >
+                        Post as general PR comment instead
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-mono-code text-[10px] text-fg-subtle">
+                    Ctrl+Enter to post
+                  </span>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => props.onUpdateComposer(null)}
+                      class="rounded px-2 py-1 text-[11px] text-fg-muted hover:text-fg cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={comp().posting || !comp().body.trim()}
+                      onClick={() => props.onSubmitComposer()}
+                      class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-2.5 py-1 text-[11px] font-semibold text-primary-fg transition cursor-pointer"
+                    >
+                      <IconSend class="h-3 w-3" />
+                      <span>
+                        {comp().posting ? 'Posting...' : 'Post inline comment'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}

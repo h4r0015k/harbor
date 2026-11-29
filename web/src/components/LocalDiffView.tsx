@@ -48,7 +48,11 @@ import {
   setReviewTab,
   toggleFileViewed,
 } from '../store/harborStore';
-import { FILE_STATUS_META, ISSUE_SEVERITY_META } from './AgentMeta';
+import {
+  FILE_STATUS_META,
+  ISSUE_SEVERITY_META,
+  ISSUE_SEVERITY_RANK,
+} from './AgentMeta';
 import { type ActiveLineTarget, DiffFileCard } from './DiffFileCard';
 import {
   IconCheck,
@@ -259,8 +263,7 @@ export function LocalDiffView() {
         const prev = openSeverityByFile.get(fKey);
         if (
           !prev ||
-          (iss.severity === 'high' && prev !== 'high') ||
-          (iss.severity === 'medium' && prev === 'low')
+          ISSUE_SEVERITY_RANK[iss.severity] < ISSUE_SEVERITY_RANK[prev]
         ) {
           openSeverityByFile.set(fKey, iss.severity);
         }

@@ -45,7 +45,6 @@ interface HarborState {
   plansByAgent: Record<string, AgentPlan | null>;
   prsByAgent: Record<string, PullRequest[]>;
   issuesByAgent: Record<string, ReviewIssue[]>;
-  reviewRunningByAgent: Record<string, boolean>;
   planPendingByAgent: Record<string, boolean>;
   lastDiffUpdateByAgent: Record<string, string>;
   draftComments: DraftComment[];
@@ -64,7 +63,6 @@ const [state, setState] = createStore<HarborState>({
   plansByAgent: {},
   prsByAgent: {},
   issuesByAgent: {},
-  reviewRunningByAgent: {},
   planPendingByAgent: {},
   lastDiffUpdateByAgent: {},
   draftComments: [],
@@ -185,10 +183,6 @@ const isActivePlanPending = createMemo<boolean>(() =>
 
 const openIssueCount = createMemo<number>(
   () => activeIssues().filter((i) => i.status === 'open').length,
-);
-
-const isActiveReviewRunning = createMemo<boolean>(() =>
-  Boolean(state.reviewRunningByAgent[activeAgentId() ?? '']),
 );
 
 const activeDiffUpdatedLabel = createMemo<string | null>(
@@ -676,7 +670,17 @@ function connectEventStream(): void {
   es.addEventListener('issues.updated', (e) => {
     const ev = parseSSE<{ agentId?: string; payload?: ReviewIssue[] }>(e);
     if (!ev?.agentId || !ev.payload) return;
+    const prevList = state.issuesByAgent[ev.agentId] ?? [];
+    const prevOpenIds = new Set(
+      prevList.filter((i) => i.status === 'open').map((i) => i.id),
+    );
+    const hasNewOpen = ev.payload.some(
+      (i) => i.status === 'open' && !prevOpenIds.has(i.id),
+    );
     setState('issuesByAgent', ev.agentId, ev.payload);
+    if (ev.agentId === activeAgentId() && hasNewOpen) {
+      setReviewTab('issues');
+    }
     const openCount = ev.payload.filter((i) => i.status === 'open').length;
     announce(`Issues updated: ${openCount} open`);
   });
@@ -917,7 +921,6 @@ function removeAgentLocalState(id: string): void {
   setState('plansByAgent', produce((m) => { delete m[id]; }));
   setState('prsByAgent', produce((m) => { delete m[id]; }));
   setState('issuesByAgent', produce((m) => { delete m[id]; }));
-  setState('reviewRunningByAgent', produce((m) => { delete m[id]; }));
   setState('planPendingByAgent', produce((m) => { delete m[id]; }));
   setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
   setState('reviewedPlanStepsByAgent', produce((m) => { delete m[id]; }));
@@ -951,65 +954,6 @@ function removeAgentLocalState(id: string): void {
   }
 }
 
-export async function runAgentCodeReview(targetAgentId?: string): Promise<void> {
-  const id = targetAgentId ?? activeAgentId();
-  if (!id || !hasAgent(id) || state.reviewRunningByAgent[id]) return;
-
-  setState('reviewRunningByAgent', id, true);
-  setAgentStatus(id, 'working', 'Reviewing changed code for issues');
-
-  appendTerminalOutput(
-    id,
-    '\r\n\x1b[34m❯ [harbor code review]\x1b[0m Inspect current changes for bugs, race conditions, and edge cases.\r\n\x1b[32m✻ Auditing changed hunks across attached targets...\x1b[0m\r\n',
-  );
-
-  setTimeout(() => {
-    void (async () => {
-      if (!hasAgent(id)) return;
-      const freshIssues = await api.runCodeReview(id);
-      if (!hasAgent(id)) return;
-
-      const existingById = new Map(
-        (state.issuesByAgent[id] ?? []).map((i) => [i.id, i]),
-      );
-      const merged = freshIssues.map((issue) => {
-        const prev = existingById.get(issue.id);
-        return prev && prev.status !== 'open'
-          ? { ...issue, status: prev.status }
-          : issue;
-      });
-
-      setState('issuesByAgent', id, merged);
-      setState('reviewRunningByAgent', id, false);
-
-      const openCount = merged.filter((i) => i.status === 'open').length;
-      const highCount = merged.filter(
-        (i) => i.status === 'open' && i.severity === 'high',
-      ).length;
-
-      setAgentStatus(
-        id,
-        'idle',
-        openCount > 0
-          ? `Review raised ${openCount} issue${openCount > 1 ? 's' : ''}`
-          : 'Code review clean',
-      );
-
-      appendTerminalOutput(
-        id,
-        openCount > 0
-          ? `\x1b[33m⚠ Raised ${openCount} issue${openCount > 1 ? 's' : ''} (${highCount} high) in the Review sidepane.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `
-          : '\x1b[32m✓ No open issues found in current changes.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
-      );
-      announce(
-        openCount > 0
-          ? `Code review raised ${openCount} open issues (${highCount} high)`
-          : 'Code review complete: no open issues found',
-      );
-    })();
-  }, 900);
-}
-
 export function dismissIssue(agentId: string, issueId: string): void {
   setState(
     'issuesByAgent',
@@ -1020,6 +964,56 @@ export function dismissIssue(agentId: string, issueId: string): void {
     }),
   );
   void api.updateIssueStatus(agentId, issueId, 'dismissed').catch(() => {});
+}
+
+export async function postIssueToGitHub(
+  agentId: string,
+  issueId: string,
+  payload: {
+    body: string;
+    path?: string;
+    line?: number;
+    startLine?: number;
+    side?: 'RIGHT' | 'LEFT';
+    fallbackGeneral?: boolean;
+  },
+): Promise<{ commentId: number; commentUrl: string }> {
+  const res = await api.postIssueGitHubComment(agentId, issueId, payload);
+  setState(
+    'issuesByAgent',
+    agentId,
+    (issue) => issue.id === issueId,
+    () => res.issue,
+  );
+  announce('Posted issue comment to GitHub PR');
+  return { commentId: res.commentId, commentUrl: res.commentUrl };
+}
+
+export async function postIssuesReviewToGitHub(
+  agentId: string,
+  payload: {
+    issueIds: string[];
+    event: 'PENDING' | 'COMMENT';
+    body?: string;
+    commentBodies?: Record<string, string>;
+  },
+): Promise<{
+  reviewId: number;
+  reviewUrl: string;
+  state: string;
+  count: number;
+}> {
+  const res = await api.postIssuesGitHubReview(agentId, payload);
+  setState('issuesByAgent', agentId, res.issues);
+  announce(
+    `Submitted ${res.count} issue comment${res.count === 1 ? '' : 's'} to GitHub PR`,
+  );
+  return {
+    reviewId: res.reviewId,
+    reviewUrl: res.reviewUrl,
+    state: res.state,
+    count: res.count,
+  };
 }
 
 export function queueIssueAsComment(issue: ReviewIssue): void {
@@ -1508,7 +1502,6 @@ export {
   activePRs,
   activeIssues,
   openIssueCount,
-  isActiveReviewRunning,
   activeDiffUpdatedLabel,
   activeDraftComments,
   needsAttentionCount,

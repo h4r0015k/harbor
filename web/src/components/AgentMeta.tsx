@@ -43,6 +43,13 @@ export const FILE_STATUS_META: Record<
   renamed: { label: 'R', textClass: 'text-info' },
 };
 
+export const ISSUE_SEVERITY_RANK: Record<IssueSeverity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
 export const ISSUE_SEVERITY_META: Record<
   IssueSeverity,
   {
@@ -50,15 +57,26 @@ export const ISSUE_SEVERITY_META: Record<
     shortLabel: string;
     dot: string;
     text: string;
+    badge: string;
     borderLeft: string;
     surface: string;
   }
 > = {
+  critical: {
+    label: 'critical',
+    shortLabel: 'crit',
+    dot: 'bg-danger',
+    text: 'text-danger',
+    badge: 'border-danger bg-danger text-canvas font-bold',
+    borderLeft: 'border-l-danger',
+    surface: 'border-y border-danger-border bg-danger-bg',
+  },
   high: {
     label: 'high',
     shortLabel: 'high',
-    dot: 'bg-danger',
+    dot: 'bg-danger/85',
     text: 'text-danger',
+    badge: 'border-danger-border bg-danger-bg/70 text-danger',
     borderLeft: 'border-l-danger',
     surface: 'border-y border-danger-border bg-danger-bg',
   },
@@ -67,6 +85,7 @@ export const ISSUE_SEVERITY_META: Record<
     shortLabel: 'med',
     dot: 'bg-warn',
     text: 'text-warn',
+    badge: 'border-warn-border bg-warn-bg text-warn',
     borderLeft: 'border-l-warn',
     surface: 'border-y border-warn-border bg-warn-bg',
   },
@@ -75,6 +94,7 @@ export const ISSUE_SEVERITY_META: Record<
     shortLabel: 'low',
     dot: 'bg-info',
     text: 'text-info',
+    badge: 'border-info-border bg-info-bg text-info',
     borderLeft: 'border-l-info',
     surface: 'border-y border-info-border bg-info-bg',
   },
