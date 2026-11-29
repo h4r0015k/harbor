@@ -1,4 +1,97 @@
-import type { AgentPlan, FeedbackItem, PlanNote } from '../types';
+import type { AgentPlan, FeedbackItem, PlanNote, ReviewIssue } from '../types';
+
+export function computeContentHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+export function formatDisplayPath(
+  rawPath: string,
+  targets: { name: string; path: string }[],
+): string {
+  const clean = rawPath.replace(/\\/g, '/').trim().replace(/^\.\//, '');
+  if (!clean.startsWith('/')) {
+    return clean;
+  }
+  const normalizedNoTrail = (p: string) =>
+    p.replace(/\\/g, '/').trim().replace(/\/+$/, '');
+  for (const tgt of targets) {
+    const base = normalizedNoTrail(tgt.path);
+    if (!base) continue;
+    if (clean === base) return tgt.name || clean;
+    if (clean.startsWith(`${base}/`)) {
+      const rel = clean.slice(base.length + 1);
+      return targets.length > 1 && tgt.name ? `${tgt.name}/${rel}` : rel;
+    }
+  }
+  const workspaceMatch = clean.match(
+    /^\/(?:home|Users)\/[^/]+\/(?:dev|src|code|work|projects|tmp)\/([^/]+\/.+)$/,
+  );
+  if (workspaceMatch?.[1]) {
+    return workspaceMatch[1];
+  }
+  return clean;
+}
+
+export function isFileInPlan(
+  file: { targetName: string; path: string },
+  plan: AgentPlan | null,
+): boolean {
+  if (!plan) return true;
+  const planFiles: string[] = [];
+  for (const step of plan.steps) {
+    for (const ref of step.files ?? []) {
+      const clean = ref.filePath
+        .replace(/\\/g, '/')
+        .trim()
+        .replace(/^\.\//, '');
+      if (clean) {
+        planFiles.push(clean);
+        if (ref.targetName.trim()) {
+          planFiles.push(`${ref.targetName.trim()}/${clean}`);
+        }
+      }
+    }
+  }
+  if (planFiles.length === 0) return true;
+
+  const filePath = file.path.replace(/\\/g, '/').trim().replace(/^\.\//, '');
+  const fullWithTarget = file.targetName ? `${file.targetName}/${filePath}` : filePath;
+  return planFiles.some((pf) => {
+    const absSuffixMatch = pf.match(
+      /^\/(?:home|Users)\/[^/]+\/[^/]+\/[^/]+\/(.+)$/,
+    );
+    const candidate = absSuffixMatch?.[1] ?? pf;
+    return (
+      candidate === filePath ||
+      candidate === fullWithTarget ||
+      candidate.endsWith(`/${filePath}`) ||
+      filePath.endsWith(`/${candidate}`) ||
+      fullWithTarget.endsWith(`/${candidate}`)
+    );
+  });
+}
+
+export function issuesToFeedbackItems(issues: ReviewIssue[]): FeedbackItem[] {
+  return issues.map((issue) => ({
+    source: 'local_diff',
+    targetId: issue.targetId,
+    targetName: issue.targetName,
+    filePath: issue.filePath,
+    lineNumber: issue.lineNumber,
+    codeSnippet: issue.suggestion,
+    body: `[${issue.severity.toUpperCase()}] ${issue.title} — ${issue.detail}`,
+  }));
+}
+
+export function buildIssuesFixPrompt(issues: ReviewIssue[]): string {
+  if (issues.length === 0) return '';
+  return formatFeedbackPrompt(issuesToFeedbackItems(issues));
+}
 
 export function slugify(value: string, fallback = ''): string {
   const slug = value

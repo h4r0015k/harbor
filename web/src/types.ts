@@ -5,6 +5,9 @@ export type AgentStatus =
   | 'idle'
   | 'exited';
 
+export type AutonomyMode = 'ask' | 'auto' | 'plan' | 'bypass';
+export type PlanStepReviewState = 'unreviewed' | 'reviewed' | 'changed';
+
 export type TargetKind = 'worktree' | 'repo' | 'folder';
 
 export interface WorkspaceTarget {

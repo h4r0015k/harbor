@@ -1,7 +1,12 @@
 import { createMemo, createSignal } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
 import { api, USE_MOCK_API } from '../lib/api';
-import { formatPlanFollowupPrompt } from '../lib/format';
+import {
+  computeContentHash,
+  formatPlanFollowupPrompt,
+  isFileInPlan,
+  issuesToFeedbackItems,
+} from '../lib/format';
 import {
   resolveInitialTheme,
   THEME_STORAGE_KEY,
@@ -12,6 +17,7 @@ import type {
   Agent,
   AgentPlan,
   AgentStatus,
+  AutonomyMode,
   CreateAgentInput,
   DiffFile,
   DiffMode,
@@ -20,13 +26,15 @@ import type {
   FeedbackItem,
   PlanNote,
   PlanNoteKind,
+  PlanStep,
+  PlanStepReviewState,
   PullRequest,
   ReviewIssue,
   ReviewSize,
   WorkspaceTarget,
 } from '../types';
 
-type ReviewTab = 'plan' | 'local' | 'issues' | 'pr';
+export type ReviewTab = 'plan' | 'local' | 'issues' | 'pr';
 type TerminalLayout = 'single' | 'multi';
 export type DockSlotIndex = 0 | 1 | 2;
 type DockSlots = [string | null, string | null, string | null];
@@ -39,6 +47,11 @@ interface DiffJumpTarget {
 
 const MAX_TERMINAL_CHUNKS = 500;
 
+interface TerminalBanner {
+  tab: ReviewTab;
+  text: string;
+}
+
 interface HarborState {
   agents: Agent[];
   diffsByAgent: Record<string, Partial<Record<DiffMode, DiffFile[]>>>;
@@ -49,8 +62,11 @@ interface HarborState {
   lastDiffUpdateByAgent: Record<string, string>;
   draftComments: DraftComment[];
   planNotes: PlanNote[];
-  reviewedPlanStepsByAgent: Record<string, Record<string, true>>;
+  reviewedPlanStepsByAgent: Record<string, Record<string, string>>;
+  acknowledgedPlanRisksByAgent: Record<string, Record<string, string>>;
   viewedFilesByAgent: Record<string, Record<string, string>>;
+  autonomyModeByAgent: Record<string, AutonomyMode>;
+  terminalBannerByAgent: Record<string, TerminalBanner | null>;
   terminalBuffers: Record<string, string[]>;
   terminalEpochByAgent: Record<string, number>;
 }
@@ -68,14 +84,24 @@ const [state, setState] = createStore<HarborState>({
   draftComments: [],
   planNotes: [],
   reviewedPlanStepsByAgent: {},
+  acknowledgedPlanRisksByAgent: {},
   viewedFilesByAgent: {},
+  autonomyModeByAgent: {},
+  terminalBannerByAgent: {},
   terminalBuffers: {},
   terminalEpochByAgent: {},
 });
 
 // Scalar UI signals
 const [activeAgentId, setActiveAgentId] = createSignal<string | null>(null);
-const [reviewTab, setReviewTab] = createSignal<ReviewTab>('local');
+const [reviewTab, _setReviewTab] = createSignal<ReviewTab>('local');
+function setReviewTab(next: ReviewTab): void {
+  _setReviewTab(next);
+  const id = activeAgentId();
+  if (id && state.terminalBannerByAgent[id]?.tab === next) {
+    setState('terminalBannerByAgent', id, null);
+  }
+}
 const [diffMode, _setDiffMode] = createSignal<DiffMode>('working');
 function setDiffMode(
   next: DiffMode | ((prev: DiffMode) => DiffMode),
@@ -109,8 +135,16 @@ const [dockSlots, setDockSlots] = createSignal<DockSlots>([null, null, null]);
 const [sidebarWidth, setSidebarWidth] = createSignal(248);
 const [reviewWidth, setReviewWidth] = createSignal(540);
 const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
+const [shortcutsModalOpen, setShortcutsModalOpen] = createSignal(false);
 const [theme, setThemeSignal] = createSignal<ThemeId>(resolveInitialTheme());
 const [statusAnnouncement, setStatusAnnouncement] = createSignal('');
+
+export function cycleReviewSize(): void {
+  const cur = reviewSize();
+  const next: ReviewSize =
+    cur === 'normal' ? 'wide' : cur === 'wide' ? 'full' : 'normal';
+  setReviewSize(next);
+}
 
 function applyThemeToDom(next: ThemeId): void {
   if (typeof document !== 'undefined') {
@@ -198,6 +232,58 @@ const activeDraftComments = createMemo<DraftComment[]>(() => {
 const needsAttentionCount = createMemo<number>(
   () => state.agents.filter((a) => a.status === 'needs_attention').length,
 );
+
+const activeAutonomyMode = createMemo<AutonomyMode | null>(
+  () => state.autonomyModeByAgent[activeAgentId() ?? ''] ?? null,
+);
+
+const activeTerminalBanner = createMemo<TerminalBanner | null>(
+  () => state.terminalBannerByAgent[activeAgentId() ?? ''] ?? null,
+);
+
+export function dismissTerminalBanner(agentId: string): void {
+  if (!state.terminalBannerByAgent[agentId]) return;
+  setState('terminalBannerByAgent', agentId, null);
+}
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+const terminalTailByAgent = new Map<string, string>();
+
+export function detectAutonomyModeFromTerminal(
+  agentId: string,
+  chunk: string,
+): void {
+  const stripped = chunk.replace(ANSI_ESCAPE_RE, '');
+  if (!stripped) return;
+  const combined = `${terminalTailByAgent.get(agentId) ?? ''}${stripped}`;
+  const tail = combined.length > 220 ? combined.slice(-220) : combined;
+  terminalTailByAgent.set(agentId, tail);
+
+  const lower = tail.toLowerCase();
+  const candidates: { idx: number; mode: AutonomyMode }[] = [
+    { idx: lower.lastIndexOf('bypass permissions on'), mode: 'bypass' },
+    { idx: lower.lastIndexOf('auto mode on'), mode: 'auto' },
+    { idx: lower.lastIndexOf('accept edits on'), mode: 'auto' },
+    { idx: lower.lastIndexOf('plan mode on'), mode: 'plan' },
+  ];
+  let bestMode: AutonomyMode | null = null;
+  let bestIdx = -1;
+  for (const c of candidates) {
+    if (c.idx > bestIdx) {
+      bestIdx = c.idx;
+      bestMode = c.mode;
+    }
+  }
+  if (!bestMode) {
+    const shiftTabIdx = lower.lastIndexOf('shift+tab to cycle');
+    if (shiftTabIdx !== -1) {
+      bestMode = 'ask';
+    }
+  }
+  if (bestMode && state.autonomyModeByAgent[agentId] !== bestMode) {
+    setState('autonomyModeByAgent', agentId, bestMode);
+  }
+}
 
 export function diffFileKey(targetId: string, filePath: string): string {
   return `${targetId}:${filePath}`;
@@ -314,12 +400,11 @@ export function getPrimaryDisplayTargets(agent: Agent): WorkspaceTarget[] {
 function diffFileFingerprint(file: DiffFile): string {
   const hunkSig = file.hunks
     .map((h) => {
-      const first = h.lines[0]?.content ?? '';
-      const last = h.lines[h.lines.length - 1]?.content ?? '';
-      return `${h.header}:${h.lines.length}:${first}:${last}`;
+      const body = h.lines.map((l) => `${l.type}:${l.content}`).join('\n');
+      return `${h.header}:${computeContentHash(body)}`;
     })
     .join('|');
-  return `${file.status}:${file.additions}:${file.deletions}:${file.hunks.length}:${hunkSig}`;
+  return `${file.status}:${file.additions}:${file.deletions}:${file.hunks.length}:${computeContentHash(hunkSig)}`;
 }
 
 export function getFileReviewState(
@@ -332,11 +417,28 @@ export function getFileReviewState(
   return saved === diffFileFingerprint(file) ? 'viewed' : 'outdated';
 }
 
+export function countOffPlanFiles(agentId: string): number {
+  const plan = state.plansByAgent[agentId] ?? null;
+  if (!plan) return 0;
+  const files = state.diffsByAgent[agentId]?.working ?? [];
+  let offPlan = 0;
+  for (const f of files) {
+    if (!isFileInPlan(f, plan)) offPlan++;
+  }
+  return offPlan;
+}
+
 export function getAgentReviewSummary(agentId: string): {
   total: number;
   unreviewed: number;
   outdated: number;
   openIssues: number;
+  blockingIssues: number;
+  unansweredDecisions: number;
+  unackedRisks: number;
+  unreviewedSteps: number;
+  offPlanFiles: number;
+  needsHuman: boolean;
 } {
   const files = state.diffsByAgent[agentId]?.working ?? [];
   let unreviewed = 0;
@@ -346,10 +448,53 @@ export function getAgentReviewSummary(agentId: string): {
     if (reviewState === 'outdated') outdated++;
     else if (reviewState === 'unreviewed') unreviewed++;
   }
-  const openIssues = (state.issuesByAgent[agentId] ?? []).filter(
-    (i) => i.status === 'open',
+  const issues = state.issuesByAgent[agentId] ?? [];
+  const openList = issues.filter((i) => i.status === 'open');
+  const openIssues = openList.length;
+  const blockingIssues = openList.filter(
+    (i) => i.severity === 'critical' || i.severity === 'high',
   ).length;
-  return { total: files.length, unreviewed, outdated, openIssues };
+
+  const plan = state.plansByAgent[agentId] ?? null;
+  let unansweredDecisions = 0;
+  let unackedRisks = 0;
+  let unreviewedSteps = 0;
+  if (plan) {
+    unansweredDecisions = plan.questions.filter(
+      (_, idx) =>
+        !state.planNotes.some(
+          (n) => n.agentId === agentId && n.questionIndex === idx,
+        ),
+    ).length;
+    unackedRisks = plan.risks.filter(
+      (r, idx) => !isPlanRiskAcknowledged(agentId, plan.id, idx, r),
+    ).length;
+    if (plan.status === 'draft') {
+      unreviewedSteps = plan.steps.filter(
+        (s) => !isPlanStepReviewed(agentId, plan.id, s),
+      ).length;
+    }
+  }
+  const offPlanFiles = countOffPlanFiles(agentId);
+  const agent = state.agents.find((a) => a.id === agentId);
+  const needsHuman =
+    agent?.status === 'needs_attention' ||
+    outdated > 0 ||
+    unansweredDecisions > 0 ||
+    blockingIssues > 0;
+
+  return {
+    total: files.length,
+    unreviewed,
+    outdated,
+    openIssues,
+    blockingIssues,
+    unansweredDecisions,
+    unackedRisks,
+    unreviewedSteps,
+    offPlanFiles,
+    needsHuman,
+  };
 }
 
 export function isFileViewed(
@@ -397,32 +542,45 @@ export function toggleFileViewed(
   markFileViewed(agentId, targetId, filePath);
 }
 
-function planStepReviewKey(
+function planStepReviewKey(planId: string, stepId: string): string {
+  return `${planId}:${stepId}`;
+}
+
+function planStepFingerprint(step: PlanStep): string {
+  const filesSig = (step.files ?? [])
+    .map((f) => `${f.targetName}:${f.filePath}:${f.lineNumber ?? ''}`)
+    .join(',');
+  return computeContentHash(`${step.title}\n${step.detail}\n${filesSig}`);
+}
+
+export function getPlanStepReviewState(
+  agentId: string,
   planId: string,
-  version: number,
-  stepId: string,
-): string {
-  return `${planId}:v${version}:${stepId}`;
+  step: PlanStep,
+): PlanStepReviewState {
+  const saved =
+    state.reviewedPlanStepsByAgent[agentId]?.[
+      planStepReviewKey(planId, step.id)
+    ];
+  if (!saved) return 'unreviewed';
+  return saved === planStepFingerprint(step) ? 'reviewed' : 'changed';
 }
 
 export function isPlanStepReviewed(
   agentId: string,
   planId: string,
-  version: number,
-  stepId: string,
+  step: PlanStep,
 ): boolean {
-  const key = planStepReviewKey(planId, version, stepId);
-  return Boolean(state.reviewedPlanStepsByAgent[agentId]?.[key]);
+  return getPlanStepReviewState(agentId, planId, step) === 'reviewed';
 }
 
 export function togglePlanStepReviewed(
   agentId: string,
   planId: string,
-  version: number,
-  stepId: string,
+  step: PlanStep,
 ): void {
-  const key = planStepReviewKey(planId, version, stepId);
-  const current = isPlanStepReviewed(agentId, planId, version, stepId);
+  const key = planStepReviewKey(planId, step.id);
+  const current = isPlanStepReviewed(agentId, planId, step);
   if (current) {
     if (!state.reviewedPlanStepsByAgent[agentId]) return;
     setState(
@@ -434,44 +592,53 @@ export function togglePlanStepReviewed(
     );
     return;
   }
+  const sig = planStepFingerprint(step);
   if (!state.reviewedPlanStepsByAgent[agentId]) {
-    setState('reviewedPlanStepsByAgent', agentId, { [key]: true });
+    setState('reviewedPlanStepsByAgent', agentId, { [key]: sig });
     return;
   }
-  setState('reviewedPlanStepsByAgent', agentId, key, true);
+  setState('reviewedPlanStepsByAgent', agentId, key, sig);
 }
 
-export function setAllPlanStepsReviewed(
+function planRiskKey(planId: string, idx: number): string {
+  return `${planId}:${idx}`;
+}
+
+export function isPlanRiskAcknowledged(
   agentId: string,
   planId: string,
-  version: number,
-  stepIds: string[],
-  reviewed: boolean,
+  idx: number,
+  riskText: string,
+): boolean {
+  const saved =
+    state.acknowledgedPlanRisksByAgent[agentId]?.[planRiskKey(planId, idx)];
+  return Boolean(saved && saved === computeContentHash(riskText));
+}
+
+export function togglePlanRiskAcknowledged(
+  agentId: string,
+  planId: string,
+  idx: number,
+  riskText: string,
 ): void {
-  if (stepIds.length === 0) return;
-  if (!state.reviewedPlanStepsByAgent[agentId]) {
-    if (!reviewed) return;
-    const initial: Record<string, true> = {};
-    for (const stepId of stepIds) {
-      initial[planStepReviewKey(planId, version, stepId)] = true;
-    }
-    setState('reviewedPlanStepsByAgent', agentId, initial);
+  const key = planRiskKey(planId, idx);
+  if (isPlanRiskAcknowledged(agentId, planId, idx, riskText)) {
+    if (!state.acknowledgedPlanRisksByAgent[agentId]) return;
+    setState(
+      'acknowledgedPlanRisksByAgent',
+      agentId,
+      produce((map) => {
+        delete map[key];
+      }),
+    );
     return;
   }
-  setState(
-    'reviewedPlanStepsByAgent',
-    agentId,
-    produce((map) => {
-      for (const stepId of stepIds) {
-        const key = planStepReviewKey(planId, version, stepId);
-        if (reviewed) {
-          map[key] = true;
-        } else {
-          delete map[key];
-        }
-      }
-    }),
-  );
+  const sig = computeContentHash(riskText);
+  if (!state.acknowledgedPlanRisksByAgent[agentId]) {
+    setState('acknowledgedPlanRisksByAgent', agentId, { [key]: sig });
+    return;
+  }
+  setState('acknowledgedPlanRisksByAgent', agentId, key, sig);
 }
 
 function syncTargetStatsFromDiff(agentId: string): void {
@@ -658,11 +825,16 @@ function connectEventStream(): void {
     setState('plansByAgent', ev.agentId, ev.payload);
     setState('planPendingByAgent', ev.agentId, false);
     if (
-      ev.agentId === activeAgentId() &&
       ev.payload.status === 'draft' &&
       (!prev || ev.payload.version > prev.version)
     ) {
-      setReviewTab('plan');
+      if (ev.agentId === activeAgentId()) {
+        setReviewTab('plan');
+      }
+      setState('terminalBannerByAgent', ev.agentId, {
+        tab: 'plan',
+        text: `Plan v${ev.payload.version} ready for review`,
+      });
     }
     announce(`Plan v${ev.payload.version} updated`);
   });
@@ -678,10 +850,16 @@ function connectEventStream(): void {
       (i) => i.status === 'open' && !prevOpenIds.has(i.id),
     );
     setState('issuesByAgent', ev.agentId, ev.payload);
-    if (ev.agentId === activeAgentId() && hasNewOpen) {
-      setReviewTab('issues');
-    }
     const openCount = ev.payload.filter((i) => i.status === 'open').length;
+    if (hasNewOpen) {
+      if (ev.agentId === activeAgentId()) {
+        setReviewTab('issues');
+      }
+      setState('terminalBannerByAgent', ev.agentId, {
+        tab: 'issues',
+        text: `${openCount} finding${openCount === 1 ? '' : 's'} posted`,
+      });
+    }
     announce(`Issues updated: ${openCount} open`);
   });
 
@@ -924,7 +1102,11 @@ function removeAgentLocalState(id: string): void {
   setState('planPendingByAgent', produce((m) => { delete m[id]; }));
   setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
   setState('reviewedPlanStepsByAgent', produce((m) => { delete m[id]; }));
+  setState('acknowledgedPlanRisksByAgent', produce((m) => { delete m[id]; }));
   setState('viewedFilesByAgent', produce((m) => { delete m[id]; }));
+  setState('autonomyModeByAgent', produce((m) => { delete m[id]; }));
+  setState('terminalBannerByAgent', produce((m) => { delete m[id]; }));
+  terminalTailByAgent.delete(id);
   setState('terminalBuffers', produce((m) => { delete m[id]; }));
   setState('terminalEpochByAgent', produce((m) => { delete m[id]; }));
 
@@ -1046,23 +1228,15 @@ export function queueIssueAsComment(issue: ReviewIssue): void {
 export async function fixIssuesNow(
   agentId: string,
   issueIds: string[],
+  promptOverride?: string,
 ): Promise<void> {
   const issues = (state.issuesByAgent[agentId] ?? []).filter(
     (i) => issueIds.includes(i.id) && i.status === 'open',
   );
   if (issues.length === 0) return;
 
-  const items: FeedbackItem[] = issues.map((issue) => ({
-    source: 'local_diff',
-    targetId: issue.targetId,
-    targetName: issue.targetName,
-    filePath: issue.filePath,
-    lineNumber: issue.lineNumber,
-    codeSnippet: issue.suggestion,
-    body: `[${issue.severity.toUpperCase()}] ${issue.title} — ${issue.detail}`,
-  }));
-
-  await dispatchFeedbackToAgent(agentId, items, issues);
+  const items = issuesToFeedbackItems(issues);
+  await dispatchFeedbackToAgent(agentId, items, issues, promptOverride);
 }
 
 export function jumpToDiffLocation(
@@ -1197,10 +1371,15 @@ async function dispatchFeedbackToAgent(
   agentId: string,
   items: FeedbackItem[],
   explicitIssues?: ReviewIssue[],
+  promptOverride?: string,
 ): Promise<void> {
   if (items.length === 0) return;
 
-  const { formattedPrompt, injected } = await api.sendFeedback(agentId, items);
+  const { formattedPrompt, injected } = await api.sendFeedback(
+    agentId,
+    items,
+    promptOverride,
+  );
   if (!hasAgent(agentId)) return;
 
   setAgentStatus(
@@ -1457,6 +1636,13 @@ export async function restartAgentSession(
         target.statusDetail = updated.statusDetail;
       }),
     );
+    terminalTailByAgent.delete(agentId);
+    setState(
+      'autonomyModeByAgent',
+      produce((m) => {
+        delete m[agentId];
+      }),
+    );
     setState('terminalEpochByAgent', agentId, (n) => (n ?? 0) + 1);
   } catch (err) {
     console.warn('Restart session failed:', err);
@@ -1492,9 +1678,13 @@ export {
   setReviewWidth,
   newAgentModalOpen,
   setNewAgentModalOpen,
+  shortcutsModalOpen,
+  setShortcutsModalOpen,
   theme,
   statusAnnouncement,
   activeAgent,
+  activeAutonomyMode,
+  activeTerminalBanner,
   activeDiffs,
   activePlan,
   activePlanNotes,

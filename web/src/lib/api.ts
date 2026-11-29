@@ -71,6 +71,7 @@ interface HarborAPI {
   sendFeedback(
     agentId: string,
     items: FeedbackItem[],
+    prompt?: string,
   ): Promise<{ formattedPrompt: string; injected?: boolean }>;
 }
 
@@ -297,9 +298,9 @@ const mockApi: HarborAPI = {
     };
   },
 
-  async sendFeedback(_agentId, items) {
+  async sendFeedback(_agentId, items, prompt) {
     return {
-      formattedPrompt: formatFeedbackPrompt(items),
+      formattedPrompt: prompt?.trim() || formatFeedbackPrompt(items),
     };
   },
 };
@@ -461,12 +462,12 @@ const httpApi: HarborAPI = {
     );
   },
 
-  sendFeedback(agentId, items) {
+  sendFeedback(agentId, items, prompt) {
     return jsonRequest<{ formattedPrompt: string; injected?: boolean }>(
       `/api/agents/${encodeURIComponent(agentId)}/feedback`,
       {
         method: 'POST',
-        body: JSON.stringify({ items }),
+        body: JSON.stringify({ items, prompt }),
       },
     );
   },
