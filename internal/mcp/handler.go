@@ -18,11 +18,11 @@ import (
 const (
 	protocolVersionDefault = "2025-03-26"
 	maxMCPBodyBytes        = 2 << 20
-	harborMCPInstructions  = `You are running inside Harbor. Harbor's MCP tools may be deferred — use ToolSearch (e.g. "select:mcp__harbor__harbor_submit_plan") to load them before calling:
+	harborMCPInstructions  = `You are running inside Harbor. Harbor's MCP tools may be deferred — use ToolSearch (e.g. "select:mcp__harbor__harbor_submit_plan" or "select:mcp__harbor__harbor_raise_issues") to load them before calling:
 - Whenever the user asks you to plan, design, outline, or architect a task (or before exiting Plan Mode), summarize your plan into crisp, easy-to-scan pointers and call mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
 - After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
+- Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, load and call mcp__harbor__harbor_raise_issues with structured findings ranked critical | high | medium | low. For GitHub PR reviews, populate the top-level pr object (repo, number, url, headSha) and repo-relative filePath + exact diff lineNumber on each issue; keep your terminal reply brief pointing to Harbor's Issues tab.
 - As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
-- Report structured code review findings via mcp__harbor__harbor_raise_issues.
 - Whenever you create a git worktree or modify files via Bash, call mcp__harbor__harbor_report_changes with the modified paths.`
 )
 
@@ -305,13 +305,15 @@ func (h *Handler) toolUpdatePlanStep(agent model.Agent, rawArgs json.RawMessage)
 
 func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	var args struct {
-		Issues []model.ReviewIssue `json:"issues"`
+		PR     *model.PRReviewContext `json:"pr"`
+		Issues []model.ReviewIssue    `json:"issues"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return fmt.Sprintf("invalid issues arguments: %v", err), true
 	}
 
-	saved, err := h.store.UpsertIssues(agent.ID, args.Issues)
+	issues := model.ApplyPRContextToIssues(args.PR, args.Issues)
+	saved, err := h.store.UpsertIssues(agent.ID, issues)
 	if err != nil {
 		return fmt.Sprintf("failed to raise issues: %v", err), true
 	}
@@ -435,23 +437,40 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_raise_issues",
-			Description: "Publish structured code review findings to Harbor's Issues tab and inline diff view.",
+			Description: "Publish structured review findings (critical/high/medium/low) to Harbor's Issues tab and inline diff view whenever asked to review code, changes, or a GitHub PR.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"pr": map[string]any{
+						"type":        "object",
+						"description": "Optional GitHub PR metadata when reviewing a PR (populates inline GitHub comment targets).",
+						"properties": map[string]any{
+							"repo":    map[string]any{"type": "string", "description": "GitHub owner/repo (e.g. acme/api)."},
+							"number":  map[string]any{"type": "integer", "description": "Pull request number."},
+							"url":     map[string]any{"type": "string", "description": "Full GitHub pull request URL."},
+							"headSha": map[string]any{"type": "string", "description": "Head commit SHA of the PR."},
+						},
+					},
 					"issues": map[string]any{
 						"type": "array",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
 								"targetName": map[string]any{"type": "string"},
-								"filePath":   map[string]any{"type": "string"},
-								"lineNumber": map[string]any{"type": "integer"},
-								"severity":   map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
-								"category":   map[string]any{"type": "string"},
+								"filePath":   map[string]any{"type": "string", "description": "Repo-relative file path (e.g. internal/auth/refresh.go)."},
+								"lineNumber": map[string]any{"type": "integer", "description": "Diff line number (or start line of a multi-line range)."},
+								"endLine":    map[string]any{"type": "integer", "description": "Optional inclusive end line for multi-line comments."},
+								"diffSide":   map[string]any{"type": "string", "enum": []string{"RIGHT", "LEFT"}, "description": "PR diff side (default RIGHT)."},
+								"severity":   map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low"}},
+								"category":   map[string]any{"type": "string", "enum": []string{"bug", "security", "race", "edge-case", "perf", "quality"}},
 								"title":      map[string]any{"type": "string"},
 								"detail":     map[string]any{"type": "string"},
-								"suggestion": map[string]any{"type": "string"},
+								"suggestion": map[string]any{"type": "string", "description": "Optional replacement code snippet or concrete fix."},
+								"prComment":  map[string]any{"type": "string", "description": "Optional pre-drafted concise markdown comment ready to post on a GitHub PR."},
+								"prRepo":     map[string]any{"type": "string"},
+								"prNumber":   map[string]any{"type": "integer"},
+								"prUrl":      map[string]any{"type": "string"},
+								"commitSha":  map[string]any{"type": "string"},
 							},
 							"required": []string{"filePath", "lineNumber", "severity", "title", "detail"},
 						},

@@ -593,9 +593,24 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 	}
 
 	agent := s.snap.Agents[idx]
-	existingStatusByID := make(map[string]model.IssueStatus)
+	type prevIssueState struct {
+		status     model.IssueStatus
+		commentID  int64
+		commentURL string
+	}
+	existingByID := make(map[string]prevIssueState, len(s.snap.Issues[agentID]))
+	existingByKey := make(map[string]prevIssueState, len(s.snap.Issues[agentID]))
+	issueKey := func(iss model.ReviewIssue) string {
+		return fmt.Sprintf("%s|%d|%s|%d|%s", iss.PRRepo, iss.PRNumber, iss.FilePath, iss.LineNumber, strings.ToLower(strings.TrimSpace(iss.Title)))
+	}
 	for _, old := range s.snap.Issues[agentID] {
-		existingStatusByID[old.ID] = old.Status
+		st := prevIssueState{
+			status:     old.Status,
+			commentID:  old.GitHubCommentID,
+			commentURL: old.GitHubCommentURL,
+		}
+		existingByID[old.ID] = st
+		existingByKey[issueKey(old)] = st
 	}
 
 	resolved := make([]model.ReviewIssue, 0, len(incoming))
@@ -615,6 +630,17 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 			iss.ID = fmt.Sprintf("iss-%s-%d", shortRand(), i+1)
 		}
 		iss.AgentID = agentID
+		iss.PRRepo, iss.PRNumber, iss.PRURL = model.NormalizePRContext(iss.PRRepo, iss.PRNumber, iss.PRURL)
+		if iss.EndLine <= iss.LineNumber {
+			iss.EndLine = 0
+		}
+		if iss.DiffSide != "" {
+			if strings.EqualFold(strings.TrimSpace(iss.DiffSide), "LEFT") {
+				iss.DiffSide = "LEFT"
+			} else {
+				iss.DiffSide = "RIGHT"
+			}
+		}
 		if iss.TargetID == "" {
 			for _, tgt := range agent.Targets {
 				if tgt.Name == iss.TargetName {
@@ -632,8 +658,20 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 		if iss.Category == "" {
 			iss.Category = "bug"
 		}
-		if prevStatus, ok := existingStatusByID[iss.ID]; ok && prevStatus != model.IssueStatusOpen {
-			iss.Status = prevStatus
+		prev, hasPrev := existingByID[iss.ID]
+		if !hasPrev {
+			prev, hasPrev = existingByKey[issueKey(iss)]
+		}
+		if hasPrev {
+			if prev.status != model.IssueStatusOpen {
+				iss.Status = prev.status
+			} else if iss.Status == "" {
+				iss.Status = model.IssueStatusOpen
+			}
+			if iss.GitHubCommentID == 0 && prev.commentID != 0 {
+				iss.GitHubCommentID = prev.commentID
+				iss.GitHubCommentURL = prev.commentURL
+			}
 		} else if iss.Status == "" {
 			iss.Status = model.IssueStatusOpen
 		}
@@ -643,11 +681,52 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 		resolved = append(resolved, iss)
 	}
 
+	slices.SortStableFunc(resolved, func(a, b model.ReviewIssue) int {
+		if rA, rB := model.IssueSeverityRank(a.Severity), model.IssueSeverityRank(b.Severity); rA != rB {
+			return rA - rB
+		}
+		if c := strings.Compare(a.FilePath, b.FilePath); c != 0 {
+			return c
+		}
+		return a.LineNumber - b.LineNumber
+	})
+
 	s.snap.Issues[agentID] = resolved
 	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
 	return cloneIssues(resolved), nil
+}
+
+func (s *Store) RecordIssuesGitHubComment(agentID string, issueIDs []string, commentID int64, commentURL string) ([]model.ReviewIssue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+	want := make(map[string]struct{}, len(issueIDs))
+	for _, id := range issueIDs {
+		want[id] = struct{}{}
+	}
+	issues := s.snap.Issues[agentID]
+	matched := 0
+	trimmedURL := strings.TrimSpace(commentURL)
+	for i := range issues {
+		if _, ok := want[issues[i].ID]; ok {
+			issues[i].GitHubCommentID = commentID
+			issues[i].GitHubCommentURL = trimmedURL
+			matched++
+		}
+	}
+	if matched == 0 {
+		return nil, ErrNotFound
+	}
+
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	return cloneIssues(issues), nil
 }
 
 func (s *Store) UpdateIssueStatus(agentID, issueID string, status model.IssueStatus) (model.ReviewIssue, error) {

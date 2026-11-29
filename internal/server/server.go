@@ -79,8 +79,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/agents/{id}/issues", s.handleGetIssues)
 	s.mux.HandleFunc("POST /api/agents/{id}/issues", s.handleRaiseIssues)
 	s.mux.HandleFunc("PATCH /api/agents/{id}/issues/{issueId}", s.handleUpdateIssueStatus)
+	s.mux.HandleFunc("POST /api/agents/{id}/issues/github-review", s.handlePostIssuesGitHubReview)
+	s.mux.HandleFunc("POST /api/agents/{id}/issues/{issueId}/github-comment", s.handlePostIssueGitHubComment)
 
-	s.mux.HandleFunc("POST /api/agents/{id}/review", s.handleRunCodeReview)
 	s.mux.HandleFunc("POST /api/agents/{id}/feedback", s.handleSendFeedback)
 	s.mux.HandleFunc("GET /api/agents/{id}/prs", s.handleGetPRs)
 	s.mux.HandleFunc("POST /api/hooks/{id}", s.handleHook)

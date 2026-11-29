@@ -752,7 +752,7 @@ func TestValidationAndClaudeHookPayloads(t *testing.T) {
 		t.Fatalf("invalid step status = %d, want 400", rec.Code)
 	}
 	if rec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/issues", model.RaiseIssuesInput{
-		Issues: []model.ReviewIssue{{Title: "Bad sev", Severity: "critical"}},
+		Issues: []model.ReviewIssue{{Title: "Bad sev", Severity: "blocker"}},
 	}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid issue severity = %d, want 400", rec.Code)
 	}
@@ -951,5 +951,110 @@ func TestTerminalWebSocketFeedbackAndRestart(t *testing.T) {
 	}
 	if freshAgent.ClaudeSessionID != "" || freshAgent.StatusDetail != "Fresh session started" {
 		t.Fatalf("expected cleared claudeSessionId and 'Fresh session started', got %+v", freshAgent)
+	}
+}
+
+func TestReviewHookAndGitHubCommentValidation(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	agent, err := st.CreateAgent(model.CreateAgentInput{Name: "review-agent"})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// Review prompt injects HARBOR REVIEW REMINDER.
+	revHook := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"prompt":          "review https://github.com/acme/api/pull/412 for security issues",
+	})
+	if revHook.Code != http.StatusOK {
+		t.Fatalf("review hook status = %d", revHook.Code)
+	}
+	if !strings.Contains(revHook.Body.String(), "mcp__harbor__harbor_raise_issues") {
+		t.Fatalf("expected harbor_raise_issues hint, got: %s", revHook.Body.String())
+	}
+
+	// Fix prompt should NOT trigger review hint.
+	fixHook := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"prompt":          "please address these review notes on main.go",
+	})
+	if strings.Contains(fixHook.Body.String(), "hookSpecificOutput") {
+		t.Fatalf("expected silent {} for feedback prompt, got: %s", fixHook.Body.String())
+	}
+
+	// Raise issues with top-level PR + critical severity -> sorted critical first.
+	raiseRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/issues", model.RaiseIssuesInput{
+		PR: &model.PRReviewContext{
+			URL: "https://github.com/acme/api/pull/412",
+		},
+		Issues: []model.ReviewIssue{
+			{
+				ID:         "iss-low",
+				FilePath:   "z.go",
+				LineNumber: 5,
+				Severity:   model.SeverityLow,
+				Title:      "Low nit",
+				Detail:     "Nit detail",
+			},
+			{
+				ID:         "iss-crit",
+				FilePath:   "auth.go",
+				LineNumber: 12,
+				Severity:   model.SeverityCritical,
+				Category:   "security",
+				Title:      "Auth bypass",
+				Detail:     "Missing signature verification",
+			},
+		},
+	})
+	if raiseRec.Code != http.StatusOK {
+		t.Fatalf("raise issues = %d, body = %s", raiseRec.Code, raiseRec.Body.String())
+	}
+	var raised []model.ReviewIssue
+	if err := json.Unmarshal(raiseRec.Body.Bytes(), &raised); err != nil {
+		t.Fatalf("unmarshal raised: %v", err)
+	}
+	if len(raised) != 2 || raised[0].ID != "iss-crit" || raised[0].PRRepo != "acme/api" || raised[0].PRNumber != 412 {
+		t.Fatalf("expected sorted critical PR issue first, got %+v", raised)
+	}
+
+	// Batch review validates event enum cleanly without invoking gh.
+	badEvent := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/issues/github-review", map[string]any{
+		"issueIds": []string{"iss-crit"},
+		"event":    "APPROVE",
+	})
+	if badEvent.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid event, got %d (%s)", badEvent.Code, badEvent.Body.String())
+	}
+
+	// Verify code vs prose suggestion formatting for PR comments.
+	codeBody := defaultIssuePRComment(model.ReviewIssue{
+		Severity:   model.SeverityHigh,
+		Title:      "Nil deref",
+		Detail:     "Missing check.",
+		Suggestion: "if tok == nil {\n\treturn err\n}",
+	})
+	if !strings.Contains(codeBody, "```suggestion\n") {
+		t.Fatalf("expected code suggestion block, got: %s", codeBody)
+	}
+	proseBody := defaultIssuePRComment(model.ReviewIssue{
+		Severity:   model.SeverityMedium,
+		Title:      "CSV injection",
+		Detail:     "Escape cells.",
+		Suggestion: "Run text cells through the leading-quote escaper before serializing.",
+	})
+	if strings.Contains(proseBody, "```suggestion") || !strings.Contains(proseBody, "**Suggested fix:**") {
+		t.Fatalf("expected prose fix text without code fence, got: %s", proseBody)
+	}
+
+	// Verify batch RecordIssuesGitHubComment updates multiple issues cleanly.
+	updatedIssues, err := st.RecordIssuesGitHubComment(agent.ID, []string{"iss-crit", "iss-low"}, 8801, "https://github.com/acme/api/pull/412#pullrequestreview-8801")
+	if err != nil {
+		t.Fatalf("RecordIssuesGitHubComment: %v", err)
+	}
+	for _, iss := range updatedIssues {
+		if iss.GitHubCommentID != 8801 || iss.GitHubCommentURL != "https://github.com/acme/api/pull/412#pullrequestreview-8801" {
+			t.Fatalf("expected updated GitHub comment metadata on %s, got %+v", iss.ID, iss)
+		}
 	}
 }

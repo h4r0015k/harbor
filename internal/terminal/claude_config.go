@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-const HarborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tools instead of dumping long reports into terminal output (if any Harbor MCP tool is deferred, load it first with ToolSearch, e.g. "select:mcp__harbor__harbor_submit_plan"):
+const HarborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tools instead of dumping long reports into terminal output (if any Harbor MCP tool is deferred, load it first with ToolSearch, e.g. "select:mcp__harbor__harbor_submit_plan" or "select:mcp__harbor__harbor_raise_issues"):
 - Whenever the user asks you to plan, design, or outline a task—or before exiting Plan Mode—summarize your plan into crisp, easy-to-scan pointers and publish it via mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
 - After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
+- Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, publish your findings via mcp__harbor__harbor_raise_issues ranked with critical | high | medium | low severities; when reviewing a GitHub PR, pass pr: { repo, number, url, headSha } and repo-relative filePath + exact diff lineNumber (plus optional prComment) so findings can be posted inline to GitHub. Keep your terminal reply brief pointing to Harbor's Issues tab.
 - As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
-- Report structured code review findings via mcp__harbor__harbor_raise_issues.
 - File edits made with Edit/Write tools are tracked automatically; whenever you create a git worktree or modify files via Bash/shell commands (inside or outside your working directory), call mcp__harbor__harbor_report_changes with the modified file or worktree paths so Harbor attributes them to this session's Changes panel.`
 
 type mcpConfigFile struct {

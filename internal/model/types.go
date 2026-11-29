@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -129,13 +130,29 @@ type DiffFile struct {
 type IssueSeverity string
 
 const (
-	SeverityHigh   IssueSeverity = "high"
-	SeverityMedium IssueSeverity = "medium"
-	SeverityLow    IssueSeverity = "low"
+	SeverityCritical IssueSeverity = "critical"
+	SeverityHigh     IssueSeverity = "high"
+	SeverityMedium   IssueSeverity = "medium"
+	SeverityLow      IssueSeverity = "low"
 )
 
 func ValidIssueSeverity(s IssueSeverity) bool {
-	return s == SeverityHigh || s == SeverityMedium || s == SeverityLow
+	return s == SeverityCritical || s == SeverityHigh || s == SeverityMedium || s == SeverityLow
+}
+
+func IssueSeverityRank(s IssueSeverity) int {
+	switch s {
+	case SeverityCritical:
+		return 0
+	case SeverityHigh:
+		return 1
+	case SeverityMedium:
+		return 2
+	case SeverityLow:
+		return 3
+	default:
+		return 4
+	}
 }
 
 type IssueStatus string
@@ -150,20 +167,106 @@ func ValidIssueStatus(s IssueStatus) bool {
 	return s == IssueStatusOpen || s == IssueStatusFixed || s == IssueStatusDismissed
 }
 
+type PRReviewContext struct {
+	Repo    string `json:"repo,omitempty"`
+	Number  int    `json:"number,omitempty"`
+	URL     string `json:"url,omitempty"`
+	HeadSHA string `json:"headSha,omitempty"`
+}
+
+// ParseGitHubPRURL extracts "owner/repo" and PR number from a GitHub pull request URL.
+func ParseGitHubPRURL(raw string) (string, int, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", 0, false
+	}
+	trimmed = strings.SplitN(trimmed, "?", 2)[0]
+	trimmed = strings.SplitN(trimmed, "#", 2)[0]
+	for _, prefix := range []string{"https://github.com/", "http://github.com/"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			trimmed = strings.TrimPrefix(trimmed, prefix)
+			break
+		}
+	}
+	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
+	if len(parts) < 4 || parts[2] != "pull" {
+		return "", 0, false
+	}
+	owner, repo := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	num, err := strconv.Atoi(parts[3])
+	if owner == "" || repo == "" || err != nil || num <= 0 {
+		return "", 0, false
+	}
+	return owner + "/" + repo, num, true
+}
+
+// NormalizePRContext fills missing repo/number/url fields consistently from either PRRepo+PRNumber or PRURL.
+func NormalizePRContext(repo string, number int, prURL string) (string, int, string) {
+	repo = strings.TrimSpace(repo)
+	prURL = strings.TrimSpace(prURL)
+	if parsedRepo, parsedNum, ok := ParseGitHubPRURL(prURL); ok {
+		if repo == "" {
+			repo = parsedRepo
+		}
+		if number <= 0 {
+			number = parsedNum
+		}
+	}
+	if prURL == "" && repo != "" && number > 0 {
+		prURL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+	}
+	return repo, number, prURL
+}
+
+// ApplyPRContextToIssues propagates top-level PR metadata onto issues missing per-issue PR fields.
+func ApplyPRContextToIssues(pr *PRReviewContext, issues []ReviewIssue) []ReviewIssue {
+	if pr == nil || len(issues) == 0 {
+		return issues
+	}
+	baseRepo, baseNum, baseURL := NormalizePRContext(pr.Repo, pr.Number, pr.URL)
+	baseSHA := strings.TrimSpace(pr.HeadSHA)
+	out := make([]ReviewIssue, len(issues))
+	copy(out, issues)
+	for i := range out {
+		if out[i].PRRepo == "" && baseRepo != "" {
+			out[i].PRRepo = baseRepo
+		}
+		if out[i].PRNumber <= 0 && baseNum > 0 {
+			out[i].PRNumber = baseNum
+		}
+		if out[i].PRURL == "" && baseURL != "" {
+			out[i].PRURL = baseURL
+		}
+		if out[i].CommitSHA == "" && baseSHA != "" {
+			out[i].CommitSHA = baseSHA
+		}
+	}
+	return out
+}
+
 type ReviewIssue struct {
-	ID         string        `json:"id"`
-	AgentID    string        `json:"agentId"`
-	TargetID   string        `json:"targetId"`
-	TargetName string        `json:"targetName"`
-	FilePath   string        `json:"filePath"`
-	LineNumber int           `json:"lineNumber"`
-	Severity   IssueSeverity `json:"severity"`
-	Category   string        `json:"category"`
-	Title      string        `json:"title"`
-	Detail     string        `json:"detail"`
-	Suggestion string        `json:"suggestion,omitempty"`
-	Status     IssueStatus   `json:"status"`
-	CreatedAt  string        `json:"createdAt"`
+	ID               string        `json:"id"`
+	AgentID          string        `json:"agentId"`
+	TargetID         string        `json:"targetId"`
+	TargetName       string        `json:"targetName"`
+	FilePath         string        `json:"filePath"`
+	LineNumber       int           `json:"lineNumber"`
+	EndLine          int           `json:"endLine,omitempty"`
+	DiffSide         string        `json:"diffSide,omitempty"`
+	Severity         IssueSeverity `json:"severity"`
+	Category         string        `json:"category"`
+	Title            string        `json:"title"`
+	Detail           string        `json:"detail"`
+	Suggestion       string        `json:"suggestion,omitempty"`
+	PRComment        string        `json:"prComment,omitempty"`
+	PRRepo           string        `json:"prRepo,omitempty"`
+	PRNumber         int           `json:"prNumber,omitempty"`
+	PRURL            string        `json:"prUrl,omitempty"`
+	CommitSHA        string        `json:"commitSha,omitempty"`
+	GitHubCommentID  int64         `json:"githubCommentId,omitempty"`
+	GitHubCommentURL string        `json:"githubCommentUrl,omitempty"`
+	Status           IssueStatus   `json:"status"`
+	CreatedAt        string        `json:"createdAt"`
 }
 
 type CICheck struct {
@@ -305,7 +408,8 @@ type UpdateIssueStatusInput struct {
 }
 
 type RaiseIssuesInput struct {
-	Issues []ReviewIssue `json:"issues"`
+	PR     *PRReviewContext `json:"pr,omitempty"`
+	Issues []ReviewIssue    `json:"issues"`
 }
 
 func FormatFeedbackPrompt(items []FeedbackItem) string {

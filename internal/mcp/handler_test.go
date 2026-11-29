@@ -191,11 +191,22 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		"params": map[string]any{
 			"name": "harbor_raise_issues",
 			"arguments": map[string]any{
+				"pr": map[string]any{
+					"url":     "https://github.com/acme/repo/pull/412",
+					"headSha": "abc1234",
+				},
 				"issues": []map[string]any{
+					{
+						"filePath":   "z_low.go",
+						"lineNumber": 9,
+						"severity":   "low",
+						"title":      "Minor naming",
+						"detail":     "Consider clearer name",
+					},
 					{
 						"filePath":   "service.go",
 						"lineNumber": 1,
-						"severity":   "high",
+						"severity":   "critical",
 						"title":      "Check error",
 						"detail":     "Missing check",
 					},
@@ -204,7 +215,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		},
 	})
 	issues, err := st.GetIssues(agent.ID)
-	if err != nil || len(issues) != 1 || issues[0].Severity != model.SeverityHigh {
-		t.Fatalf("unexpected issues: %+v err=%v", issues, err)
+	if err != nil || len(issues) != 2 || issues[0].Severity != model.SeverityCritical || issues[0].PRRepo != "acme/repo" || issues[0].PRNumber != 412 || issues[0].CommitSHA != "abc1234" {
+		t.Fatalf("unexpected issues ordering/PR propagation: %+v err=%v", issues, err)
 	}
 }
