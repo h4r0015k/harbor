@@ -1224,3 +1224,97 @@ func TestPlanHistoryAndApprovalSync(t *testing.T) {
 		t.Fatalf("expected history len=1 after in-place v2 update, got %d", len(history2))
 	}
 }
+
+func TestCORSAndPrivateNetworkAccess(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// 1. Preflight OPTIONS with Private Network Access header from GitHub Pages origin.
+	reqOpt, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/agents", nil)
+	if err != nil {
+		t.Fatalf("NewRequest OPTIONS: %v", err)
+	}
+	reqOpt.Header.Set("Origin", "https://h4r0015k.github.io")
+	reqOpt.Header.Set("Access-Control-Request-Private-Network", "true")
+
+	resOpt, err := http.DefaultClient.Do(reqOpt)
+	if err != nil {
+		t.Fatalf("Do OPTIONS: %v", err)
+	}
+	resOpt.Body.Close()
+	if resOpt.StatusCode != http.StatusNoContent {
+		t.Fatalf("OPTIONS status = %d, want 204", resOpt.StatusCode)
+	}
+	if got := resOpt.Header.Get("Access-Control-Allow-Origin"); got != "https://h4r0015k.github.io" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want https://h4r0015k.github.io", got)
+	}
+	if got := resOpt.Header.Get("Access-Control-Allow-Private-Network"); got != "true" {
+		t.Fatalf("Access-Control-Allow-Private-Network = %q, want true", got)
+	}
+	if got := resOpt.Header.Get("Access-Control-Max-Age"); got != "600" {
+		t.Fatalf("Access-Control-Max-Age = %q, want 600", got)
+	}
+
+	// 2. GET /api/health from GitHub Pages origin.
+	reqGet, err := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatalf("NewRequest GET: %v", err)
+	}
+	reqGet.Header.Set("Origin", "https://h4r0015k.github.io")
+	resGet, err := http.DefaultClient.Do(reqGet)
+	if err != nil {
+		t.Fatalf("Do GET: %v", err)
+	}
+	resGet.Body.Close()
+	if resGet.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/health status = %d, want 200", resGet.StatusCode)
+	}
+	if got := resGet.Header.Get("Access-Control-Allow-Origin"); got != "https://h4r0015k.github.io" {
+		t.Fatalf("GET Access-Control-Allow-Origin = %q, want https://h4r0015k.github.io", got)
+	}
+
+	// 3. Untrusted origin or origin containing path must not receive Access-Control-Allow-Origin.
+	for _, badOrigin := range []string{"https://evil.example.com", "https://h4r0015k.github.io/evil"} {
+		reqEvil, err := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+		if err != nil {
+			t.Fatalf("NewRequest evil GET: %v", err)
+		}
+		reqEvil.Header.Set("Origin", badOrigin)
+		resEvil, err := http.DefaultClient.Do(reqEvil)
+		if err != nil {
+			t.Fatalf("Do evil GET: %v", err)
+		}
+		resEvil.Body.Close()
+		if got := resEvil.Header.Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("expected empty Access-Control-Allow-Origin for %q, got %q", badOrigin, got)
+		}
+	}
+
+	// 4. Custom HARBOR_ALLOWED_ORIGINS is honored for HTTP CORS and WS OriginPatterns.
+	t.Setenv("HARBOR_ALLOWED_ORIGINS", "https://preview.example.dev")
+	reqCustom, err := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatalf("NewRequest custom GET: %v", err)
+	}
+	reqCustom.Header.Set("Origin", "https://preview.example.dev")
+	resCustom, err := http.DefaultClient.Do(reqCustom)
+	if err != nil {
+		t.Fatalf("Do custom GET: %v", err)
+	}
+	resCustom.Body.Close()
+	if got := resCustom.Header.Get("Access-Control-Allow-Origin"); got != "https://preview.example.dev" {
+		t.Fatalf("custom Access-Control-Allow-Origin = %q, want https://preview.example.dev", got)
+	}
+	patterns := wsOriginPatterns()
+	foundWS := false
+	for _, p := range patterns {
+		if p == "preview.example.dev" {
+			foundWS = true
+			break
+		}
+	}
+	if !foundWS {
+		t.Fatalf("expected preview.example.dev in wsOriginPatterns(), got %v", patterns)
+	}
+}

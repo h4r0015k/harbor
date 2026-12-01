@@ -100,6 +100,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	start := time.Now()
+	if applyCORS(w, r) {
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 	if r.URL.Path != "/api/events" && r.URL.Path != "/api/health" && !strings.HasPrefix(r.URL.Path, "/ws/") {
 		log.Printf("%s %s (%s)", r.Method, r.URL.Path, time.Since(start).Round(time.Microsecond))
