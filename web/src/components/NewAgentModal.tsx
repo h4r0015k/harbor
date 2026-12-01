@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
-import { USE_MOCK_API, api } from '../lib/api';
+import { api, isMockMode } from '../lib/api';
 import { fileBaseName } from '../lib/format';
 import {
   activeAgent,
@@ -351,7 +351,7 @@ export function NewAgentModal() {
   );
 
   const invalidExtraRow = createMemo(() => {
-    if (USE_MOCK_API) return false;
+    if (isMockMode()) return false;
     return extraDirs().some(
       (row) => row.path.trim() !== '' && row.info && (!row.info.exists || !row.info.isDir),
     );
@@ -361,7 +361,7 @@ export function NewAgentModal() {
     if (submitting()) return false;
     const trimmedCwd = cwd().trim();
     if (!trimmedCwd) return false;
-    if (!USE_MOCK_API) {
+    if (!isMockMode()) {
       const info = currentInfo();
       if (info && (!info.exists || !info.isDir)) return false;
       if (invalidExtraRow()) return false;

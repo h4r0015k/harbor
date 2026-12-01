@@ -793,6 +793,76 @@ export function applyFeedbackToDiff(
   });
 }
 
+export const INITIAL_PLAN_HISTORY: Record<string, AgentPlan[]> = {
+  'agent-auth-refresh': [
+    {
+      id: 'plan-auth-refresh',
+      agentId: 'agent-auth-refresh',
+      title: 'Single-flight token rotation & 401 replay',
+      summary:
+        'Serialize concurrent refresh calls on backend and web client.',
+      version: 1,
+      status: 'draft',
+      questions: [
+        'When refresh reuse is detected, should we revoke only the active device family or all active sessions for the user?',
+      ],
+      risks: [
+        'Without a per-user mutex in RefreshHandler, two concurrent requests can trigger false-positive reuse revocation.',
+      ],
+      steps: [
+        {
+          id: 'step-1',
+          title: 'Enforce per-family mutex during refresh rotation',
+          detail:
+            'Wrap token family validation and new refresh token issuance inside a single transaction/lock before returning the rotated pair.',
+          files: [
+            {
+              targetName: 'api-server',
+              filePath: 'internal/auth/refresh.go',
+              lineNumber: 34,
+            },
+          ],
+          status: 'done',
+        },
+        {
+          id: 'step-2',
+          title: 'Add single-flight refresh lock in browser auth client',
+          detail:
+            'Share one in-flight refresh Promise across concurrent 401 responses.',
+          files: [
+            {
+              targetName: 'web-app',
+              filePath: 'src/auth/session.ts',
+              lineNumber: 18,
+            },
+          ],
+          status: 'in_progress',
+        },
+        {
+          id: 'step-3',
+          title: 'Propagate structured reuse-detection error codes',
+          detail:
+            'Return 401 token_reused from api-server so the web client clears local state immediately instead of retrying.',
+          files: [
+            {
+              targetName: 'api-server',
+              filePath: 'internal/auth/refresh.go',
+              lineNumber: 62,
+            },
+            {
+              targetName: 'web-app',
+              filePath: 'src/auth/session.ts',
+              lineNumber: 41,
+            },
+          ],
+          status: 'pending',
+        },
+      ],
+      updatedAt: '4m ago',
+    },
+  ],
+};
+
 export const INITIAL_PLANS: Record<string, AgentPlan> = {
   'agent-auth-refresh': {
     id: 'plan-auth-refresh',
@@ -800,7 +870,7 @@ export const INITIAL_PLANS: Record<string, AgentPlan> = {
     title: 'Single-flight token rotation & 401 replay',
     summary:
       'Serialize concurrent refresh calls on both backend and browser client so rotating tokens do not invalidate parallel tab requests.',
-    version: 1,
+    version: 2,
     status: 'draft',
     questions: [
       'When refresh reuse is detected, should we revoke only the active device family or all active sessions for the user?',
@@ -832,7 +902,7 @@ export const INITIAL_PLANS: Record<string, AgentPlan> = {
         files: [
           {
             targetName: 'web-app',
-            filePath: 'src/auth/client.ts',
+            filePath: 'src/auth/session.ts',
             lineNumber: 18,
           },
         ],
@@ -851,7 +921,7 @@ export const INITIAL_PLANS: Record<string, AgentPlan> = {
           },
           {
             targetName: 'web-app',
-            filePath: 'src/auth/client.ts',
+            filePath: 'src/auth/session.ts',
             lineNumber: 41,
           },
         ],

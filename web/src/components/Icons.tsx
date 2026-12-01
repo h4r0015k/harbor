@@ -230,3 +230,44 @@ export function IconHelpCircle(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconHarbor(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M8 2.2v10.8" />
+      <path d="M5 5.2h6" />
+      <path d="M3.5 10.2a4.5 4.5 0 009 0" />
+    </SvgIcon>
+  );
+}
+
+export function IconGitHub(props: IconProps) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      class={props.class ?? 'h-3.5 w-3.5'}
+    >
+      <path d="M8 1.2a6.8 6.8 0 00-2.15 13.25c.34.06.46-.15.46-.33v-1.26c-1.88.41-2.28-.8-2.28-.8-.3-.78-.75-.99-.75-.99-.61-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.6 1.03 1.58.73 1.96.56.06-.44.24-.73.43-.9-1.5-.17-3.08-.75-3.08-3.34 0-.74.26-1.34.7-1.82-.07-.17-.3-.86.07-1.8 0 0 .57-.18 1.87.7a6.5 6.5 0 013.4 0c1.3-.88 1.87-.7 1.87-.7.37.94.14 1.63.07 1.8.43.48.7 1.08.7 1.82 0 2.6-1.58 3.17-3.09 3.33.24.21.46.62.46 1.25v1.85c0 .18.12.4.47.33A6.8 6.8 0 008 1.2z" />
+    </svg>
+  );
+}
+
+export function IconCopy(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.4" />
+      <path d="M10.5 5.5V3.9a1.4 1.4 0 00-1.4-1.4H3.9a1.4 1.4 0 00-1.4 1.4v5.2a1.4 1.4 0 001.4 1.4h1.6" />
+    </SvgIcon>
+  );
+}
+
+export function IconKeyboard(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="1.8" y="3.8" width="12.4" height="8.4" rx="1.4" />
+      <path d="M4.5 6.8h.01M7 6.8h.01M9.5 6.8h.01M11.8 6.8h.01M5.5 9.6h5" />
+    </SvgIcon>
+  );
+}

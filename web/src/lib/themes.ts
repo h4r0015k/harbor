@@ -81,7 +81,9 @@ export function getThemeDefinition(id: ThemeId): ThemeDefinition {
 }
 
 export function resolveInitialTheme(): ThemeId {
-  if (typeof window === 'undefined') return 'dark';
+  if (typeof window === 'undefined') {
+    return import.meta.env.VITE_HOSTED === '1' ? 'light' : 'dark';
+  }
   try {
     const param = new URLSearchParams(window.location.search).get('theme');
     if (isThemeId(param)) return param;
@@ -93,6 +95,9 @@ export function resolveInitialTheme(): ThemeId {
     if (isThemeId(stored)) return stored;
   } catch {
     // Storage unavailable
+  }
+  if (import.meta.env.VITE_HOSTED === '1') {
+    return 'light';
   }
   if (
     typeof window.matchMedia === 'function' &&

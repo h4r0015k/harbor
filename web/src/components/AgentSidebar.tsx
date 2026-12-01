@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
+import { daemonBaseUrl, IS_HOSTED_BUILD, isMockMode } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
 import type { Agent } from '../types';
 import {
@@ -18,6 +19,7 @@ import {
   setSidebarCompact,
   sidebarCompact,
   state,
+  switchToPreviewMode,
   terminalLayout,
   theme,
 } from '../store/harborStore';
@@ -207,6 +209,17 @@ export function AgentSidebar() {
               >
                 <IconPlus class="h-3.5 w-3.5" />
               </button>
+              <Show when={IS_HOSTED_BUILD && !isMockMode()}>
+                <button
+                  type="button"
+                  aria-label="Connected to local daemon — switch to preview"
+                  title={`Connected: ${daemonBaseUrl()} (click to switch to preview)`}
+                  onClick={() => void switchToPreviewMode()}
+                  class="flex h-7 w-7 items-center justify-center rounded hover:bg-surface-2 transition cursor-pointer"
+                >
+                  <span class="h-2 w-2 rounded-full bg-ok" />
+                </button>
+              </Show>
             </div>
           </>
         }
@@ -467,6 +480,22 @@ export function AgentSidebar() {
             </ul>
           </Show>
         </div>
+
+        <Show when={IS_HOSTED_BUILD && !isMockMode()}>
+          <div class="shrink-0 border-t border-border px-3 py-2 flex items-center justify-between gap-2 bg-canvas text-2xs">
+            <span class="flex items-center gap-1.5 min-w-0 font-mono-code text-fg-muted truncate" title={daemonBaseUrl()}>
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-ok" />
+              <span class="truncate">{daemonBaseUrl().replace(/^https?:\/\//, '')}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void switchToPreviewMode()}
+              class="shrink-0 rounded border border-border px-1.5 py-0.5 text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+            >
+              Preview
+            </button>
+          </div>
+        </Show>
       </Show>
     </aside>
   );

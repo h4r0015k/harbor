@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import type {
   Agent,
   AgentPlan,
@@ -14,6 +15,97 @@ import type {
   WorkspaceTarget,
 } from '../types';
 import { formatFeedbackPrompt, slugify } from './format';
+
+export const IS_HOSTED_BUILD = import.meta.env.VITE_HOSTED === '1';
+export const DAEMON_URL_STORAGE_KEY = 'harbor:daemonUrl';
+export const DEFAULT_LOCAL_DAEMON_URL = 'http://127.0.0.1:7777';
+
+export function normalizeDaemonUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return null;
+    }
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function resolveInitialDaemonUrl(): string {
+  if (!IS_HOSTED_BUILD || typeof window === 'undefined') {
+    return '';
+  }
+  try {
+    const param = new URLSearchParams(window.location.search).get('daemon');
+    if (param) {
+      const parsed = normalizeDaemonUrl(param);
+      if (parsed) return parsed;
+    }
+    const saved = window.localStorage.getItem(DAEMON_URL_STORAGE_KEY);
+    if (saved) {
+      const parsed = normalizeDaemonUrl(saved);
+      if (parsed) return parsed;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_LOCAL_DAEMON_URL;
+}
+
+const [isMockMode, setMockMode] = createSignal<boolean>(
+  IS_HOSTED_BUILD || import.meta.env.VITE_MOCK === '1',
+);
+const [daemonBaseUrl, _setDaemonBaseUrl] = createSignal<string>(
+  resolveInitialDaemonUrl(),
+);
+
+export function setDaemonBaseUrl(url: string): void {
+  _setDaemonBaseUrl(normalizeDaemonUrl(url) ?? '');
+}
+
+export function apiUrl(path: string): string {
+  const base = daemonBaseUrl();
+  return base ? `${base}${path}` : path;
+}
+
+export function wsUrl(path: string): string {
+  const base = daemonBaseUrl();
+  if (base) {
+    const normalized = normalizeDaemonUrl(base);
+    if (normalized) {
+      const u = new URL(normalized);
+      const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${u.host}${path}`;
+    }
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${path}`;
+}
+
+export async function probeDaemon(baseUrl = daemonBaseUrl()): Promise<boolean> {
+  const trimmed = baseUrl.trim();
+  let url = '/api/health';
+  if (trimmed) {
+    const normalized = normalizeDaemonUrl(trimmed);
+    if (!normalized) return false;
+    url = `${normalized}/api/health`;
+  }
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 1200);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export { isMockMode, setMockMode, daemonBaseUrl };
 
 /**
  * HarborAPI is the narrow contract between the SolidJS UI and the Go daemon.
@@ -114,12 +206,16 @@ function getMockState(): Promise<MockState> {
       agents: structuredClone(m.INITIAL_AGENTS),
       diffs: structuredClone(m.INITIAL_DIFFS),
       plans: structuredClone(m.INITIAL_PLANS),
-      planHistory: {},
+      planHistory: structuredClone(m.INITIAL_PLAN_HISTORY),
       prs: structuredClone(m.INITIAL_PRS),
       issues: structuredClone(m.INITIAL_REVIEW_ISSUES),
     }));
   }
   return mockStatePromise;
+}
+
+export function resetMockState(): void {
+  mockStatePromise = null;
 }
 
 function buildTarget(input: CreateTargetInput): WorkspaceTarget {
@@ -438,11 +534,11 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
 
 const httpApi: HarborAPI = {
   listAgents() {
-    return jsonRequest<Agent[]>('/api/agents');
+    return jsonRequest<Agent[]>(apiUrl('/api/agents'));
   },
 
   createAgent(input) {
-    return jsonRequest<Agent>('/api/agents', {
+    return jsonRequest<Agent>(apiUrl('/api/agents'), {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -450,32 +546,37 @@ const httpApi: HarborAPI = {
 
   browseDirs(path) {
     const query = path ? `?path=${encodeURIComponent(path)}` : '';
-    return jsonRequest<DirBrowseResponse>(`/api/fs/dirs${query}`);
+    return jsonRequest<DirBrowseResponse>(apiUrl(`/api/fs/dirs${query}`));
   },
 
   renameAgent(id, name) {
-    return jsonRequest<Agent>(`/api/agents/${encodeURIComponent(id)}`, {
+    return jsonRequest<Agent>(apiUrl(`/api/agents/${encodeURIComponent(id)}`), {
       method: 'PATCH',
       body: JSON.stringify({ name }),
     });
   },
 
   deleteAgent(id) {
-    return jsonRequest<void>(`/api/agents/${encodeURIComponent(id)}`, {
+    return jsonRequest<void>(apiUrl(`/api/agents/${encodeURIComponent(id)}`), {
       method: 'DELETE',
     });
   },
 
   restartAgent(id, opts) {
     const qs = opts?.fresh ? '?fresh=1' : '';
-    return jsonRequest<Agent>(`/api/agents/${encodeURIComponent(id)}/restart${qs}`, {
-      method: 'POST',
-    });
+    return jsonRequest<Agent>(
+      apiUrl(`/api/agents/${encodeURIComponent(id)}/restart${qs}`),
+      {
+        method: 'POST',
+      },
+    );
   },
 
   getDiff(agentId, mode) {
     return jsonRequest<DiffFile[]>(
-      `/api/agents/${encodeURIComponent(agentId)}/diff?mode=${encodeURIComponent(mode)}`,
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/diff?mode=${encodeURIComponent(mode)}`,
+      ),
     );
   },
 
@@ -486,26 +587,28 @@ const httpApi: HarborAPI = {
       mode,
     });
     return jsonRequest<DiffFile>(
-      `/api/agents/${encodeURIComponent(agentId)}/diff/file?${qs.toString()}`,
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/diff/file?${qs.toString()}`,
+      ),
     );
   },
 
   getPlan(agentId) {
     return jsonRequest<AgentPlan | null>(
-      `/api/agents/${encodeURIComponent(agentId)}/plan`,
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/plan`),
     );
   },
 
   getPlanHistory(agentId) {
     return jsonRequest<AgentPlan[]>(
-      `/api/agents/${encodeURIComponent(agentId)}/plan/history`,
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/plan/history`),
     );
   },
 
   submitPlan(agentId, plan, opts) {
     const qs = opts?.syncSteps ? '?syncSteps=1' : '';
     return jsonRequest<AgentPlan>(
-      `/api/agents/${encodeURIComponent(agentId)}/plan${qs}`,
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/plan${qs}`),
       {
         method: 'POST',
         body: JSON.stringify(plan),
@@ -515,7 +618,9 @@ const httpApi: HarborAPI = {
 
   updatePlanStep(agentId, stepId, status) {
     return jsonRequest<AgentPlan>(
-      `/api/agents/${encodeURIComponent(agentId)}/plan/steps/${encodeURIComponent(stepId)}`,
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/plan/steps/${encodeURIComponent(stepId)}`,
+      ),
       {
         method: 'PATCH',
         body: JSON.stringify({ status }),
@@ -525,7 +630,7 @@ const httpApi: HarborAPI = {
 
   sendPlanFeedback(agentId, prompt) {
     return jsonRequest<{ injected?: boolean }>(
-      `/api/agents/${encodeURIComponent(agentId)}/plan/feedback`,
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/plan/feedback`),
       {
         method: 'POST',
         body: JSON.stringify({ prompt }),
@@ -535,19 +640,21 @@ const httpApi: HarborAPI = {
 
   getPRs(agentId) {
     return jsonRequest<PullRequest[]>(
-      `/api/agents/${encodeURIComponent(agentId)}/prs`,
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/prs`),
     );
   },
 
   getIssues(agentId) {
     return jsonRequest<ReviewIssue[]>(
-      `/api/agents/${encodeURIComponent(agentId)}/issues`,
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/issues`),
     );
   },
 
   updateIssueStatus(agentId, issueId, status) {
     return jsonRequest<void>(
-      `/api/agents/${encodeURIComponent(agentId)}/issues/${encodeURIComponent(issueId)}`,
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/issues/${encodeURIComponent(issueId)}`,
+      ),
       {
         method: 'PATCH',
         body: JSON.stringify({ status }),
@@ -561,7 +668,9 @@ const httpApi: HarborAPI = {
       commentId: number;
       commentUrl: string;
     }>(
-      `/api/agents/${encodeURIComponent(agentId)}/issues/${encodeURIComponent(issueId)}/github-comment`,
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/issues/${encodeURIComponent(issueId)}/github-comment`,
+      ),
       {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -577,7 +686,9 @@ const httpApi: HarborAPI = {
       count: number;
       issues: ReviewIssue[];
     }>(
-      `/api/agents/${encodeURIComponent(agentId)}/issues/github-review`,
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/issues/github-review`,
+      ),
       {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -587,7 +698,7 @@ const httpApi: HarborAPI = {
 
   sendFeedback(agentId, items, prompt) {
     return jsonRequest<{ formattedPrompt: string; injected?: boolean }>(
-      `/api/agents/${encodeURIComponent(agentId)}/feedback`,
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/feedback`),
       {
         method: 'POST',
         body: JSON.stringify({ items, prompt }),
@@ -596,6 +707,36 @@ const httpApi: HarborAPI = {
   },
 };
 
-export const USE_MOCK_API = import.meta.env.VITE_MOCK === '1';
+function currentApi(): HarborAPI {
+  return isMockMode() ? mockApi : httpApi;
+}
 
-export const api: HarborAPI = USE_MOCK_API ? mockApi : httpApi;
+export const api: HarborAPI = {
+  listAgents: () => currentApi().listAgents(),
+  createAgent: (input) => currentApi().createAgent(input),
+  browseDirs: (path) => currentApi().browseDirs(path),
+  renameAgent: (id, name) => currentApi().renameAgent(id, name),
+  deleteAgent: (id) => currentApi().deleteAgent(id),
+  restartAgent: (id, opts) => currentApi().restartAgent(id, opts),
+  getDiff: (agentId, mode) => currentApi().getDiff(agentId, mode),
+  getSingleFileDiff: (agentId, targetId, path, mode) =>
+    currentApi().getSingleFileDiff(agentId, targetId, path, mode),
+  getPlan: (agentId) => currentApi().getPlan(agentId),
+  getPlanHistory: (agentId) => currentApi().getPlanHistory(agentId),
+  submitPlan: (agentId, plan, opts) =>
+    currentApi().submitPlan(agentId, plan, opts),
+  updatePlanStep: (agentId, stepId, status) =>
+    currentApi().updatePlanStep(agentId, stepId, status),
+  sendPlanFeedback: (agentId, prompt) =>
+    currentApi().sendPlanFeedback(agentId, prompt),
+  getPRs: (agentId) => currentApi().getPRs(agentId),
+  getIssues: (agentId) => currentApi().getIssues(agentId),
+  updateIssueStatus: (agentId, issueId, status) =>
+    currentApi().updateIssueStatus(agentId, issueId, status),
+  postIssueGitHubComment: (agentId, issueId, payload) =>
+    currentApi().postIssueGitHubComment(agentId, issueId, payload),
+  postIssuesGitHubReview: (agentId, payload) =>
+    currentApi().postIssuesGitHubReview(agentId, payload),
+  sendFeedback: (agentId, items, prompt) =>
+    currentApi().sendFeedback(agentId, items, prompt),
+};

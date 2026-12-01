@@ -1,6 +1,18 @@
 import { createMemo, createSignal } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
-import { api, USE_MOCK_API } from '../lib/api';
+import {
+  api,
+  apiUrl,
+  daemonBaseUrl,
+  DAEMON_URL_STORAGE_KEY,
+  IS_HOSTED_BUILD,
+  isMockMode,
+  normalizeDaemonUrl,
+  probeDaemon,
+  resetMockState,
+  setDaemonBaseUrl,
+  setMockMode,
+} from '../lib/api';
 import {
   computeContentHash,
   formatPlanFollowupPrompt,
@@ -96,7 +108,9 @@ const [state, setState] = createStore<HarborState>({
 
 // Scalar UI signals
 const [activeAgentId, setActiveAgentId] = createSignal<string | null>(null);
-const [reviewTab, _setReviewTab] = createSignal<ReviewTab>('local');
+const [reviewTab, _setReviewTab] = createSignal<ReviewTab>(
+  IS_HOSTED_BUILD || isMockMode() ? 'plan' : 'local',
+);
 function setReviewTab(next: ReviewTab): void {
   _setReviewTab(next);
   const id = activeAgentId();
@@ -111,7 +125,7 @@ function setDiffMode(
   const resolved = typeof next === 'function' ? next(diffMode()) : next;
   _setDiffMode(resolved);
   const id = activeAgentId();
-  if (!id || USE_MOCK_API) return;
+  if (!id || isMockMode()) return;
   void api
     .getDiff(id, resolved)
     .then((files) => {
@@ -157,6 +171,7 @@ const [fontScale, setFontScaleSignal] = createSignal<FontScale>(
   resolveInitialFontScale(),
 );
 const [statusAnnouncement, setStatusAnnouncement] = createSignal('');
+const [localDaemonDetected, setLocalDaemonDetected] = createSignal(false);
 
 export function cycleReviewSize(): void {
   const cur = reviewSize();
@@ -701,7 +716,7 @@ function parseSSE<T>(e: Event): T | null {
 }
 
 function connectEventStream(): void {
-  if (USE_MOCK_API || typeof EventSource === 'undefined') {
+  if (isMockMode() || typeof EventSource === 'undefined') {
     return;
   }
   if (eventSource && eventSource.readyState !== EventSource.CLOSED) {
@@ -709,7 +724,7 @@ function connectEventStream(): void {
   }
 
   disconnectEventStream();
-  const es = new EventSource('/api/events');
+  const es = new EventSource(apiUrl('/api/events'));
   eventSource = es;
   globalSSEStore()[GLOBAL_SSE_KEY] = es;
 
@@ -753,7 +768,7 @@ function connectEventStream(): void {
     }
 
     setState('agents', (prev) => [incoming, ...prev]);
-    if (USE_MOCK_API && !state.terminalBuffers[incoming.id]) {
+    if (isMockMode() && !state.terminalBuffers[incoming.id]) {
       void import('../lib/mockData').then((m) => {
         if (!state.terminalBuffers[incoming.id]) {
           setState(
@@ -888,7 +903,7 @@ export async function loadInitialData(): Promise<void> {
     const agents = await api.listAgents();
     setState('agents', agents);
 
-    if (USE_MOCK_API) {
+    if (isMockMode()) {
       const { INITIAL_TERMINAL_SCROLLBACK } = await import('../lib/mockData');
       for (const agent of agents) {
         setState(
@@ -987,7 +1002,7 @@ export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
     setState('agents', (prev) => [created, ...prev]);
   }
 
-  if (USE_MOCK_API) {
+  if (isMockMode()) {
     const bootLines = [
       `\x1b[90m╭─ harbor cwd: ${created.cwd}\x1b[0m\r\n`,
       ...created.targets
@@ -1367,7 +1382,7 @@ async function dispatchFeedbackToAgent(
     `Addressing ${items.length} review point${items.length > 1 ? 's' : ''}`,
   );
 
-  if (!USE_MOCK_API && injected) {
+  if (!isMockMode() && injected) {
     announce(`Sent ${items.length} review point${items.length > 1 ? 's' : ''} to Claude`);
     return;
   }
@@ -1668,7 +1683,7 @@ export async function sendPlanNotesToAgent(extraNote?: {
     `Revising plan from ${notes.length} note${notes.length > 1 ? 's' : ''}`,
   );
 
-  if (!USE_MOCK_API) {
+  if (!isMockMode()) {
     try {
       const res = await api.sendPlanFeedback(id, prompt);
       if (!res.injected) {
@@ -1732,7 +1747,7 @@ export function approveActivePlan(): void {
   setState('planLocalEditedByAgent', id, false);
   void api.submitPlan(id, executingPlan, { syncSteps }).catch(() => {});
   setAgentStatus(id, 'working', `Executing Plan v${plan.version}`);
-  if (USE_MOCK_API) {
+  if (isMockMode()) {
     appendTerminalOutput(
       id,
       `\r\n\x1b[34m❯ [harbor plan approved]\x1b[0m Executing Plan v${plan.version}: ${plan.title}\r\n\x1b[32m✻ Running approved steps (reporting progress via harbor_update_plan_step)...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
@@ -1748,7 +1763,7 @@ export async function restartAgentSession(
   const agent = state.agents.find((a) => a.id === agentId);
   if (!agent) return;
 
-  if (USE_MOCK_API) {
+  if (isMockMode()) {
     const updated = await api.restartAgent(agentId, opts);
     setState(
       'agents',
@@ -1783,6 +1798,90 @@ export async function restartAgentSession(
   }
 }
 
+function clearStoreSlices(): void {
+  const nextEpochs: Record<string, number> = {};
+  for (const ag of state.agents) {
+    nextEpochs[ag.id] = (state.terminalEpochByAgent[ag.id] ?? 0) + 1;
+  }
+  setActiveAgentId(null);
+  setDockSlots([null, null, null]);
+  setState({
+    agents: [],
+    diffsByAgent: {},
+    plansByAgent: {},
+    planHistoryByAgent: {},
+    settledDecisionsByAgent: {},
+    planLocalEditedByAgent: {},
+    prsByAgent: {},
+    issuesByAgent: {},
+    planPendingByAgent: {},
+    lastDiffUpdateByAgent: {},
+    draftComments: [],
+    planNotes: [],
+    acknowledgedPlanRisksByAgent: {},
+    viewedFilesByAgent: {},
+    terminalBannerByAgent: {},
+    terminalBuffers: {},
+    terminalEpochByAgent: nextEpochs,
+  });
+}
+
+export async function checkLocalDaemon(customUrl?: string): Promise<boolean> {
+  const target = customUrl ?? daemonBaseUrl();
+  const ok = await probeDaemon(target);
+  setLocalDaemonDetected(ok);
+  return ok;
+}
+
+export async function connectToLocalDaemon(
+  customUrl?: string,
+): Promise<boolean> {
+  const targetUrl = normalizeDaemonUrl(customUrl ?? daemonBaseUrl());
+  if (!targetUrl) {
+    setLocalDaemonDetected(false);
+    return false;
+  }
+  const ok = await probeDaemon(targetUrl);
+  setLocalDaemonDetected(ok);
+  if (!ok) {
+    return false;
+  }
+
+  disconnectEventStream();
+  clearStoreSlices();
+  setDaemonBaseUrl(targetUrl);
+  setMockMode(false);
+  try {
+    window.localStorage.setItem(DAEMON_URL_STORAGE_KEY, targetUrl);
+  } catch {
+    // Storage unavailable
+  }
+  await loadInitialData();
+  announce(`Connected to Harbor daemon at ${targetUrl}`);
+  return true;
+}
+
+export async function switchToPreviewMode(): Promise<void> {
+  disconnectEventStream();
+  resetMockState();
+  clearStoreSlices();
+  setMockMode(true);
+  setReviewTab('plan');
+  await loadInitialData();
+  announce('Switched to Harbor preview mode');
+}
+
+export async function resetPreviewState(): Promise<void> {
+  if (!isMockMode()) return;
+  resetMockState();
+  clearStoreSlices();
+  setReviewTab('plan');
+  setTerminalLayout('single');
+  setNewAgentModalOpen(false);
+  await loadInitialData();
+  announce('Workspace reset');
+}
+
 export {
   state,
   activeAgentId,
@@ -1803,6 +1902,7 @@ export {
   reviewSize,
   setReviewSize,
   terminalLayout,
+  setTerminalLayout,
   mainSplitPercent,
   setMainSplitPercent,
   dockSlots,
@@ -1817,6 +1917,7 @@ export {
   theme,
   fontScale,
   statusAnnouncement,
+  localDaemonDetected,
   activeAgent,
   activeTerminalBanner,
   activeDiffs,

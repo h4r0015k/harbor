@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { createEffect, onCleanup, onMount } from 'solid-js';
-import { USE_MOCK_API } from '../lib/api';
+import { isMockMode, wsUrl } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
 import {
   appendTerminalOutput,
@@ -81,7 +81,7 @@ function attachMockTerminal(
             if (!hasAgent(currentId)) return;
             appendTerminalOutput(
               currentId,
-              '\x1b[90m(Mock session — VITE_MOCK=1)\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+              '\x1b[90m(Simulated PTY — connect a local Harbor daemon for live Claude Code)\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
             );
             setAgentStatus(currentId, 'idle', 'Awaiting next instruction');
           }, 800);
@@ -162,8 +162,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
     if (!term) return;
     safeFit();
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/ws/agents/${encodeURIComponent(agentId)}/terminal`;
+    const url = wsUrl(`/ws/agents/${encodeURIComponent(agentId)}/terminal`);
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
     ws = socket;
@@ -221,7 +220,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
 
     let cleanupIO: () => void;
 
-    if (USE_MOCK_API) {
+    if (isMockMode()) {
       cleanupIO = attachMockTerminal(term, () => props.agentId);
     } else {
       connectWS(props.agentId);
@@ -284,7 +283,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
     lastSessionKey = key;
     term.reset();
 
-    if (USE_MOCK_API) {
+    if (isMockMode()) {
       for (const chunk of getTerminalScrollback(id)) {
         term.write(chunk);
       }
