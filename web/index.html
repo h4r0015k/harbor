@@ -6,10 +6,10 @@
     <title>Harbor — Local Workbench for Claude Code</title>
     <meta
       name="description"
-      content="Steer Claude Code without flying blind. Inspect versioned plans with step diffs, catch off-plan edits in real time, triage findings, and post inline GitHub PR reviews from one local daemon."
+      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review findings, and post inline GitHub PR reviews from one daemon."
     />
     <meta name="robots" content="index, follow" />
-    <meta name="author" content="h4r0015k" />
+    <meta name="author" content="Nikhil Sahani" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#efefeb" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090a0d" />
     <link rel="canonical" href="https://nikhilsahani.com/harbor/" />
@@ -20,7 +20,7 @@
     <meta property="og:title" content="Harbor — Local Workbench for Claude Code" />
     <meta
       property="og:description"
-      content="Steer Claude Code without flying blind. Inspect versioned plans with step diffs, catch off-plan edits in real time, triage findings, and post inline GitHub PR reviews from one local daemon."
+      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review findings, and post inline GitHub PR reviews from one daemon."
     />
     <meta property="og:url" content="https://nikhilsahani.com/harbor/" />
     <meta property="og:image" content="https://nikhilsahani.com/harbor/og-image.png" />
@@ -36,7 +36,7 @@
     <meta name="twitter:title" content="Harbor — Local Workbench for Claude Code" />
     <meta
       name="twitter:description"
-      content="Steer Claude Code without flying blind. Inspect versioned plans with step diffs, catch off-plan edits in real time, triage findings, and post inline GitHub PR reviews from one local daemon."
+      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review findings, and post inline GitHub PR reviews from one daemon."
     />
     <meta name="twitter:image" content="https://nikhilsahani.com/harbor/og-image.png" />
 
@@ -58,8 +58,11 @@
         "codeRepository": "https://github.com/h4r0015k/harbor",
         "author": {
           "@type": "Person",
-          "name": "h4r0015k",
-          "url": "https://github.com/h4r0015k"
+          "@id": "https://nikhilsahani.com/#person",
+          "name": "Nikhil Sahani",
+          "alternateName": "h4r0015k",
+          "url": "https://nikhilsahani.com/",
+          "sameAs": ["https://github.com/h4r0015k"]
         },
         "offers": {
           "@type": "Offer",
@@ -68,6 +71,37 @@
         }
       }
     </script>
+
+    <style>
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border-width: 0;
+      }
+    </style>
+    <noscript>
+      <style>
+        .sr-only {
+          position: static;
+          width: auto;
+          height: auto;
+          padding: 48px 20px;
+          margin: 0 auto;
+          max-width: 720px;
+          overflow: visible;
+          clip: auto;
+          white-space: normal;
+          font-family: system-ui, sans-serif;
+          line-height: 1.6;
+        }
+      </style>
+    </noscript>
 
     <script>
       (function () {
@@ -95,14 +129,12 @@
     </script>
   </head>
   <body class="antialiased">
-    <div id="root"></div>
-    <noscript>
-      <main style="max-width: 720px; margin: 48px auto; padding: 0 20px; font-family: system-ui, sans-serif; line-height: 1.6">
+    <div id="root">
+      <main class="sr-only">
         <h1>Harbor — Local Workbench for Claude Code</h1>
         <p>
-          Steer Claude Code without flying blind. Inspect versioned plans with step diffs, catch
-          off-plan edits in real time, triage findings, and post inline GitHub PR reviews from one
-          local daemon.
+          Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review
+          findings, and post inline GitHub PR reviews from one daemon.
         </p>
         <ul>
           <li><strong>Versioned Plans &amp; Gates:</strong> Compare v1 → v2 plan diffs, edit or skip steps inline, and settle open decisions before execution.</li>
@@ -114,7 +146,7 @@
           <a href="https://github.com/h4r0015k/harbor">github.com/h4r0015k/harbor</a>
         </p>
       </main>
-    </noscript>
+    </div>
     <script type="module" src="/src/index.tsx"></script>
   </body>
 </html>
