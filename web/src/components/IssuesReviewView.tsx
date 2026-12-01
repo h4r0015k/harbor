@@ -73,6 +73,9 @@ export function IssuesReviewView() {
     issueIds: string[];
     prompt: string;
   } | null>(null);
+  const [issueNotes, setIssueNotes] = createSignal<Record<string, string>>({});
+  const [editingNoteId, setEditingNoteId] = createSignal<string | null>(null);
+  const [noteDraft, setNoteDraft] = createSignal('');
   const [composer, setComposer] = createSignal<PRComposerState | null>(null);
   const [batchEvent, setBatchEvent] = createSignal<'PENDING' | 'COMMENT'>(
     'PENDING',
@@ -120,6 +123,9 @@ export function IssuesReviewView() {
     setCopiedKey(null);
     setFocusedIdx(0);
     setFixPreview(null);
+    setIssueNotes({});
+    setEditingNoteId(null);
+    setNoteDraft('');
     setComposer(null);
     setBatchError(null);
     setLastBatchReview(null);
@@ -257,6 +263,9 @@ export function IssuesReviewView() {
       } else if (e.key === 'd' && current?.status === 'open') {
         e.preventDefault();
         dismissIssue(current.agentId, current.id);
+      } else if (e.key === 'n' && current?.status === 'open') {
+        e.preventDefault();
+        openNoteEditor(current);
       } else if (
         e.key === 'p' &&
         current &&
@@ -328,14 +337,66 @@ export function IssuesReviewView() {
     return list;
   });
 
+  const openNoteEditor = (issue: ReviewIssue) => {
+    if (editingNoteId() === issue.id) {
+      setEditingNoteId(null);
+      setNoteDraft('');
+      return;
+    }
+    setEditingNoteId(issue.id);
+    setNoteDraft(issueNotes()[issue.id] ?? '');
+  };
+
+  const saveIssueNote = (
+    issueId: string,
+    text = noteDraft(),
+  ): Record<string, string> => {
+    const trimmed = text.trim();
+    const next = { ...issueNotes() };
+    if (trimmed) {
+      next[issueId] = trimmed;
+      setSelectedIds((prev) =>
+        prev.includes(issueId) ? prev : [...prev, issueId],
+      );
+    } else {
+      delete next[issueId];
+    }
+    setIssueNotes(next);
+    setEditingNoteId(null);
+    setNoteDraft('');
+    return next;
+  };
+
+  const clearIssueNote = (issueId: string) => {
+    setIssueNotes((prev) => {
+      if (!(issueId in prev)) return prev;
+      const next = { ...prev };
+      delete next[issueId];
+      return next;
+    });
+    if (editingNoteId() === issueId) {
+      setEditingNoteId(null);
+      setNoteDraft('');
+    }
+  };
+
   const selectOpenForFix = () => openFixPreview(selectedOpenIssues());
 
-  const openFixPreview = (issues: ReviewIssue[]) => {
+  const openFixPreview = (
+    issues: ReviewIssue[],
+    notesOverride?: Record<string, string>,
+  ) => {
     const openOnly = issues.filter((i) => i.status === 'open');
     if (openOnly.length === 0) return;
+    const activeEditingId = editingNoteId();
+    const notes =
+      notesOverride ??
+      (activeEditingId && openOnly.some((i) => i.id === activeEditingId)
+        ? saveIssueNote(activeEditingId)
+        : issueNotes());
     setFixPreview({
       issueIds: openOnly.map((i) => i.id),
-      prompt: buildIssuesFixPrompt(openOnly),
+      prompt: buildIssuesFixPrompt(openOnly, notes),
     });
   };
 
@@ -349,6 +410,11 @@ export function IssuesReviewView() {
       const prompt = preview.prompt.trim();
       setFixPreview(null);
       setSelectedIds((prev) => prev.filter((x) => !ids.includes(x)));
+      setIssueNotes((prev) => {
+        const next = { ...prev };
+        for (const dispatchedId of ids) delete next[dispatchedId];
+        return next;
+      });
       await fixIssuesNow(id, ids, prompt);
     } finally {
       setFixing(false);
@@ -465,6 +531,9 @@ export function IssuesReviewView() {
         fixing={fixing()}
         locCopied={copiedKey() === `loc:${issue.id}`}
         sugCopied={copiedKey() === `sug:${issue.id}`}
+        note={issueNotes()[issue.id]}
+        editingNote={editingNoteId() === issue.id}
+        noteDraft={editingNoteId() === issue.id ? noteDraft() : ''}
         composer={activeComp()}
         onMountRef={(el) => rowRefs.set(issue.id, el)}
         onFocus={() => {
@@ -474,7 +543,19 @@ export function IssuesReviewView() {
         onToggleSelect={() => toggleSelected(issue.id)}
         onToggleExpand={() => toggleExpanded(issue.id)}
         onDismiss={() => dismissIssue(issue.agentId, issue.id)}
-        onQueue={() => queueIssueAsComment(issue)}
+        onOpenNote={() => openNoteEditor(issue)}
+        onUpdateNoteDraft={(val) => setNoteDraft(val)}
+        onSaveNote={() => saveIssueNote(issue.id)}
+        onSaveAndFixNote={() => {
+          const nextNotes = saveIssueNote(issue.id);
+          openFixPreview([issue], nextNotes);
+        }}
+        onCancelNote={() => {
+          setEditingNoteId(null);
+          setNoteDraft('');
+        }}
+        onClearNote={() => clearIssueNote(issue.id)}
+        onQueue={() => queueIssueAsComment(issue, issueNotes()[issue.id])}
         onFix={() => openFixPreview([issue])}
         onJumpDiff={() =>
           jumpToDiffLocation(issue.targetId, issue.filePath, issue.lineNumber)
@@ -500,7 +581,7 @@ export function IssuesReviewView() {
       {/* PR Context Strip (shown only when PR-linked issues exist) */}
       <Show when={prBannerInfo()}>
         {(pr) => (
-          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3.5 py-1.5 text-[11px]">
+          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3.5 py-1.5 text-xs">
             <a
               href={pr().url}
               target="_blank"
@@ -517,7 +598,7 @@ export function IssuesReviewView() {
               </Show>
               <IconExternal class="h-3 w-3 shrink-0 text-fg-subtle" />
             </a>
-            <span class="font-mono-code text-[10.5px] text-fg-subtle tabular-nums shrink-0">
+            <span class="font-mono-code text-2xs text-fg-subtle tabular-nums shrink-0">
               {pr().posted}/{pr().total} posted
             </span>
           </div>
@@ -525,7 +606,7 @@ export function IssuesReviewView() {
       </Show>
 
       {/* Clean Single Status & View Filter Bar */}
-      <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5 text-[11px]">
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs">
         <div
           role="group"
           aria-label="Filter issues by status"
@@ -581,7 +662,7 @@ export function IssuesReviewView() {
                     ? 'No review issues raised yet'
                     : 'No matching issues'}
                 </p>
-                <p class="text-[11px] leading-relaxed text-fg-subtle">
+                <p class="text-xs leading-relaxed text-fg-subtle">
                   {activeIssues().length === 0
                     ? 'Ask Claude to review your code, changes, or a PR to triage findings here.'
                     : 'Switch status filter above to inspect other findings.'}
@@ -606,7 +687,7 @@ export function IssuesReviewView() {
 
               return (
                 <section class="border-b border-border last:border-b-0">
-                  <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-surface/95 backdrop-blur-xs px-3 py-1.5 text-[11px]">
+                  <div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-surface/95 backdrop-blur-xs px-3 py-1.5 text-xs">
                     <button
                       type="button"
                       onClick={() => toggleSeverityCollapse(group.severity)}
@@ -624,10 +705,10 @@ export function IssuesReviewView() {
                       <span
                         class={`h-2 w-2 rounded-full shrink-0 ${meta().dot}`}
                       />
-                      <span class="font-mono-code text-[10.5px] font-semibold uppercase tracking-wide text-fg">
+                      <span class="font-mono-code text-2xs font-semibold uppercase tracking-wide text-fg">
                         {meta().label}
                       </span>
-                      <span class="font-mono-code text-[10.5px] text-fg-subtle tabular-nums">
+                      <span class="font-mono-code text-2xs text-fg-subtle tabular-nums">
                         ({group.items.length})
                       </span>
                     </button>
@@ -636,7 +717,7 @@ export function IssuesReviewView() {
                       <button
                         type="button"
                         onClick={() => selectSeverityOpen(group.severity)}
-                        class="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer tabular-nums"
+                        class="rounded px-1.5 py-0.5 text-2xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer tabular-nums"
                       >
                         {allGroupOpenSelected()
                           ? 'Deselect group'
@@ -661,7 +742,7 @@ export function IssuesReviewView() {
 
       {/* Batch review feedback / error banner */}
       <Show when={batchError()}>
-        <div class="flex shrink-0 items-center justify-between gap-2 border-t border-danger-border bg-danger-bg px-3 py-1.5 text-[11px] text-danger">
+        <div class="flex shrink-0 items-center justify-between gap-2 border-t border-danger-border bg-danger-bg px-3 py-1.5 text-xs text-danger">
           <span class="truncate">{batchError()}</span>
           <button
             type="button"
@@ -675,7 +756,7 @@ export function IssuesReviewView() {
 
       <Show when={lastBatchReview()}>
         {(rev) => (
-          <div class="flex shrink-0 items-center justify-between gap-2 border-t border-ok-border bg-ok-bg px-3 py-1.5 text-[11px] text-ok">
+          <div class="flex shrink-0 items-center justify-between gap-2 border-t border-ok-border bg-ok-bg px-3 py-1.5 text-xs text-ok">
             <a
               href={rev().url}
               target="_blank"
@@ -705,7 +786,7 @@ export function IssuesReviewView() {
       <Show when={fixPreview()}>
         {(preview) => (
           <div class="shrink-0 border-t border-border-strong bg-surface p-3 space-y-2">
-            <div class="flex items-center justify-between gap-2 text-[11px]">
+            <div class="flex items-center justify-between gap-2 text-xs">
               <span class="font-medium text-fg">
                 Preview prompt for agent ({preview().issueIds.length} issue
                 {preview().issueIds.length === 1 ? '' : 's'})
@@ -734,17 +815,17 @@ export function IssuesReviewView() {
                   void submitFixPreview();
                 }
               }}
-              class="w-full resize-y rounded border border-border bg-canvas px-2.5 py-1.5 font-mono-code text-[11.5px] leading-relaxed text-fg focus:border-border-strong focus:outline-none"
+              class="w-full resize-y rounded border border-border bg-canvas px-2.5 py-1.5 font-mono-code text-sm leading-relaxed text-fg focus:border-border-strong focus:outline-none"
             />
             <div class="flex items-center justify-between gap-2">
-              <span class="font-mono-code text-[10px] text-fg-subtle">
+              <span class="font-mono-code text-2xs text-fg-subtle">
                 Ctrl+Enter to send
               </span>
               <div class="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setFixPreview(null)}
-                  class="rounded px-2 py-1 text-[11px] text-fg-muted hover:text-fg cursor-pointer"
+                  class="rounded px-2 py-1 text-xs text-fg-muted hover:text-fg cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -752,7 +833,7 @@ export function IssuesReviewView() {
                   type="button"
                   disabled={fixing() || !preview().prompt.trim()}
                   onClick={() => void submitFixPreview()}
-                  class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-2.5 py-1 text-[11px] font-semibold text-primary-fg transition cursor-pointer"
+                  class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-2.5 py-1 text-xs font-semibold text-primary-fg transition cursor-pointer"
                 >
                   <IconSend class="h-3 w-3" />
                   <span>{fixing() ? 'Sending...' : 'Send to agent'}</span>
@@ -766,7 +847,7 @@ export function IssuesReviewView() {
       {/* Selection-only sticky bottom action footer */}
       <Show when={selectedIds().length > 0}>
         <div class="flex flex-wrap shrink-0 items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2">
-          <div class="flex items-center gap-2.5 text-[11px]">
+          <div class="flex items-center gap-2.5 text-xs">
             <span class="text-fg-subtle tabular-nums">
               {selectedIds().length} selected
             </span>
@@ -784,7 +865,7 @@ export function IssuesReviewView() {
               <div
                 role="group"
                 aria-label="GitHub review mode"
-                class="inline-flex items-center rounded border border-border bg-canvas p-0.5 text-[10.5px]"
+                class="inline-flex items-center rounded border border-border bg-canvas p-0.5 text-2xs"
               >
                 <button
                   type="button"
@@ -818,7 +899,7 @@ export function IssuesReviewView() {
                 type="button"
                 disabled={postingBatch()}
                 onClick={() => void handleBatchPostPRReview()}
-                class="inline-flex items-center gap-1.5 rounded border border-info-border bg-info-bg hover:brightness-110 disabled:opacity-40 px-2.5 py-1 text-[11px] font-medium text-info transition cursor-pointer"
+                class="inline-flex items-center gap-1.5 rounded border border-info-border bg-info-bg hover:brightness-110 disabled:opacity-40 px-2.5 py-1 text-xs font-medium text-info transition cursor-pointer"
               >
                 <IconSend class="h-3 w-3" />
                 <span>
@@ -833,7 +914,7 @@ export function IssuesReviewView() {
               type="button"
               disabled={selectedOpenIssues().length === 0 || fixing()}
               onClick={selectOpenForFix}
-              class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:bg-surface-2 disabled:text-fg-subtle disabled:border disabled:border-border px-2.5 py-1 text-[11px] font-medium text-primary-fg transition cursor-pointer"
+              class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:bg-surface-2 disabled:text-fg-subtle disabled:border disabled:border-border px-2.5 py-1 text-xs font-medium text-primary-fg transition cursor-pointer"
             >
               <IconSend class="h-3 w-3" />
               <span>
