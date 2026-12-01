@@ -188,10 +188,11 @@ func (s *Session) wasIntentionalClose() bool {
 }
 
 type Manager struct {
-	mu       sync.Mutex
-	opts     Options
-	sessions map[string]*Session
-	starting map[string]chan struct{}
+	mu                sync.Mutex
+	opts              Options
+	sessions          map[string]*Session
+	starting          map[string]chan struct{}
+	initialPromptSent map[string]bool
 }
 
 func NewManager(opts Options) *Manager {
@@ -199,9 +200,10 @@ func NewManager(opts Options) *Manager {
 		opts.Command = "claude"
 	}
 	return &Manager{
-		opts:     opts,
-		sessions: make(map[string]*Session),
-		starting: make(map[string]chan struct{}),
+		opts:              opts,
+		sessions:          make(map[string]*Session),
+		starting:          make(map[string]chan struct{}),
+		initialPromptSent: make(map[string]bool),
 	}
 }
 
@@ -229,6 +231,7 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 
 	gate := make(chan struct{})
 	m.starting[agent.ID] = gate
+	includeInitialPrompt := !m.initialPromptSent[agent.ID]
 	m.mu.Unlock()
 
 	releaseGate := func() {
@@ -245,7 +248,7 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidCwd, agent.Cwd)
 	}
 
-	args := buildCommandArgs(m.opts.Command, m.opts.HarborURL, agent)
+	args := buildCommandArgs(m.opts.Command, m.opts.HarborURL, agent, includeInitialPrompt)
 	cmd := exec.Command(m.opts.Command, args...)
 	cmd.Dir = cwd
 	cmd.Env = append(
@@ -273,6 +276,9 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 
 	m.mu.Lock()
 	m.sessions[agent.ID] = sess
+	if includeInitialPrompt {
+		m.initialPromptSent[agent.ID] = true
+	}
 	delete(m.starting, agent.ID)
 	close(gate)
 	m.mu.Unlock()
@@ -357,6 +363,9 @@ func (m *Manager) Restart(agent model.Agent) (*Session, error) {
 
 func (m *Manager) CleanupAgent(agentID string) {
 	m.CloseSession(agentID)
+	m.mu.Lock()
+	delete(m.initialPromptSent, agentID)
+	m.mu.Unlock()
 	CleanupClaudeConfig(agentID)
 }
 
@@ -392,7 +401,7 @@ func (m *Manager) CloseAll() {
 	wg.Wait()
 }
 
-func buildCommandArgs(cmdName, harborURL string, agent model.Agent) []string {
+func buildCommandArgs(cmdName, harborURL string, agent model.Agent, includeInitialPrompt bool) []string {
 	if filepath.Base(cmdName) != "claude" {
 		return nil
 	}
@@ -410,6 +419,8 @@ func buildCommandArgs(cmdName, harborURL string, agent model.Agent) []string {
 	}
 	if sid := strings.TrimSpace(agent.ClaudeSessionID); sid != "" {
 		args = append(args, "--resume", sid)
+	} else if mode := strings.TrimSpace(agent.PermissionMode); mode != "" && mode != "manual" {
+		args = append(args, "--permission-mode", mode)
 	}
 
 	cleanCwd := filepath.Clean(model.ExpandHome(agent.Cwd))
@@ -428,6 +439,12 @@ func buildCommandArgs(cmdName, harborURL string, agent model.Agent) []string {
 		}
 		seen[cleanPath] = struct{}{}
 		args = append(args, "--add-dir", cleanPath)
+	}
+
+	if includeInitialPrompt && strings.TrimSpace(agent.ClaudeSessionID) == "" {
+		if prompt := strings.TrimSpace(agent.InitialPrompt); prompt != "" {
+			args = append(args, prompt)
+		}
 	}
 	return args
 }

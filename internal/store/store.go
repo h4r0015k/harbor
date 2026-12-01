@@ -13,6 +13,7 @@ import (
 	"sync"
 	"unicode"
 
+	"harbor/internal/git"
 	"harbor/internal/model"
 )
 
@@ -156,26 +157,64 @@ func (s *Store) GetAgent(id string) (model.Agent, bool) {
 }
 
 func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
+	if !model.ValidPermissionMode(in.PermissionMode) {
+		return model.Agent{}, fmt.Errorf("%w: invalid permission mode %q", ErrInvalidInput, in.PermissionMode)
+	}
+
+	cwdRaw := strings.TrimSpace(in.Cwd)
+	if cwdRaw == "" && len(in.Targets) > 0 && strings.TrimSpace(in.Targets[0].Path) != "" {
+		cwdRaw = strings.TrimSpace(in.Targets[0].Path)
+	}
+
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		return model.Agent{}, fmt.Errorf("%w: agent name is required", ErrInvalidInput)
+		if cwdRaw == "" {
+			return model.Agent{}, fmt.Errorf("%w: agent name is required", ErrInvalidInput)
+		}
+		expanded := filepath.Clean(model.ExpandHome(cwdRaw))
+		base := filepath.Base(expanded)
+		if base == "" || base == "." || base == string(filepath.Separator) {
+			base = "session"
+		}
+		name = base
 	}
 
 	slug := slugify(name, "agent")
-	targets := make([]model.WorkspaceTarget, 0, len(in.Targets))
+	targets := make([]model.WorkspaceTarget, 0, len(in.Targets)+1)
 	for _, t := range in.Targets {
 		targets = append(targets, buildTarget(t, slug))
 	}
 
-	cwd := strings.TrimSpace(in.Cwd)
+	cwd := cwdRaw
 	if cwd == "" {
 		if len(targets) > 0 {
 			cwd = targets[0].Path
 		} else {
-			cwd = filepath.Join("/Users/dev/work", slug)
+			cwd = filepath.Join(git.DefaultBaseDir(), slug)
 		}
 	}
-	cwd = model.ExpandHome(cwd)
+	cwd = filepath.Clean(model.ExpandHome(cwd))
+
+	if len(targets) == 0 && cwd != "" {
+		dirInfo := git.InspectDir(cwd)
+		kind := model.TargetKindFolder
+		if dirInfo.IsWorktree {
+			kind = model.TargetKindWorktree
+		} else if dirInfo.IsGitRepo {
+			kind = model.TargetKindRepo
+		}
+		tgtName := dirInfo.Name
+		if tgtName == "" || tgtName == "." || tgtName == string(filepath.Separator) {
+			tgtName = slug
+		}
+		targets = append(targets, model.WorkspaceTarget{
+			ID:     fmt.Sprintf("tgt-%s-%s", slugify(tgtName, slug), shortRand()),
+			Name:   tgtName,
+			Path:   dirInfo.Path,
+			Kind:   kind,
+			Branch: dirInfo.Branch,
+		})
+	}
 
 	status := model.AgentStatusIdle
 	detail := "Ready"
@@ -192,13 +231,15 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 	}
 
 	agent := model.Agent{
-		ID:           fmt.Sprintf("agent-%s-%s", slug, shortRand()),
-		Name:         name,
-		Cwd:          cwd,
-		Targets:      targets,
-		Status:       status,
-		StatusDetail: detail,
-		UpdatedAt:    "just now",
+		ID:             fmt.Sprintf("agent-%s-%s", slug, shortRand()),
+		Name:           name,
+		Cwd:            cwd,
+		Targets:        targets,
+		PermissionMode: strings.TrimSpace(in.PermissionMode),
+		InitialPrompt:  strings.TrimSpace(in.InitialPrompt),
+		Status:         status,
+		StatusDetail:   detail,
+		UpdatedAt:      "just now",
 	}
 
 	s.mu.Lock()
@@ -767,33 +808,60 @@ func (s *Store) GetPRs(agentID string) ([]model.PullRequest, error) {
 }
 
 func buildTarget(in model.CreateTargetInput, fallbackSlug string) model.WorkspaceTarget {
+	rawPath := strings.TrimSpace(in.Path)
+	var inspected *git.DirInfo
+	if rawPath != "" {
+		d := git.InspectDir(rawPath)
+		inspected = &d
+	}
+
 	kind := in.Kind
 	if kind == "" {
-		kind = model.TargetKindWorktree
+		if inspected != nil && inspected.Exists {
+			if inspected.IsWorktree {
+				kind = model.TargetKindWorktree
+			} else if inspected.IsGitRepo {
+				kind = model.TargetKindRepo
+			} else {
+				kind = model.TargetKindFolder
+			}
+		} else {
+			kind = model.TargetKindWorktree
+		}
 	}
-	slug := slugify(in.Name, fallbackSlug)
+
 	name := strings.TrimSpace(in.Name)
+	if name == "" && inspected != nil && inspected.Name != "" {
+		name = inspected.Name
+	}
+	slug := slugify(name, fallbackSlug)
 	if name == "" {
 		name = slug
 	}
-	path := strings.TrimSpace(in.Path)
-	if path == "" {
+
+	path := rawPath
+	if inspected != nil {
+		path = inspected.Path
+	} else {
+		base := git.DefaultBaseDir()
 		if kind == model.TargetKindWorktree {
-			path = filepath.Join("/Users/dev/work/.harbor/worktrees", slug)
+			path = filepath.Join(base, ".harbor", "worktrees", slug)
 		} else {
-			path = filepath.Join("/Users/dev/work", slug)
+			path = filepath.Join(base, slug)
 		}
 	}
-	path = model.ExpandHome(path)
 
 	var branch, baseBranch string
 	if kind != model.TargetKindFolder {
 		branch = strings.TrimSpace(in.Branch)
-		if branch == "" {
+		if branch == "" && inspected != nil && inspected.Branch != "" {
+			branch = inspected.Branch
+		}
+		if branch == "" && (inspected == nil || !inspected.Exists) {
 			branch = "agent/" + slug
 		}
 		baseBranch = strings.TrimSpace(in.BaseBranch)
-		if baseBranch == "" {
+		if baseBranch == "" && strings.TrimSpace(in.Branch) != "" {
 			baseBranch = "main"
 		}
 	}

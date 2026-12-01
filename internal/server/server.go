@@ -59,6 +59,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.HandleFunc("GET /ws/agents/{id}/terminal", s.handleTerminalWS)
 
+	s.mux.HandleFunc("GET /api/fs/dirs", s.handleListDirs)
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/agents", s.handleCreateAgent)
 	s.mux.HandleFunc("PATCH /api/agents/{id}", s.handleUpdateAgent)

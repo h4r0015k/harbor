@@ -76,9 +76,20 @@ type Agent struct {
 	Targets         []WorkspaceTarget           `json:"targets"`
 	TouchedRepos    map[string]SessionRepoTouch `json:"touchedRepos,omitempty"`
 	ClaudeSessionID string                      `json:"claudeSessionId,omitempty"`
+	PermissionMode  string                      `json:"permissionMode,omitempty"`
+	InitialPrompt   string                      `json:"initialPrompt,omitempty"`
 	Status          AgentStatus                 `json:"status"`
 	StatusDetail    string                      `json:"statusDetail,omitempty"`
 	UpdatedAt       string                      `json:"updatedAt"`
+}
+
+func ValidPermissionMode(mode string) bool {
+	switch strings.TrimSpace(mode) {
+	case "", "manual", "plan", "auto", "acceptEdits":
+		return true
+	default:
+		return false
+	}
 }
 
 type DiffMode string
@@ -361,10 +372,11 @@ type CreateTargetInput struct {
 }
 
 type CreateAgentInput struct {
-	Name          string              `json:"name"`
-	Cwd           string              `json:"cwd"`
-	Targets       []CreateTargetInput `json:"targets"`
-	InitialPrompt string              `json:"initialPrompt,omitempty"`
+	Name           string              `json:"name"`
+	Cwd            string              `json:"cwd"`
+	Targets        []CreateTargetInput `json:"targets"`
+	PermissionMode string              `json:"permissionMode,omitempty"`
+	InitialPrompt  string              `json:"initialPrompt,omitempty"`
 }
 
 type UpdateAgentInput struct {

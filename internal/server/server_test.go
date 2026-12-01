@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1073,5 +1074,68 @@ func TestReviewHookAndGitHubCommentValidation(t *testing.T) {
 	}
 	if fbBody.FormattedPrompt != "Custom fix prompt" {
 		t.Fatalf("formattedPrompt = %q, want %q", fbBody.FormattedPrompt, "Custom fix prompt")
+	}
+}
+
+func TestListDirsAndSpawnDefaults(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	tmpDir := t.TempDir()
+
+	repoDir := filepath.Join(tmpDir, "my-repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".git", "HEAD"), []byte("ref: refs/heads/master\n"), 0o644); err != nil {
+		t.Fatalf("write HEAD: %v", err)
+	}
+	notesDir := filepath.Join(tmpDir, "notes")
+	if err := os.MkdirAll(notesDir, 0o755); err != nil {
+		t.Fatalf("mkdir notes: %v", err)
+	}
+
+	dirRec := doJSON(t, srv, http.MethodGet, "/api/fs/dirs?path="+url.QueryEscape(tmpDir), nil)
+	if dirRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/fs/dirs = %d, body = %s", dirRec.Code, dirRec.Body.String())
+	}
+	var browse struct {
+		Current git.DirInfo   `json:"current"`
+		Entries []git.DirInfo `json:"entries"`
+	}
+	if err := json.Unmarshal(dirRec.Body.Bytes(), &browse); err != nil {
+		t.Fatalf("unmarshal dirs: %v", err)
+	}
+	if !browse.Current.Exists || !browse.Current.IsDir {
+		t.Fatalf("expected existing browse dir, got %+v", browse.Current)
+	}
+	if len(browse.Entries) < 2 || browse.Entries[0].Name != "my-repo" || !browse.Entries[0].IsGitRepo || browse.Entries[0].Branch != "master" || !browse.Entries[0].ProtectedBranch {
+		t.Fatalf("expected sorted git repo first with master branch & protected flag, got %+v", browse.Entries)
+	}
+
+	// Create agent with only cwd & permissionMode (no name/targets supplied).
+	spawnRec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{
+		Cwd:            repoDir,
+		PermissionMode: "plan",
+	})
+	if spawnRec.Code != http.StatusCreated {
+		t.Fatalf("spawn with defaults = %d, body = %s", spawnRec.Code, spawnRec.Body.String())
+	}
+	var spawned model.Agent
+	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spawned); err != nil {
+		t.Fatalf("unmarshal spawned: %v", err)
+	}
+	if spawned.Name != "my-repo" || spawned.PermissionMode != "plan" || len(spawned.Targets) != 1 {
+		t.Fatalf("unexpected spawned defaults: %+v", spawned)
+	}
+	if spawned.Targets[0].Kind != model.TargetKindRepo || spawned.Targets[0].Branch != "master" {
+		t.Fatalf("unexpected auto-detected target: %+v", spawned.Targets[0])
+	}
+
+	// Invalid permissionMode returns 400.
+	badRec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{
+		Name:           "bad",
+		PermissionMode: "bogus",
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid permissionMode, got %d (%s)", badRec.Code, badRec.Body.String())
 	}
 }

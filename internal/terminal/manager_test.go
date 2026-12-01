@@ -189,25 +189,42 @@ func TestBuildClaudeConfigLiteralHookURL(t *testing.T) {
 	}
 }
 
-func TestBuildCommandArgsIncludesResumeWhenSessionIDPresent(t *testing.T) {
+func TestBuildCommandArgsIncludesResumePermissionAndPrompt(t *testing.T) {
 	workDir := t.TempDir()
 	agent := model.Agent{
 		ID:              "agent-resume-test",
 		Name:            "resume",
 		Cwd:             workDir,
 		ClaudeSessionID: "sess-1234-5678",
+		PermissionMode:  "plan",
+		InitialPrompt:   "Audit auth",
 	}
 	defer CleanupClaudeConfig(agent.ID)
 
-	args := buildCommandArgs("claude", "http://127.0.0.1:7777", agent)
+	args := buildCommandArgs("claude", "http://127.0.0.1:7777", agent, true)
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--resume sess-1234-5678") {
 		t.Fatalf("expected --resume sess-1234-5678 in args, got: %q", joined)
 	}
+	if strings.Contains(joined, "--permission-mode") || strings.Contains(joined, "Audit auth") {
+		t.Fatalf("did not expect fresh-session permission/prompt when resuming: %q", joined)
+	}
 
 	agent.ClaudeSessionID = ""
-	argsFresh := buildCommandArgs("claude", "http://127.0.0.1:7777", agent)
-	if strings.Contains(strings.Join(argsFresh, " "), "--resume") {
+	argsFresh := buildCommandArgs("claude", "http://127.0.0.1:7777", agent, true)
+	joinedFresh := strings.Join(argsFresh, " ")
+	if strings.Contains(joinedFresh, "--resume") {
 		t.Fatalf("did not expect --resume when ClaudeSessionID is empty: %v", argsFresh)
+	}
+	if !strings.Contains(joinedFresh, "--permission-mode plan") {
+		t.Fatalf("expected --permission-mode plan in args, got: %q", joinedFresh)
+	}
+	if len(argsFresh) == 0 || argsFresh[len(argsFresh)-1] != "Audit auth" {
+		t.Fatalf("expected initial prompt as final arg, got: %v", argsFresh)
+	}
+
+	argsRestartNoPrompt := buildCommandArgs("claude", "http://127.0.0.1:7777", agent, false)
+	if len(argsRestartNoPrompt) > 0 && argsRestartNoPrompt[len(argsRestartNoPrompt)-1] == "Audit auth" {
+		t.Fatalf("did not expect initial prompt when includeInitialPrompt=false: %v", argsRestartNoPrompt)
 	}
 }
