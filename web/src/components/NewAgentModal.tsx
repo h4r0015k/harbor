@@ -1,353 +1,941 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
-import { slugify } from '../lib/format';
-import type { CreateTargetInput, TargetKind } from '../types';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { USE_MOCK_API, api } from '../lib/api';
+import { fileBaseName } from '../lib/format';
 import {
+  activeAgent,
   newAgentModalOpen,
   setNewAgentModalOpen,
   spawnAgent,
 } from '../store/harborStore';
-import { IconPlus, IconTrash, IconX } from './Icons';
+import type {
+  CreateTargetInput,
+  DirBrowseResponse,
+  DirInfo,
+  PermissionMode,
+  TargetKind,
+} from '../types';
+import { TargetKindIcon } from './AgentMeta';
+import {
+  IconAlertCircle,
+  IconArrowUp,
+  IconCheck,
+  IconFolder,
+  IconGitBranch,
+  IconPlus,
+  IconX,
+} from './Icons';
 
-interface DraftTargetRow extends CreateTargetInput {
-  key: string;
+interface ExtraDirRow {
+  key: number;
+  path: string;
+  info: DirInfo | null;
+  checking: boolean;
 }
 
-function makeTargetRow(kind: TargetKind = 'worktree'): DraftTargetRow {
+const PERMISSION_MODES: {
+  id: PermissionMode;
+  label: string;
+  hint: string;
+}[] = [
+  { id: 'manual', label: 'Ask', hint: 'Confirm edits & commands' },
+  { id: 'plan', label: 'Plan', hint: 'Read-only planning first' },
+  { id: 'auto', label: 'Auto-edit', hint: 'Apply file edits automatically' },
+];
+
+function dirInfoKind(info: DirInfo | null | undefined): TargetKind {
+  if (!info) return 'folder';
+  if (info.isWorktree) return 'worktree';
+  if (info.isGitRepo) return 'repo';
+  return 'folder';
+}
+
+function dirInfoToTarget(path: string, info: DirInfo | null): CreateTargetInput {
   return {
-    key: `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    kind,
-    name: '',
-    path: '',
-    branch: kind === 'folder' ? undefined : '',
-    baseBranch: kind === 'folder' ? undefined : 'main',
+    name: info?.name || fileBaseName(path) || 'target',
+    path,
+    kind: dirInfoKind(info),
+    branch: info?.branch,
   };
 }
 
 export function NewAgentModal() {
-  const [name, setName] = createSignal('');
+  let cwdInputRef: HTMLInputElement | undefined;
+  let nextRowKey = 1;
+  let primaryInspectTimer: number | undefined;
+  let browseSeq = 0;
+  let primaryInspectSeq = 0;
+  const extraInspectTimers = new Map<number, number>();
+  const extraInspectSeqs = new Map<number, number>();
+
   const [cwd, setCwd] = createSignal('');
-  const [cwdEdited, setCwdEdited] = createSignal(false);
-  const [targets, setTargets] = createSignal<DraftTargetRow[]>([
-    makeTargetRow('worktree'),
-  ]);
+  const [homeDir, setHomeDir] = createSignal('');
+  const [currentInfo, setCurrentInfo] = createSignal<DirInfo | null>(null);
+  const [inspectingCwd, setInspectingCwd] = createSignal(false);
+
+  const [recentDirs, setRecentDirs] = createSignal<DirInfo[]>([]);
+  const [browserOpen, setBrowserOpen] = createSignal(false);
+  const [browserTarget, setBrowserTarget] = createSignal<'primary' | number>(
+    'primary',
+  );
+  const [browseData, setBrowseData] = createSignal<DirBrowseResponse | null>(
+    null,
+  );
+  const [browseFilter, setBrowseFilter] = createSignal('');
+  const [browsing, setBrowsing] = createSignal(false);
+  const [browseError, setBrowseError] = createSignal<string | null>(null);
+
+  const [sessionName, setSessionName] = createSignal('');
+  const [permissionMode, setPermissionMode] =
+    createSignal<PermissionMode>('manual');
+  const [extraDirs, setExtraDirs] = createSignal<ExtraDirRow[]>([]);
   const [initialPrompt, setInitialPrompt] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
+  const [submitError, setSubmitError] = createSignal<string | null>(null);
 
-  let nameInputRef: HTMLInputElement | undefined;
-
-  createEffect(() => {
-    if (newAgentModalOpen()) {
-      setName('');
-      setCwd('');
-      setCwdEdited(false);
-      setTargets([makeTargetRow('worktree')]);
-      setInitialPrompt('');
-      queueMicrotask(() => nameInputRef?.focus());
+  function clearPendingTimers() {
+    if (primaryInspectTimer !== undefined) {
+      window.clearTimeout(primaryInspectTimer);
+      primaryInspectTimer = undefined;
     }
-  });
-
-  createEffect(() => {
-    if (!newAgentModalOpen()) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setNewAgentModalOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    onCleanup(() => window.removeEventListener('keydown', onKeyDown));
-  });
-
-  const handleNameInput = (value: string) => {
-    setName(value);
-    const slug = slugify(value);
-    if (!cwdEdited()) {
-      setCwd(slug ? `/Users/dev/work/.harbor/worktrees/${slug}` : '');
+    for (const timer of extraInspectTimers.values()) {
+      window.clearTimeout(timer);
     }
-    setTargets((prev) =>
-      prev.map((row, idx) => {
-        if (idx !== 0) return row;
-        return {
-          ...row,
-          name: row.name || slug,
-          branch:
-            row.kind === 'folder'
-              ? undefined
-              : row.branch || (slug ? `agent/${slug}` : ''),
-        };
-      }),
-    );
-  };
+    extraInspectTimers.clear();
+  }
 
-  const updateTargetRow = (
-    key: string,
-    patch: Partial<DraftTargetRow>,
-  ) => {
-    setTargets((prev) =>
-      prev.map((row) => (row.key === key ? { ...row, ...patch } : row)),
-    );
-  };
+  onCleanup(clearPendingTimers);
 
-  const addTargetRow = () => {
-    setTargets((prev) => [...prev, makeTargetRow('repo')]);
-  };
-
-  const removeTargetRow = (key: string) => {
-    setTargets((prev) =>
-      prev.length > 1 ? prev.filter((r) => r.key !== key) : prev,
-    );
-  };
-
-  const handleSubmit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (!name().trim() || submitting()) return;
-    setSubmitting(true);
+  async function loadBrowse(
+    path?: string,
+    opts?: { applyPrimary?: boolean; syncCwdIfEmpty?: boolean },
+  ) {
+    const seq = ++browseSeq;
+    setBrowsing(true);
+    setBrowseError(null);
     try {
-      const slug = slugify(name());
-      const cleanedTargets: CreateTargetInput[] = targets().map((t, idx) => ({
-        kind: t.kind,
-        name: t.name.trim() || (idx === 0 ? slug : `target-${idx + 1}`),
-        path: t.path.trim() || (idx === 0 ? cwd().trim() : ''),
-        branch: t.kind === 'folder' ? undefined : t.branch?.trim() || undefined,
-        baseBranch:
-          t.kind === 'folder' ? undefined : t.baseBranch?.trim() || 'main',
-      }));
+      const res = await api.browseDirs(path);
+      if (seq !== browseSeq) return;
+      setHomeDir(res.homeDir);
+      setRecentDirs(res.recent);
+      setBrowseData(res);
+      setBrowseFilter('');
+      if (opts?.syncCwdIfEmpty && !cwd().trim()) {
+        const seed = res.recent[0]?.path || res.homeDir;
+        setCwd(seed);
+        if (seed === res.current.path) {
+          setCurrentInfo(res.current);
+        } else {
+          void inspectPrimaryNow(seed);
+        }
+      } else if (opts?.applyPrimary) {
+        setCurrentInfo(res.current);
+      }
+    } catch (err) {
+      if (seq !== browseSeq) return;
+      setBrowseError(
+        err instanceof Error ? err.message : 'Failed to list directories',
+      );
+    } finally {
+      if (seq === browseSeq) {
+        setBrowsing(false);
+      }
+    }
+  }
 
+  async function inspectPrimaryNow(path: string) {
+    const trimmed = path.trim();
+    if (!trimmed) {
+      primaryInspectSeq++;
+      setCurrentInfo(null);
+      setInspectingCwd(false);
+      return;
+    }
+    const seq = ++primaryInspectSeq;
+    setInspectingCwd(true);
+    try {
+      const res = await api.browseDirs(trimmed);
+      if (seq !== primaryInspectSeq) return;
+      setHomeDir(res.homeDir);
+      setRecentDirs(res.recent);
+      setCurrentInfo(res.current);
+      if (browserOpen() && browserTarget() === 'primary') {
+        setBrowseData(res);
+        setBrowseFilter('');
+      }
+    } catch {
+      if (seq !== primaryInspectSeq) return;
+      setCurrentInfo(null);
+    } finally {
+      if (seq === primaryInspectSeq) {
+        setInspectingCwd(false);
+      }
+    }
+  }
+
+  function handleCwdInput(next: string) {
+    setCwd(next);
+    setSubmitError(null);
+    if (primaryInspectTimer !== undefined) {
+      window.clearTimeout(primaryInspectTimer);
+    }
+    const trimmed = next.trim();
+    if (!trimmed) {
+      setCurrentInfo(null);
+      setInspectingCwd(false);
+      return;
+    }
+    setInspectingCwd(true);
+    primaryInspectTimer = window.setTimeout(() => {
+      primaryInspectTimer = undefined;
+      void inspectPrimaryNow(trimmed);
+    }, 180);
+  }
+
+  function applyPrimaryDir(dirPath: string, knownInfo?: DirInfo) {
+    if (primaryInspectTimer !== undefined) {
+      window.clearTimeout(primaryInspectTimer);
+      primaryInspectTimer = undefined;
+    }
+    setCwd(dirPath);
+    setSubmitError(null);
+    if (knownInfo) {
+      setCurrentInfo(knownInfo);
+      setInspectingCwd(false);
+    }
+    if (browserOpen() && browserTarget() === 'primary') {
+      void loadBrowse(dirPath, { applyPrimary: !knownInfo });
+    } else if (!knownInfo) {
+      void inspectPrimaryNow(dirPath);
+    }
+  }
+
+  async function inspectExtraRowNow(key: number, path: string) {
+    const trimmed = path.trim();
+    const seq = (extraInspectSeqs.get(key) ?? 0) + 1;
+    extraInspectSeqs.set(key, seq);
+
+    if (!trimmed) {
+      setExtraDirs((rows) =>
+        rows.map((r) => (r.key === key ? { ...r, info: null, checking: false } : r)),
+      );
+      return;
+    }
+
+    setExtraDirs((rows) =>
+      rows.map((r) => (r.key === key ? { ...r, checking: true } : r)),
+    );
+    try {
+      const res = await api.browseDirs(trimmed);
+      if (extraInspectSeqs.get(key) !== seq) return;
+      setExtraDirs((rows) =>
+        rows.map((r) =>
+          r.key === key ? { ...r, info: res.current, checking: false } : r,
+        ),
+      );
+    } catch {
+      if (extraInspectSeqs.get(key) !== seq) return;
+      setExtraDirs((rows) =>
+        rows.map((r) => (r.key === key ? { ...r, info: null, checking: false } : r)),
+      );
+    }
+  }
+
+  function handleExtraPathInput(key: number, nextPath: string) {
+    setSubmitError(null);
+    setExtraDirs((rows) =>
+      rows.map((r) => (r.key === key ? { ...r, path: nextPath } : r)),
+    );
+    const existingTimer = extraInspectTimers.get(key);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    const timer = window.setTimeout(() => {
+      extraInspectTimers.delete(key);
+      void inspectExtraRowNow(key, nextPath);
+    }, 180);
+    extraInspectTimers.set(key, timer);
+  }
+
+  function openBrowserFor(target: 'primary' | number) {
+    if (browserOpen() && browserTarget() === target) {
+      setBrowserOpen(false);
+      return;
+    }
+    setBrowserTarget(target);
+    setBrowserOpen(true);
+    const targetPath =
+      target === 'primary'
+        ? cwd().trim()
+        : extraDirs().find((r) => r.key === target)?.path.trim() ||
+          cwd().trim();
+    void loadBrowse(targetPath || undefined);
+  }
+
+  function handleBrowserEntryClick(entry: DirInfo) {
+    const target = browserTarget();
+    if (target === 'primary') {
+      applyPrimaryDir(entry.path, entry);
+      return;
+    }
+    setExtraDirs((rows) =>
+      rows.map((r) =>
+        r.key === target ? { ...r, path: entry.path, info: entry, checking: false } : r,
+      ),
+    );
+    void loadBrowse(entry.path);
+  }
+
+  function addExtraDir() {
+    const key = nextRowKey++;
+    setExtraDirs((rows) => [
+      ...rows,
+      { key, path: '', info: null, checking: false },
+    ]);
+  }
+
+  function removeExtraDir(key: number) {
+    const timer = extraInspectTimers.get(key);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      extraInspectTimers.delete(key);
+    }
+    extraInspectSeqs.delete(key);
+    if (browserTarget() === key) {
+      setBrowserTarget('primary');
+    }
+    setExtraDirs((rows) => rows.filter((r) => r.key !== key));
+  }
+
+  createEffect(() => {
+    if (!newAgentModalOpen()) {
+      clearPendingTimers();
+      return;
+    }
+
+    const seedCwd = activeAgent()?.cwd ?? '';
+    setCwd(seedCwd);
+    setCurrentInfo(null);
+    setInspectingCwd(Boolean(seedCwd));
+    setBrowserOpen(false);
+    setBrowserTarget('primary');
+    setBrowseFilter('');
+    setBrowseError(null);
+    setSessionName('');
+    setPermissionMode('manual');
+    setExtraDirs([]);
+    setInitialPrompt('');
+    setSubmitError(null);
+    setSubmitting(false);
+
+    void loadBrowse(seedCwd || undefined, {
+      applyPrimary: Boolean(seedCwd),
+      syncCwdIfEmpty: !seedCwd,
+    });
+    queueMicrotask(() => cwdInputRef?.focus());
+  });
+
+  const filteredEntries = createMemo(() => {
+    const entries = browseData()?.entries ?? [];
+    const q = browseFilter().trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((entry) => entry.name.toLowerCase().includes(q));
+  });
+
+  const namePlaceholder = createMemo(
+    () => fileBaseName(cwd().trim()) || 'session',
+  );
+
+  const activeModeHint = createMemo(
+    () =>
+      PERMISSION_MODES.find((m) => m.id === permissionMode())?.hint ?? '',
+  );
+
+  const invalidExtraRow = createMemo(() => {
+    if (USE_MOCK_API) return false;
+    return extraDirs().some(
+      (row) => row.path.trim() !== '' && row.info && (!row.info.exists || !row.info.isDir),
+    );
+  });
+
+  const canSubmit = createMemo(() => {
+    if (submitting()) return false;
+    const trimmedCwd = cwd().trim();
+    if (!trimmedCwd) return false;
+    if (!USE_MOCK_API) {
+      const info = currentInfo();
+      if (info && (!info.exists || !info.isDir)) return false;
+      if (invalidExtraRow()) return false;
+    }
+    return true;
+  });
+
+  function close() {
+    if (submitting()) return;
+    setNewAgentModalOpen(false);
+  }
+
+  async function handleSubmit(e?: SubmitEvent) {
+    e?.preventDefault();
+    if (!canSubmit()) return;
+
+    const trimmedCwd = cwd().trim();
+    const extraTargets = extraDirs()
+      .map((row) => ({ ...row, path: row.path.trim() }))
+      .filter((row) => row.path.length > 0 && row.path !== trimmedCwd)
+      .map((row) => dirInfoToTarget(row.path, row.info));
+
+    const targets: CreateTargetInput[] =
+      extraTargets.length > 0
+        ? [dirInfoToTarget(trimmedCwd, currentInfo()), ...extraTargets]
+        : [];
+
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
       await spawnAgent({
-        name: name().trim(),
-        cwd: cwd().trim() || cleanedTargets[0]?.path || '',
-        targets: cleanedTargets,
+        name: sessionName().trim(),
+        cwd: trimmedCwd,
+        targets,
+        permissionMode: permissionMode(),
         initialPrompt: initialPrompt().trim() || undefined,
       });
       setNewAgentModalOpen(false);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Failed to launch session',
+      );
     } finally {
       setSubmitting(false);
     }
-  };
+  }
+
+  function handleModalKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void handleSubmit();
+    }
+  }
 
   return (
     <Show when={newAgentModalOpen()}>
       <div
-        class="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
         onClick={(e) => {
-          if (e.target === e.currentTarget) setNewAgentModalOpen(false);
+          if (e.target === e.currentTarget) close();
         }}
+        onKeyDown={handleModalKeyDown}
       >
         <div
           role="dialog"
           aria-modal="true"
-          aria-labelledby="spawn-agent-title"
-          class="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-lg border border-border-strong bg-surface shadow-2xl"
+          aria-label="New session"
+          class="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded border border-border-strong bg-surface shadow-2xl"
         >
-          <div class="flex items-center justify-between border-b border-border px-4 py-3">
+          {/* Header */}
+          <div class="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
             <div>
-              <h2 id="spawn-agent-title" class="text-sm font-semibold text-fg">
-                Spawn Agent
-              </h2>
-              <p class="text-[11px] text-fg-subtle">
-                Attach one or more worktrees, repos, or folders (--add-dir).
+              <h2 class="text-md font-semibold text-fg">New Session</h2>
+              <p class="text-xs text-fg-subtle">
+                Pick a working directory, starting permissions, and optional task prompt
               </p>
             </div>
             <button
               type="button"
-              aria-label="Close modal"
-              onClick={() => setNewAgentModalOpen(false)}
-              class="rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
+              onClick={close}
+              class="rounded p-1 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg"
+              title="Close (Esc)"
             >
-              <IconX class="h-3.5 w-3.5" />
+              <IconX class="h-4 w-4" />
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} class="space-y-4 p-4">
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  for="spawn-agent-name"
-                  class="block text-xs font-medium text-fg-muted mb-1"
-                >
-                  Session Name
+          <form
+            onSubmit={(e) => void handleSubmit(e)}
+            class="flex-1 space-y-4 overflow-y-auto px-4 py-3.5"
+          >
+            {/* Working Directory */}
+            <div>
+              <div class="mb-1 flex items-center justify-between">
+                <label class="text-xs font-medium text-fg-muted">
+                  Working Directory
                 </label>
-                <input
-                  id="spawn-agent-name"
-                  ref={nameInputRef}
-                  type="text"
-                  required
-                  placeholder="e.g. auth-refresh"
-                  value={name()}
-                  onInput={(e) => handleNameInput(e.currentTarget.value)}
-                  class="w-full rounded border border-border bg-canvas px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                />
+                <Show when={homeDir() && cwd().trim() !== homeDir()}>
+                  <button
+                    type="button"
+                    onClick={() => applyPrimaryDir(homeDir())}
+                    class="text-xs text-fg-subtle transition-colors hover:text-fg"
+                  >
+                    Use home
+                  </button>
+                </Show>
               </div>
 
-              <div>
-                <label
-                  for="spawn-agent-cwd"
-                  class="block text-xs font-medium text-fg-muted mb-1"
-                >
-                  Primary Working Dir
-                </label>
+              <div class="flex items-center gap-1.5">
                 <input
-                  id="spawn-agent-cwd"
+                  ref={cwdInputRef}
                   type="text"
-                  placeholder="/path/to/primary"
                   value={cwd()}
-                  onInput={(e) => {
-                    setCwdEdited(true);
-                    setCwd(e.currentTarget.value);
-                  }}
-                  class="w-full rounded border border-border bg-canvas px-2.5 py-1.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+                  onInput={(e) => handleCwdInput(e.currentTarget.value)}
+                  placeholder={homeDir() || '/path/to/repo'}
+                  class="h-8 min-w-0 flex-1 rounded border border-border-strong bg-bg px-2.5 font-mono text-xs text-fg outline-none focus:border-accent"
                 />
-              </div>
-            </div>
-
-            {/* Attached Targets */}
-            <div class="space-y-2">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-medium text-fg-muted">
-                  Attached Targets ({targets().length})
-                </span>
                 <button
                   type="button"
-                  onClick={addTargetRow}
-                  class="inline-flex items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2 py-0.5 text-[11px] text-fg cursor-pointer"
+                  onClick={() => openBrowserFor('primary')}
+                  class={`flex h-8 shrink-0 items-center gap-1.5 rounded border px-2.5 text-xs font-medium transition-colors ${
+                    browserOpen() && browserTarget() === 'primary'
+                      ? 'border-accent bg-accent-muted text-fg'
+                      : 'border-border-strong bg-bg text-fg-muted hover:bg-surface-hover hover:text-fg'
+                  }`}
                 >
-                  <IconPlus class="h-3 w-3" />
-                  <span>Add repo / folder</span>
+                  <IconFolder class="h-3.5 w-3.5" />
+                  <span>Browse</span>
                 </button>
               </div>
 
-              <div class="space-y-2">
-                <For each={targets()}>
-                  {(row) => (
-                    <div class="rounded border border-border bg-canvas p-2.5 space-y-2">
-                      <div class="flex items-center gap-2">
-                        <select
-                          aria-label="Target kind"
-                          value={row.kind}
-                          onChange={(e) => {
-                            const kind = e.currentTarget.value as TargetKind;
-                            updateTargetRow(row.key, {
-                              kind,
-                              branch:
-                                kind === 'folder' ? undefined : row.branch ?? '',
-                              baseBranch:
-                                kind === 'folder'
-                                  ? undefined
-                                  : row.baseBranch ?? 'main',
-                            });
-                          }}
-                          class="rounded border border-border bg-surface px-2 py-1 text-[11px] text-fg focus:border-border-strong focus:outline-none"
-                        >
-                          <option value="worktree">worktree</option>
-                          <option value="repo">repo</option>
-                          <option value="folder">folder</option>
-                        </select>
-
-                        <input
-                          type="text"
-                          aria-label="Target name"
-                          placeholder="name (e.g. web-app)"
-                          value={row.name}
-                          onInput={(e) =>
-                            updateTargetRow(row.key, {
-                              name: e.currentTarget.value,
-                            })
-                          }
-                          class="w-32 rounded border border-border bg-surface px-2 py-1 font-mono-code text-[11px] text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+              {/* Live directory inspection */}
+              <div class="mt-1.5 flex min-h-5 flex-wrap items-center gap-1.5 text-xs">
+                <Show
+                  when={currentInfo()}
+                  fallback={
+                    <Show when={inspectingCwd() && cwd().trim()}>
+                      <span class="text-fg-subtle">Checking directory...</span>
+                    </Show>
+                  }
+                >
+                  {(info) => (
+                    <Show
+                      when={info().exists && info().isDir}
+                      fallback={
+                        <span class="inline-flex items-center gap-1 text-danger">
+                          <IconAlertCircle class="h-3 w-3 shrink-0" />
+                          <span>Directory not found</span>
+                        </span>
+                      }
+                    >
+                      <span class="inline-flex items-center gap-1 rounded border border-border bg-bg px-1.5 py-0.5 text-fg-muted">
+                        <TargetKindIcon
+                          kind={dirInfoKind(info())}
+                          class="h-3 w-3 shrink-0 text-fg-subtle"
                         />
+                        <span>
+                          {info().isWorktree
+                            ? 'worktree'
+                            : info().isGitRepo
+                              ? 'git repo'
+                              : 'folder'}
+                        </span>
+                      </span>
 
-                        <input
-                          type="text"
-                          aria-label="Target path"
-                          placeholder="/path/on/disk"
-                          value={row.path}
-                          onInput={(e) =>
-                            updateTargetRow(row.key, {
-                              path: e.currentTarget.value,
-                            })
-                          }
-                          class="flex-1 min-w-0 rounded border border-border bg-surface px-2 py-1 font-mono-code text-[11px] text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                        />
-
-                        <Show when={targets().length > 1}>
-                          <button
-                            type="button"
-                            aria-label="Remove target"
-                            title="Remove target"
-                            onClick={() => removeTargetRow(row.key)}
-                            class="p-1 text-fg-subtle hover:text-danger cursor-pointer"
-                          >
-                            <IconTrash class="h-3.5 w-3.5" />
-                          </button>
-                        </Show>
-                      </div>
-
-                      <Show when={row.kind !== 'folder'}>
-                        <div class="grid grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            aria-label="Target branch"
-                            placeholder="branch (e.g. agent/auth)"
-                            value={row.branch ?? ''}
-                            onInput={(e) =>
-                              updateTargetRow(row.key, {
-                                branch: e.currentTarget.value,
-                              })
-                            }
-                            class="rounded border border-border bg-surface px-2 py-1 font-mono-code text-[11px] text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                          />
-                          <input
-                            type="text"
-                            aria-label="Target base branch"
-                            placeholder="base (main)"
-                            value={row.baseBranch ?? 'main'}
-                            onInput={(e) =>
-                              updateTargetRow(row.key, {
-                                baseBranch: e.currentTarget.value,
-                              })
-                            }
-                            class="rounded border border-border bg-surface px-2 py-1 font-mono-code text-[11px] text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                          />
-                        </div>
+                      <Show when={info().branch}>
+                        <span class="inline-flex items-center gap-1 rounded border border-border bg-bg px-1.5 py-0.5 font-mono text-fg-muted">
+                          <IconGitBranch class="h-3 w-3 shrink-0 text-fg-subtle" />
+                          <span>{info().branch}</span>
+                        </span>
                       </Show>
-                    </div>
+
+                      <Show when={info().protectedBranch}>
+                        <span class="inline-flex items-center gap-1 rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-warn">
+                          <IconAlertCircle class="h-3 w-3 shrink-0" />
+                          <span>Protected branch</span>
+                        </span>
+                      </Show>
+                    </Show>
                   )}
-                </For>
+                </Show>
+              </div>
+
+              {/* Recent directories */}
+              <Show when={recentDirs().length > 0}>
+                <div class="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <span class="shrink-0 text-2xs font-medium uppercase tracking-wider text-fg-subtle">
+                    Recent
+                  </span>
+                  <For each={recentDirs().slice(0, 5)}>
+                    {(dir) => {
+                      const isSelected = () => cwd().trim() === dir.path;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => applyPrimaryDir(dir.path, dir)}
+                          title={dir.path}
+                          class={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-xs transition-colors ${
+                            isSelected()
+                              ? 'border-accent bg-accent-muted text-fg'
+                              : 'border-border bg-bg text-fg-muted hover:border-border-strong hover:text-fg'
+                          }`}
+                        >
+                          <TargetKindIcon
+                            kind={dirInfoKind(dir)}
+                            class="h-3 w-3 shrink-0 text-fg-subtle"
+                          />
+                          <span class="max-w-28 truncate">{dir.name}</span>
+                          <Show when={dir.branch}>
+                            <span class="max-w-20 truncate font-mono text-2xs text-fg-subtle">
+                              {dir.branch}
+                            </span>
+                          </Show>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+
+              {/* Inline Folder Browser */}
+              <Show when={browserOpen()}>
+                <div class="mt-2 overflow-hidden rounded border border-border-strong bg-bg">
+                  <div class="flex items-center justify-between gap-2 border-b border-border bg-surface-raised px-2.5 py-1.5">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={
+                          !browseData()?.parent ||
+                          browseData()?.parent === browseData()?.browseDir
+                        }
+                        onClick={() => {
+                          const parent = browseData()?.parent;
+                          if (parent) void loadBrowse(parent);
+                        }}
+                        class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-bg px-1.5 text-xs text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+                        title="Parent folder"
+                      >
+                        <IconArrowUp class="h-3 w-3" />
+                        <span>Up</span>
+                      </button>
+                      <Show
+                        when={
+                          homeDir() && browseData()?.browseDir !== homeDir()
+                        }
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void loadBrowse(homeDir())}
+                          class="h-6 shrink-0 rounded border border-border bg-bg px-1.5 text-xs text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+                        >
+                          Home
+                        </button>
+                      </Show>
+                      <span
+                        class="truncate font-mono text-xs text-fg-muted"
+                        title={browseData()?.browseDir}
+                      >
+                        {browseData()?.browseDir ?? '...'}
+                      </span>
+                    </div>
+
+                    <div class="flex shrink-0 items-center gap-1.5">
+                      <Show when={browserTarget() !== 'primary'}>
+                        <span class="rounded bg-accent-muted px-1.5 py-0.5 text-2xs text-fg">
+                          Extra dir
+                        </span>
+                      </Show>
+                      <button
+                        type="button"
+                        onClick={() => setBrowserOpen(false)}
+                        class="rounded px-1.5 py-0.5 text-xs text-fg-subtle hover:bg-surface-hover hover:text-fg"
+                      >
+                        Done
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="border-b border-border px-2 py-1">
+                    <input
+                      type="text"
+                      value={browseFilter()}
+                      onInput={(e) => setBrowseFilter(e.currentTarget.value)}
+                      placeholder="Filter subfolders..."
+                      class="w-full bg-transparent text-xs text-fg outline-none placeholder:text-fg-subtle"
+                    />
+                  </div>
+
+                  <Show when={browseError()}>
+                    <div class="px-2.5 py-2 text-xs text-danger">
+                      {browseError()}
+                    </div>
+                  </Show>
+
+                  <div class="max-h-44 overflow-y-auto divide-y divide-border/60">
+                    <Show
+                      when={!browsing() || filteredEntries().length > 0}
+                      fallback={
+                        <div class="px-2.5 py-3 text-center text-xs text-fg-subtle">
+                          Loading directories...
+                        </div>
+                      }
+                    >
+                      <For
+                        each={filteredEntries()}
+                        fallback={
+                          <div class="px-2.5 py-3 text-center text-xs text-fg-subtle">
+                            {browseFilter().trim()
+                              ? 'No matching subfolders'
+                              : 'No subfolders here'}
+                          </div>
+                        }
+                      >
+                        {(entry) => {
+                          const isActive = () =>
+                            browserTarget() === 'primary'
+                              ? cwd().trim() === entry.path
+                              : extraDirs().find((r) => r.key === browserTarget())
+                                  ?.path.trim() === entry.path;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleBrowserEntryClick(entry)}
+                              class={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                isActive()
+                                  ? 'bg-accent-muted/70 text-fg'
+                                  : 'text-fg-muted hover:bg-surface-hover hover:text-fg'
+                              }`}
+                            >
+                              <span class="flex min-w-0 items-center gap-2">
+                                <TargetKindIcon
+                                  kind={dirInfoKind(entry)}
+                                  class="h-3.5 w-3.5 shrink-0 text-fg-subtle"
+                                />
+                                <span class="truncate">{entry.name}</span>
+                              </span>
+                              <Show when={entry.branch}>
+                                <span
+                                  class={`shrink-0 font-mono text-2xs ${
+                                    entry.protectedBranch
+                                      ? 'text-warn'
+                                      : 'text-fg-subtle'
+                                  }`}
+                                >
+                                  {entry.branch}
+                                </span>
+                              </Show>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </Show>
+                  </div>
+                </div>
+              </Show>
+            </div>
+
+            {/* Session Name & Start Mode */}
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-12">
+              <div class="sm:col-span-5">
+                <label class="mb-1 block text-xs font-medium text-fg-muted">
+                  Session Name{' '}
+                  <span class="font-normal text-fg-subtle">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={sessionName()}
+                  onInput={(e) => setSessionName(e.currentTarget.value)}
+                  placeholder={namePlaceholder()}
+                  class="h-8 w-full rounded border border-border-strong bg-bg px-2.5 text-xs text-fg outline-none focus:border-accent"
+                />
+              </div>
+
+              <div class="sm:col-span-7">
+                <div class="mb-1 flex items-center justify-between">
+                  <label class="text-xs font-medium text-fg-muted">
+                    Start Mode
+                  </label>
+                  <span class="text-2xs text-fg-subtle">
+                    {activeModeHint()}
+                  </span>
+                </div>
+                <div class="grid h-8 grid-cols-3 rounded border border-border-strong bg-bg p-0.5">
+                  <For each={PERMISSION_MODES}>
+                    {(mode) => {
+                      const active = () => permissionMode() === mode.id;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setPermissionMode(mode.id)}
+                          title={mode.hint}
+                          class={`flex items-center justify-center gap-1 rounded-sm text-xs font-medium transition-colors ${
+                            active()
+                              ? 'bg-accent text-white'
+                              : 'text-fg-muted hover:text-fg'
+                          }`}
+                        >
+                          <Show when={active()}>
+                            <IconCheck class="h-3 w-3 shrink-0" />
+                          </Show>
+                          <span>{mode.label}</span>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
               </div>
             </div>
 
+            {/* Extra Directories (--add-dir) */}
             <div>
-              <label
-                for="spawn-initial-prompt"
-                class="block text-xs font-medium text-fg-muted mb-1"
+              <Show
+                when={extraDirs().length > 0}
+                fallback={
+                  <button
+                    type="button"
+                    onClick={addExtraDir}
+                    class="inline-flex items-center gap-1 text-xs text-fg-subtle transition-colors hover:text-fg"
+                  >
+                    <IconPlus class="h-3 w-3" />
+                    <span>Add extra directory (--add-dir)</span>
+                  </button>
+                }
               >
+                <div class="mb-1.5 flex items-center justify-between">
+                  <span class="text-xs font-medium text-fg-muted">
+                    Extra Directories{' '}
+                    <span class="font-mono text-2xs font-normal text-fg-subtle">
+                      (--add-dir)
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={addExtraDir}
+                    class="inline-flex items-center gap-1 rounded border border-border bg-bg px-2 py-0.5 text-xs text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+                  >
+                    <IconPlus class="h-3 w-3" />
+                    <span>Add</span>
+                  </button>
+                </div>
+
+                <div class="space-y-2">
+                  <For each={extraDirs()}>
+                    {(row) => (
+                      <div class="space-y-1">
+                        <div class="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={row.path}
+                            onInput={(e) =>
+                              handleExtraPathInput(row.key, e.currentTarget.value)
+                            }
+                            placeholder="/path/to/additional/repo"
+                            class="h-7 min-w-0 flex-1 rounded border border-border-strong bg-bg px-2 font-mono text-xs text-fg outline-none focus:border-accent"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => openBrowserFor(row.key)}
+                            class={`flex h-7 shrink-0 items-center gap-1 rounded border px-2 text-xs transition-colors ${
+                              browserOpen() && browserTarget() === row.key
+                                ? 'border-accent bg-accent-muted text-fg'
+                                : 'border-border-strong bg-bg text-fg-muted hover:bg-surface-hover hover:text-fg'
+                            }`}
+                          >
+                            <IconFolder class="h-3 w-3" />
+                            <span>Browse</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeExtraDir(row.key)}
+                            class="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border bg-bg text-fg-subtle transition-colors hover:border-danger-border hover:text-danger"
+                            title="Remove directory"
+                          >
+                            <IconX class="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        <Show when={row.path.trim()}>
+                          <div class="flex items-center gap-1.5 pl-0.5 text-2xs">
+                            <Show
+                              when={row.info}
+                              fallback={
+                                <Show when={row.checking}>
+                                  <span class="text-fg-subtle">Checking...</span>
+                                </Show>
+                              }
+                            >
+                              {(info) => (
+                                <Show
+                                  when={info().exists && info().isDir}
+                                  fallback={
+                                    <span class="text-danger">
+                                      Directory not found
+                                    </span>
+                                  }
+                                >
+                                  <span class="inline-flex items-center gap-1 text-fg-subtle">
+                                    <TargetKindIcon
+                                      kind={dirInfoKind(info())}
+                                      class="h-2.5 w-2.5"
+                                    />
+                                    <span>
+                                      {info().isWorktree
+                                        ? 'worktree'
+                                        : info().isGitRepo
+                                          ? 'repo'
+                                          : 'folder'}
+                                    </span>
+                                    <Show when={info().branch}>
+                                      <span class="font-mono">
+                                        · {info().branch}
+                                      </span>
+                                    </Show>
+                                  </span>
+                                </Show>
+                              )}
+                            </Show>
+                          </div>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+
+            {/* Initial Prompt */}
+            <div>
+              <label class="mb-1 block text-xs font-medium text-fg-muted">
                 Initial Prompt{' '}
-                <span class="text-fg-subtle font-normal">(optional)</span>
+                <span class="font-normal text-fg-subtle">(optional)</span>
               </label>
               <textarea
-                id="spawn-initial-prompt"
-                rows={3}
-                placeholder="Describe the task for Claude..."
+                rows={2}
                 value={initialPrompt()}
                 onInput={(e) => setInitialPrompt(e.currentTarget.value)}
-                class="w-full rounded border border-border bg-canvas px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none"
+                placeholder="Describe the first task for Claude..."
+                class="w-full resize-none rounded border border-border-strong bg-bg px-2.5 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
               />
             </div>
 
-            <div class="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setNewAgentModalOpen(false)}
-                class="rounded border border-border px-3 py-1.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting() || !name().trim()}
-                class="rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-3.5 py-1.5 text-xs font-medium text-primary-fg transition cursor-pointer"
-              >
-                {submitting() ? 'Spawning...' : 'Launch Session'}
-              </button>
+            {/* Submit error */}
+            <Show when={submitError()}>
+              <div class="flex items-center gap-2 rounded border border-danger-border bg-danger-bg px-2.5 py-1.5 text-xs text-danger">
+                <IconAlertCircle class="h-3.5 w-3.5 shrink-0" />
+                <span>{submitError()}</span>
+              </div>
+            </Show>
+
+            {/* Footer */}
+            <div class="flex items-center justify-between border-t border-border pt-3">
+              <span class="text-2xs text-fg-subtle">
+                Ctrl+Enter to launch
+              </span>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={close}
+                  disabled={submitting()}
+                  class="rounded border border-border-strong bg-bg px-3 py-1.5 text-xs text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canSubmit()}
+                  class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {submitting() ? 'Launching...' : 'Launch Session'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
