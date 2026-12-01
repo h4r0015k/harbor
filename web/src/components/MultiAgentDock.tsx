@@ -63,7 +63,7 @@ export function MultiAgentDock() {
           <button
             type="button"
             onClick={() => setNewAgentModalOpen(true)}
-            class="inline-flex items-center gap-1.5 rounded border border-border bg-surface hover:border-border-strong px-2.5 py-1 text-[11px] font-medium text-fg transition cursor-pointer"
+            class="inline-flex items-center gap-1.5 rounded border border-border bg-surface hover:border-border-strong px-2.5 py-1 text-xs font-medium text-fg transition cursor-pointer"
           >
             <IconPlus class="h-3.5 w-3.5" />
             <span>New session</span>
@@ -96,7 +96,7 @@ export function MultiAgentDock() {
                           aria-haspopup="menu"
                           aria-expanded={isOpen()}
                           onClick={() => setOpenSlot(isOpen() ? null : slotIdx)}
-                          class="inline-flex items-center gap-1 rounded border border-border bg-surface hover:border-border-strong px-2.5 py-1 text-[11px] text-fg-muted hover:text-fg transition cursor-pointer"
+                          class="inline-flex items-center gap-1 rounded border border-border bg-surface hover:border-border-strong px-2.5 py-1 text-xs text-fg-muted hover:text-fg transition cursor-pointer"
                         >
                           <span>Assign session</span>
                           <IconChevronDown class="h-3 w-3 text-fg-subtle" />
@@ -204,7 +204,6 @@ export function MultiAgentDock() {
                       <div class="flex-1 min-h-0 min-w-0 overflow-hidden">
                         <XtermCanvas
                           agentId={ag().id}
-                          fontSize={11.5}
                           compact
                         />
                       </div>

@@ -227,7 +227,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
               <Show
                 when={issue.status === 'open'}
                 fallback={
-                  <div class="flex items-center justify-between border-y border-border bg-surface px-3 py-1 font-sans text-[11px] text-fg-subtle">
+                  <div class="flex items-center justify-between border-y border-border bg-surface px-3 py-1 font-sans text-xs text-fg-subtle">
                     <span class="truncate">
                       <span
                         class={
@@ -250,7 +250,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                         class={`h-1.5 w-1.5 shrink-0 rounded-full ${sev().dot}`}
                       />
                       <span
-                        class={`font-mono-code text-[10px] font-semibold uppercase shrink-0 ${sev().text}`}
+                        class={`font-mono-code text-2xs font-semibold uppercase shrink-0 ${sev().text}`}
                       >
                         {sev().label} · {issue.category}
                       </span>
@@ -263,14 +263,14 @@ export function DiffFileCard(props: DiffFileCardProps) {
                       <button
                         type="button"
                         onClick={() => props.onDismissIssue(issue)}
-                        class="rounded px-1.5 py-0.5 text-[10.5px] text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
+                        class="rounded px-1.5 py-0.5 text-xs text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
                       >
                         Dismiss
                       </button>
                       <button
                         type="button"
                         onClick={() => props.onQueueIssue(issue)}
-                        class="rounded border border-border bg-canvas hover:border-border-strong px-1.5 py-0.5 text-[10.5px] text-fg-muted hover:text-fg cursor-pointer"
+                        class="rounded border border-border bg-canvas hover:border-border-strong px-1.5 py-0.5 text-xs text-fg-muted hover:text-fg cursor-pointer"
                       >
                         Queue
                       </button>
@@ -278,13 +278,13 @@ export function DiffFileCard(props: DiffFileCardProps) {
                         type="button"
                         disabled={props.sending}
                         onClick={() => props.onFixIssue(issue)}
-                        class="rounded border border-border-strong bg-surface-2 hover:bg-surface-3 disabled:opacity-40 px-2 py-0.5 text-[10.5px] font-medium text-fg cursor-pointer"
+                        class="rounded border border-border-strong bg-surface-2 hover:bg-surface-3 disabled:opacity-40 px-2 py-0.5 text-xs font-medium text-fg cursor-pointer"
                       >
                         Fix
                       </button>
                     </div>
                   </div>
-                  <p class="mt-1 pl-3.5 text-[11.5px] text-fg-muted leading-relaxed">
+                  <p class="mt-1 pl-3.5 text-sm text-fg-muted leading-relaxed">
                     {issue.detail}
                   </p>
                 </div>
@@ -298,7 +298,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
           {(comment) => (
             <div class="border-y border-border border-l-2 border-l-accent bg-surface px-3 py-1.5 font-sans text-xs">
               <div class="flex items-center justify-between gap-2 mb-0.5">
-                <span class="font-mono-code text-[10.5px] text-fg-muted">
+                <span class="font-mono-code text-2xs text-fg-muted">
                   L{comment.lineNumber} · queued
                 </span>
                 <button
@@ -321,7 +321,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
         {/* Inline line comment composer */}
         <Show when={isLineEditing(key)}>
           <div class="border-y border-border-strong bg-surface p-2.5 font-sans">
-            <div class="mb-1.5 flex items-center justify-between text-[11px] text-fg-muted">
+            <div class="mb-1.5 flex items-center justify-between text-xs text-fg-muted">
               <span class="font-mono-code">
                 [{props.file.targetName}] {props.file.path}:
                 {props.lineTarget?.lineNumber}
@@ -342,13 +342,13 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 }
               }}
               placeholder="Note on this line..."
-              class="w-full rounded border border-border bg-canvas px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none"
+              class="w-full rounded border border-border bg-canvas px-2.5 py-1.5 text-sm text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none"
             />
             <div class="mt-2 flex justify-end gap-1.5">
               <button
                 type="button"
                 onClick={props.onCancelLineComposer}
-                class="rounded px-2.5 py-1 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
+                class="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
               >
                 Cancel
               </button>
@@ -356,7 +356,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 type="button"
                 disabled={!props.lineNote.trim()}
                 onClick={props.onSaveLineComment}
-                class="rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-2.5 py-1 text-[11px] font-medium text-primary-fg cursor-pointer"
+                class="rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-2.5 py-1 text-xs font-medium text-primary-fg cursor-pointer"
               >
                 Queue Line Note
               </button>
@@ -384,14 +384,14 @@ export function DiffFileCard(props: DiffFileCardProps) {
             fallback={
               <div class="flex items-center gap-2 min-w-0">
                 <span
-                  class={`font-mono-code text-[11px] font-semibold ${badge().textClass}`}
+                  class={`font-mono-code text-xs font-semibold ${badge().textClass}`}
                 >
                   {badge().label}
                 </span>
                 <Show when={props.isMultiTarget}>
                   <span
                     title={props.file.targetBranch ?? props.file.targetName}
-                    class="shrink-0 font-mono-code text-[11px] text-fg-muted"
+                    class="shrink-0 font-mono-code text-xs text-fg-muted"
                   >
                     {props.file.targetName}
                   </span>
@@ -403,7 +403,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                         ? `Editing directly on ${props.file.targetBranch}`
                         : `Branch: ${props.file.targetBranch}`
                     }
-                    class={`shrink-0 rounded border px-1.5 py-0.2 font-mono-code text-[10px] ${
+                    class={`shrink-0 rounded border px-1.5 py-0.2 font-mono-code text-2xs ${
                       isProtected()
                         ? 'border-warn-border bg-warn-bg text-warn'
                         : 'border-border bg-canvas text-fg-subtle'
@@ -437,14 +437,14 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 <IconChevronRight class="h-3.5 w-3.5 shrink-0 text-fg-subtle group-hover:text-fg" />
               </Show>
               <span
-                class={`font-mono-code text-[11px] font-semibold shrink-0 ${badge().textClass}`}
+                class={`font-mono-code text-xs font-semibold shrink-0 ${badge().textClass}`}
               >
                 {badge().label}
               </span>
               <Show when={props.isMultiTarget}>
                 <span
                   title={props.file.targetBranch ?? props.file.targetName}
-                  class="shrink-0 font-mono-code text-[11px] text-fg-muted"
+                  class="shrink-0 font-mono-code text-xs text-fg-muted"
                 >
                   {props.file.targetName}
                 </span>
@@ -456,7 +456,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                       ? `Editing directly on ${props.file.targetBranch}`
                       : `Branch: ${props.file.targetBranch}`
                   }
-                  class={`shrink-0 rounded border px-1.5 py-0.2 font-mono-code text-[10px] ${
+                  class={`shrink-0 rounded border px-1.5 py-0.2 font-mono-code text-2xs ${
                     isProtected()
                       ? 'border-warn-border bg-warn-bg text-warn'
                       : 'border-border bg-canvas text-fg-subtle'
@@ -478,7 +478,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
             <Show when={props.isOffPlan}>
               <span
                 title="File not listed in current plan steps"
-                class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[10px] text-fg-subtle"
+                class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-2xs text-fg-subtle"
               >
                 off-plan
               </span>
@@ -486,13 +486,13 @@ export function DiffFileCard(props: DiffFileCardProps) {
             <Show when={isOutdated()}>
               <span
                 title="Changed since you last marked this file viewed"
-                class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10px] font-medium text-warn"
+                class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-2xs font-medium text-warn"
               >
                 changed
               </span>
             </Show>
 
-            <div class="flex items-center gap-1.5 font-mono-code tabular-nums text-[11px]">
+            <div class="flex items-center gap-1.5 font-mono-code tabular-nums text-xs">
               <span class="text-ok">+{props.file.additions}</span>
               <span class="text-danger">-{props.file.deletions}</span>
             </div>
@@ -503,7 +503,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 aria-expanded={showComposer()}
                 title="Add review note for this file"
                 onClick={() => setComposerOpen((v) => !v)}
-                class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition cursor-pointer ${
+                class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs transition cursor-pointer ${
                   showComposer()
                     ? 'border-border-strong bg-surface-2 text-fg'
                     : 'border-border bg-canvas text-fg-muted hover:text-fg'
@@ -517,7 +517,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
             <button
               type="button"
               onClick={props.onToggleViewed}
-              class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition cursor-pointer ${
+              class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs transition cursor-pointer ${
                 props.viewed
                   ? 'border-ok-border bg-ok-bg text-ok'
                   : isOutdated()
@@ -566,7 +566,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                     type="button"
                     disabled={loadingDiff()}
                     onClick={() => void handleLoadDiff()}
-                    class="rounded border border-border bg-surface-2 hover:border-border-strong disabled:opacity-50 px-3 py-1 text-[11px] font-medium text-fg transition cursor-pointer"
+                    class="rounded border border-border bg-surface-2 hover:border-border-strong disabled:opacity-50 px-3 py-1 text-xs font-medium text-fg transition cursor-pointer"
                   >
                     {loadingDiff() ? 'Loading diff...' : 'Load diff'}
                   </button>
@@ -594,9 +594,9 @@ export function DiffFileCard(props: DiffFileCardProps) {
               <div>
                 <div
                   title={hunk.header}
-                  class="flex items-center gap-2 border-b border-border bg-surface/70 px-3 py-1 font-mono-code text-[11px] truncate"
+                  class="flex items-center gap-2 border-b border-border bg-surface/70 px-3 py-1 font-mono-code text-xs truncate"
                 >
-                  <span class="rounded border border-border bg-canvas px-1.5 py-0.2 text-[10px] text-fg-muted shrink-0">
+                  <span class="rounded border border-border bg-canvas px-1.5 py-0.2 text-2xs text-fg-muted shrink-0">
                     {hunkHdr.range}
                   </span>
                   <Show when={hunkHdr.context}>
@@ -610,7 +610,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                     /* SPLIT SIDE-BY-SIDE VIEW */
                     <div class={!props.wrapLines ? 'overflow-x-auto' : ''}>
                       <div
-                        class={`font-mono-code text-[12px] leading-[1.6] ${
+                        class={`font-mono-code text-sm leading-[1.6] ${
                           !props.wrapLines ? 'min-w-max' : ''
                         }`}
                       >
@@ -668,8 +668,8 @@ export function DiffFileCard(props: DiffFileCardProps) {
                                           leftLine().oldLine ?? '';
                                         return (
                                           <>
-                                            <div class="relative flex w-9 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
-                                              <span class="tabular-nums text-[10.5px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                            <div class="relative flex w-10 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
+                                              <span class="tabular-nums text-2xs text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
                                                 {lineNum()}
                                               </span>
                                               <button
@@ -726,8 +726,8 @@ export function DiffFileCard(props: DiffFileCardProps) {
                                           '';
                                         return (
                                           <>
-                                            <div class="relative flex w-9 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
-                                              <span class="tabular-nums text-[10.5px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                            <div class="relative flex w-10 shrink-0 items-center justify-end border-r border-border bg-surface/50 pr-1.5 select-none">
+                                              <span class="tabular-nums text-2xs text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
                                                 {lineNum()}
                                               </span>
                                               <button
@@ -781,7 +781,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                   {/* UNIFIED VIEW */}
                   <div class={!props.wrapLines ? 'overflow-x-auto' : ''}>
                     <div
-                      class={`font-mono-code text-[12.5px] leading-[1.65] ${
+                      class={`font-mono-code text-sm leading-[1.65] ${
                         !props.wrapLines ? 'min-w-max' : ''
                       }`}
                     >
@@ -834,10 +834,10 @@ export function DiffFileCard(props: DiffFileCardProps) {
                               >
                                 {/* Compact line-number gutter with hover/focus + */}
                                 <div class="relative flex w-16 shrink-0 items-center justify-end gap-1.5 border-r border-border bg-surface/50 pr-2 select-none">
-                                  <span class="w-6 text-right tabular-nums text-[11px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                  <span class="w-6 text-right tabular-nums text-2xs text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
                                     {line.oldLine ?? ''}
                                   </span>
-                                  <span class="w-6 text-right tabular-nums text-[11px] text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
+                                  <span class="w-6 text-right tabular-nums text-2xs text-fg-subtle group-hover:opacity-0 group-focus-within:opacity-0">
                                     {line.newLine ?? ''}
                                   </span>
                                   <button
@@ -890,7 +890,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
         </For>
       </div>
             <Show when={props.file.truncated}>
-              <div class="border-t border-border bg-surface px-3 py-1.5 text-center text-[11px] text-fg-muted">
+              <div class="border-t border-border bg-surface px-3 py-1.5 text-center text-xs text-fg-muted">
                 Diff truncated · {props.file.omittedLines ?? 0} lines omitted
               </div>
             </Show>
@@ -940,7 +940,7 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 }
               }}
               placeholder={`Note for ${fileBaseName(props.file.path)} (${props.file.targetName}) · Ctrl+Enter to queue`}
-              class="flex-1 min-w-0 rounded border border-border bg-canvas px-2.5 py-1 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none leading-5"
+              class="flex-1 min-w-0 rounded border border-border bg-canvas px-2.5 py-1 text-sm text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none leading-5"
             />
 
             <Show when={props.noteValue.trim().length > 0}>
@@ -948,14 +948,14 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 type="button"
                 disabled={props.sending}
                 onClick={props.onSendOnlyThis}
-                class="shrink-0 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-[11px] text-fg transition cursor-pointer"
+                class="shrink-0 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-xs text-fg transition cursor-pointer"
               >
                 Send now
               </button>
               <button
                 type="button"
                 onClick={props.onQueueChange}
-                class="inline-flex shrink-0 items-center gap-1 rounded bg-primary-bg hover:bg-primary-hover px-2.5 py-1 text-[11px] font-medium text-primary-fg transition cursor-pointer"
+                class="inline-flex shrink-0 items-center gap-1 rounded bg-primary-bg hover:bg-primary-hover px-2.5 py-1 text-xs font-medium text-primary-fg transition cursor-pointer"
               >
                 <span>{props.showNextAction ? 'Queue & Next' : 'Queue'}</span>
                 <Show when={props.showNextAction}>

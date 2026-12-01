@@ -1,10 +1,9 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { useDismissible } from '../lib/useDismissible';
-import type { AutonomyMode, WorkspaceTarget } from '../types';
+import type { WorkspaceTarget } from '../types';
 import {
   activeAgent,
   activeAgentId,
-  activeAutonomyMode,
   activeTerminalBanner,
   dismissTerminalBanner,
   getPrimaryDisplayTargets,
@@ -39,36 +38,6 @@ import { MultiAgentDock } from './MultiAgentDock';
 import { SessionPicker } from './SessionPicker';
 import { XtermCanvas } from './XtermCanvas';
 
-const AUTONOMY_META: Record<
-  AutonomyMode,
-  { label: string; cls: string; description: string }
-> = {
-  ask: {
-    label: 'Ask',
-    cls: 'border-border bg-canvas text-fg-muted',
-    description:
-      'Claude asks for approval before edits and potentially risky shell commands.',
-  },
-  auto: {
-    label: 'Auto-edit',
-    cls: 'border-warn-border bg-warn-bg text-warn',
-    description:
-      'Auto mode is on — file edits execute automatically without prompting.',
-  },
-  plan: {
-    label: 'Plan',
-    cls: 'border-info-border bg-info-bg text-info',
-    description:
-      'Read-only Plan Mode — Claude inspects code and proposes a plan before modifying files.',
-  },
-  bypass: {
-    label: 'Bypass',
-    cls: 'border-danger-border bg-danger-bg text-danger',
-    description:
-      'Permission prompts are bypassed in this session. Review Changes closely.',
-  },
-};
-
 export function TerminalPane() {
   let stageRef: HTMLDivElement | undefined;
 
@@ -77,7 +46,6 @@ export function TerminalPane() {
   const [mainPickerOpen, setMainPickerOpen] = createSignal(false);
   const [targetsOpen, setTargetsOpen] = createSignal(false);
   const [restartMenuOpen, setRestartMenuOpen] = createSignal(false);
-  const [autonomyInfoOpen, setAutonomyInfoOpen] = createSignal(false);
 
   const handleCopyTarget = async (target: WorkspaceTarget) => {
     const value = target.branch ?? target.path;
@@ -98,7 +66,6 @@ export function TerminalPane() {
     setMainPickerOpen(false);
     setTargetsOpen(false);
     setRestartMenuOpen(false);
-    setAutonomyInfoOpen(false);
   });
 
   useDismissible(
@@ -111,12 +78,6 @@ export function TerminalPane() {
     () => restartMenuOpen(),
     () => '[data-restart-menu]',
     () => setRestartMenuOpen(false),
-  );
-
-  useDismissible(
-    () => autonomyInfoOpen(),
-    () => '[data-autonomy-pill]',
-    () => setAutonomyInfoOpen(false),
   );
 
   const startVerticalResize = (startEvent: PointerEvent) => {
@@ -196,7 +157,7 @@ export function TerminalPane() {
                         <span
                           onDblClick={() => setEditingName(true)}
                           title="Double-click to rename agent"
-                          class="text-[13px] font-medium text-fg cursor-text"
+                          class="text-md font-medium text-fg cursor-text"
                         >
                           {agent().name}
                         </span>
@@ -236,7 +197,7 @@ export function TerminalPane() {
                   >
                     <InlineRenameInput
                       initialValue={agent().name}
-                      class="w-40 shrink-0 rounded border border-border-strong bg-canvas px-2 py-0.5 text-[13px] font-medium text-fg focus:outline-none"
+                      class="w-40 shrink-0 rounded border border-border-strong bg-canvas px-2 py-0.5 text-md font-medium text-fg focus:outline-none"
                       onCommit={(nextName) => {
                         setEditingName(false);
                         void renameAgent(agent().id, nextName);
@@ -255,7 +216,7 @@ export function TerminalPane() {
                             type="button"
                             onClick={() => void handleCopyTarget(target())}
                             title={`${target().kind} · ${target().path} (click to copy ${target().branch ? 'branch' : 'path'})${isWarnBranch() ? ' — editing directly on protected branch' : ''}`}
-                            class={`inline-flex max-w-[240px] items-center gap-1.5 rounded border px-2 py-0.5 font-mono-code text-[11px] transition cursor-pointer min-w-0 ${
+                            class={`inline-flex max-w-[240px] items-center gap-1.5 rounded border px-2 py-0.5 font-mono-code text-xs transition cursor-pointer min-w-0 ${
                               isWarnBranch()
                                 ? 'border-warn-border bg-warn-bg text-warn hover:brightness-110'
                                 : 'border-border bg-canvas hover:border-border-strong text-fg-muted'
@@ -282,7 +243,7 @@ export function TerminalPane() {
                             aria-expanded={targetsOpen()}
                             onClick={() => setTargetsOpen((v) => !v)}
                             title="View all attached worktrees, repos, and folders"
-                            class="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 font-mono-code text-[11px] text-fg-muted transition cursor-pointer min-w-0"
+                            class="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 font-mono-code text-xs text-fg-muted transition cursor-pointer min-w-0"
                           >
                             <TargetKindIcon kind={target().kind} />
                             <span class="max-w-[140px] truncate">
@@ -298,7 +259,7 @@ export function TerminalPane() {
                               aria-label="Attached workspace targets"
                               class="absolute left-0 top-full mt-1 z-30 w-72 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
                             >
-                              <div class="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-fg-subtle">
+                              <div class="px-2.5 py-1 text-2xs font-medium uppercase tracking-wider text-fg-subtle">
                                 Attached targets ({agent().targets.length})
                               </div>
                               <div class="divide-y divide-border">
@@ -333,18 +294,18 @@ export function TerminalPane() {
                                               <span class="text-xs font-medium text-fg">
                                                 {t.name}
                                               </span>
-                                              <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[9.5px] text-fg-subtle">
+                                              <span class="rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-subtle">
                                                 {t.kind}
                                               </span>
                                               <Show when={warnBranch()}>
-                                                <span class="rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[9.5px] text-warn">
+                                                <span class="rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-2xs text-warn">
                                                   protected
                                                 </span>
                                               </Show>
                                             </div>
                                             <Show when={t.branch}>
                                               <div
-                                                class={`truncate font-mono-code text-[10.5px] ${
+                                                class={`truncate font-mono-code text-2xs ${
                                                   warnBranch()
                                                     ? 'text-warn'
                                                     : 'text-fg-muted'
@@ -353,12 +314,12 @@ export function TerminalPane() {
                                                 {copied() ? 'copied!' : t.branch}
                                               </div>
                                             </Show>
-                                            <div class="truncate font-mono-code text-[10px] text-fg-subtle">
+                                            <div class="truncate font-mono-code text-2xs text-fg-subtle">
                                               {t.path}
                                             </div>
                                           </div>
                                         </div>
-                                        <div class="shrink-0 font-mono-code tabular-nums text-[10.5px]">
+                                        <div class="shrink-0 font-mono-code tabular-nums text-2xs">
                                           <span class="text-ok">
                                             +{t.additions}
                                           </span>{' '}
@@ -376,38 +337,6 @@ export function TerminalPane() {
                         </div>
                       </Show>
                     )}
-                  </Show>
-
-                  {/* C5: Autonomy mode pill */}
-                  <Show when={activeAutonomyMode()}>
-                    {(mode) => {
-                      const meta = () => AUTONOMY_META[mode()];
-                      return (
-                        <div class="relative shrink-0" data-autonomy-pill>
-                          <button
-                            type="button"
-                            onClick={() => setAutonomyInfoOpen((v) => !v)}
-                            title={meta().description}
-                            class={`rounded border px-1.5 py-0.5 font-mono-code text-[10px] font-medium transition cursor-pointer ${meta().cls}`}
-                          >
-                            {meta().label}
-                          </button>
-                          <Show when={autonomyInfoOpen()}>
-                            <div class="absolute left-0 top-full mt-1 z-30 w-64 rounded-md border border-border-strong bg-surface p-2.5 shadow-xl space-y-1">
-                              <div class="text-[11px] font-semibold text-fg">
-                                Mode: {meta().label}
-                              </div>
-                              <p class="text-[11px] leading-relaxed text-fg-muted">
-                                {meta().description}
-                              </p>
-                              <p class="font-mono-code text-[10px] text-fg-subtle">
-                                Press Shift+Tab in terminal to cycle.
-                              </p>
-                            </div>
-                          </Show>
-                        </div>
-                      );
-                    }}
                   </Show>
                 </div>
               );
@@ -435,7 +364,7 @@ export function TerminalPane() {
                     setRestartMenuOpen(false);
                     void restartAgentSession(agent().id);
                   }}
-                  class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                  class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
                 >
                   <IconRotate class="h-3.5 w-3.5" />
                   <span class="hidden 2xl:inline">Restart</span>
@@ -465,10 +394,10 @@ export function TerminalPane() {
                           setRestartMenuOpen(false);
                           void restartAgentSession(agent().id);
                         }}
-                        class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[11.5px] text-fg hover:bg-surface-2 transition cursor-pointer"
+                        class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface-2 transition cursor-pointer"
                       >
                         <span>Resume session</span>
-                        <span class="font-mono-code text-[9.5px] text-fg-subtle">
+                        <span class="font-mono-code text-2xs text-fg-subtle">
                           --resume
                         </span>
                       </button>
@@ -479,10 +408,10 @@ export function TerminalPane() {
                           setRestartMenuOpen(false);
                           void restartAgentSession(agent().id, { fresh: true });
                         }}
-                        class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[11.5px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                        class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
                       >
                         <span>Fresh session</span>
-                        <span class="font-mono-code text-[9.5px] text-fg-subtle">
+                        <span class="font-mono-code text-2xs text-fg-subtle">
                           new
                         </span>
                       </button>
@@ -503,7 +432,7 @@ export function TerminalPane() {
                 ? 'Start another session to use Multi (Alt+M)'
                 : 'Toggle multi-agent view: 1 main top + bottom dock (Alt+M)'
             }
-            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               terminalLayout() === 'multi'
                 ? 'bg-surface-2 text-fg font-medium'
                 : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
@@ -547,7 +476,7 @@ export function TerminalPane() {
             <>
               <Show when={activeTerminalBanner()}>
                 {(banner) => (
-                  <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/90 px-3 py-1 text-[11px]">
+                  <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/90 px-3 py-1 text-xs">
                     <div class="flex items-center gap-2 min-w-0">
                       <span class="truncate text-fg-muted">{banner().text}</span>
                       <button
@@ -586,7 +515,7 @@ export function TerminalPane() {
                     : undefined
                 }
               >
-                <XtermCanvas agentId={agent().id} fontSize={13} />
+                <XtermCanvas agentId={agent().id} />
               </div>
 
               <Show when={terminalLayout() === 'multi'}>

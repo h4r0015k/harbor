@@ -5,8 +5,9 @@ import { USE_MOCK_API } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
 import {
   appendTerminalOutput,
-  detectAutonomyModeFromTerminal,
+  fontScale,
   getTerminalEpoch,
+  getTerminalFontSize,
   getTerminalScrollback,
   hasAgent,
   recordTerminalHistoryOnly,
@@ -114,7 +115,6 @@ export function XtermCanvas(props: XtermCanvasProps) {
   let ws: WebSocket | null = null;
   let lastSessionKey: string | null = null;
   let fitFrameId: number | null = null;
-  const textDecoder = new TextDecoder('utf-8');
 
   const sessionKey = () =>
     `${props.agentId}:${getTerminalEpoch(props.agentId)}`;
@@ -183,16 +183,9 @@ export function XtermCanvas(props: XtermCanvasProps) {
     socket.onmessage = (event) => {
       if (ws !== socket || !term) return;
       if (event.data instanceof ArrayBuffer) {
-        const bytes = new Uint8Array(event.data);
-        term.write(bytes);
-        detectAutonomyModeFromTerminal(
-          agentId,
-          textDecoder.decode(bytes, { stream: true }),
-        );
+        term.write(new Uint8Array(event.data));
       } else {
-        const text = String(event.data);
-        term.write(text);
-        detectAutonomyModeFromTerminal(agentId, text);
+        term.write(String(event.data));
       }
     };
 
@@ -203,12 +196,15 @@ export function XtermCanvas(props: XtermCanvasProps) {
     };
   };
 
+  const resolvedFontSize = () =>
+    props.fontSize ?? getTerminalFontSize(fontScale(), props.compact);
+
   onMount(() => {
     if (!containerRef) return;
 
     term = new Terminal({
       cursorBlink: true,
-      fontSize: props.fontSize ?? 13,
+      fontSize: resolvedFontSize(),
       lineHeight: 1.4,
       fontFamily:
         '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
@@ -270,6 +266,14 @@ export function XtermCanvas(props: XtermCanvasProps) {
     const nextTheme = getThemeDefinition(theme()).xterm;
     if (term) {
       term.options.theme = nextTheme;
+    }
+  });
+
+  createEffect(() => {
+    const nextSize = resolvedFontSize();
+    if (term && term.options.fontSize !== nextSize) {
+      term.options.fontSize = nextSize;
+      scheduleFit();
     }
   });
 

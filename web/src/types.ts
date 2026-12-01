@@ -5,8 +5,8 @@ export type AgentStatus =
   | 'idle'
   | 'exited';
 
-export type AutonomyMode = 'ask' | 'auto' | 'plan' | 'bypass';
-export type PlanStepReviewState = 'unreviewed' | 'reviewed' | 'changed';
+export type PermissionMode = 'manual' | 'plan' | 'auto';
+export type FontScale = 'compact' | 'default' | 'large';
 
 export type TargetKind = 'worktree' | 'repo' | 'folder';
 
@@ -29,6 +29,7 @@ export interface Agent {
   cwd: string;
   targets: WorkspaceTarget[];
   claudeSessionId?: string;
+  permissionMode?: PermissionMode;
   status: AgentStatus;
   statusDetail?: string;
   updatedAt: string;
@@ -152,7 +153,28 @@ export interface CreateAgentInput {
   name: string;
   cwd: string;
   targets: CreateTargetInput[];
+  permissionMode?: PermissionMode;
   initialPrompt?: string;
+}
+
+export interface DirInfo {
+  path: string;
+  name: string;
+  exists: boolean;
+  isDir: boolean;
+  isGitRepo: boolean;
+  isWorktree: boolean;
+  branch?: string;
+  protectedBranch?: boolean;
+}
+
+export interface DirBrowseResponse {
+  homeDir: string;
+  current: DirInfo;
+  browseDir: string;
+  parent: string;
+  entries: DirInfo[];
+  recent: DirInfo[];
 }
 
 export interface FeedbackItem {
@@ -205,4 +227,11 @@ export interface AgentPlan {
   risks: string[];
   steps: PlanStep[];
   updatedAt: string;
+}
+
+export interface SettledPlanDecision {
+  id: string;
+  question: string;
+  answer: string;
+  version: number;
 }

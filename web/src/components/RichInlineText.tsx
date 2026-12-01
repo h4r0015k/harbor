@@ -40,7 +40,7 @@ export function RichInlineText(props: { text: string }) {
     <For each={segments()}>
       {(seg) => (
         <Show when={seg.code} fallback={<>{seg.text}</>}>
-          <code class="rounded bg-surface-2 border border-border/70 px-1 py-0.2 font-mono-code text-[11px] text-fg">
+          <code class="rounded bg-surface-2 border border-border/70 px-1 py-0.2 font-mono-code text-[0.92em] text-fg">
             {seg.text}
           </code>
         </Show>

@@ -36,7 +36,7 @@ export function SessionPicker(props: SessionPickerProps) {
           props.alignRight ? 'right-0' : 'left-0'
         }`}
       >
-        <div class="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-fg-subtle">
+        <div class="px-2.5 py-1 text-2xs font-medium uppercase tracking-wider text-fg-subtle">
           {props.title}
         </div>
 
@@ -69,7 +69,7 @@ export function SessionPicker(props: SessionPickerProps) {
                   <div class="flex items-center gap-1.5 shrink-0">
                     <Show when={place()}>
                       {(label) => (
-                        <span class="font-mono-code text-[10px] text-fg-subtle">
+                        <span class="font-mono-code text-2xs text-fg-subtle">
                           {label()}
                         </span>
                       )}
@@ -96,7 +96,7 @@ export function SessionPicker(props: SessionPickerProps) {
               props.onClear?.();
               props.onClose();
             }}
-            class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
+            class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
           >
             <IconX class="h-3 w-3" />
             <span>Clear slot</span>
@@ -111,7 +111,7 @@ export function SessionPicker(props: SessionPickerProps) {
               props.onClose();
               props.onNew?.();
             }}
-            class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
+            class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
           >
             <IconPlus class="h-3 w-3" />
             <span>New session...</span>

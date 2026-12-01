@@ -76,21 +76,31 @@ export function isFileInPlan(
   });
 }
 
-export function issuesToFeedbackItems(issues: ReviewIssue[]): FeedbackItem[] {
-  return issues.map((issue) => ({
-    source: 'local_diff',
-    targetId: issue.targetId,
-    targetName: issue.targetName,
-    filePath: issue.filePath,
-    lineNumber: issue.lineNumber,
-    codeSnippet: issue.suggestion,
-    body: `[${issue.severity.toUpperCase()}] ${issue.title} — ${issue.detail}`,
-  }));
+export function issuesToFeedbackItems(
+  issues: ReviewIssue[],
+  instructionsById?: Record<string, string>,
+): FeedbackItem[] {
+  return issues.map((issue) => {
+    const note = instructionsById?.[issue.id]?.trim();
+    const baseBody = `[${issue.severity.toUpperCase()}] ${issue.title} — ${issue.detail}`;
+    return {
+      source: 'local_diff',
+      targetId: issue.targetId,
+      targetName: issue.targetName,
+      filePath: issue.filePath,
+      lineNumber: issue.lineNumber,
+      codeSnippet: issue.suggestion,
+      body: note ? `${baseBody}\nUser instruction: ${note}` : baseBody,
+    };
+  });
 }
 
-export function buildIssuesFixPrompt(issues: ReviewIssue[]): string {
+export function buildIssuesFixPrompt(
+  issues: ReviewIssue[],
+  instructionsById?: Record<string, string>,
+): string {
   if (issues.length === 0) return '';
-  return formatFeedbackPrompt(issuesToFeedbackItems(issues));
+  return formatFeedbackPrompt(issuesToFeedbackItems(issues, instructionsById));
 }
 
 export function slugify(value: string, fallback = ''): string {

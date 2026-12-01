@@ -614,7 +614,7 @@ export function LocalDiffView() {
                       aria-haspopup="menu"
                       aria-expanded={fileMenuOpen()}
                       onClick={() => setFileMenuOpen((v) => !v)}
-                      class="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-fg hover:border-border-strong transition cursor-pointer"
+                      class="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-xs font-medium text-fg hover:border-border-strong transition cursor-pointer"
                     >
                       <span>{totals().files} files</span>
                       <IconChevronDown class="h-3 w-3 text-fg-subtle" />
@@ -631,19 +631,19 @@ export function LocalDiffView() {
                       <Show
                         when={unreviewedCount() > 0}
                         fallback={
-                          <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[10.5px] font-medium text-ok">
+                          <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-2xs font-medium text-ok">
                             <IconCheck class="h-3 w-3" />
                             <span>All reviewed</span>
                           </span>
                         }
                       >
-                        <span class="rounded border border-border bg-surface px-1.5 py-0.5 text-[10.5px] text-fg-muted tabular-nums">
+                        <span class="rounded border border-border bg-surface px-1.5 py-0.5 text-2xs text-fg-muted tabular-nums">
                           {unreviewedCount()} to review
                         </span>
                       </Show>
                     }
                   >
-                    <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-medium text-warn tabular-nums">
+                    <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-2xs font-medium text-warn tabular-nums">
                       {outdatedCount()} updated
                     </span>
                   </Show>
@@ -673,11 +673,15 @@ export function LocalDiffView() {
                       aria-haspopup="menu"
                       aria-expanded={fileMenuOpen()}
                       onClick={() => setFileMenuOpen((v) => !v)}
-                      title="Open changed files checklist"
-                      class="inline-flex max-w-full items-center gap-1.5 rounded px-1.5 py-1 hover:bg-surface-2 transition cursor-pointer min-w-0"
+                      title={
+                        isMultiTarget()
+                          ? `${file().targetName} / ${file().path}`
+                          : file().path
+                      }
+                      class="inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded px-1.5 py-1 hover:bg-surface-2 transition cursor-pointer"
                     >
                       <span
-                        class={`font-mono-code text-[11px] font-semibold shrink-0 ${statusMeta().textClass}`}
+                        class={`font-mono-code text-xs font-semibold shrink-0 ${statusMeta().textClass}`}
                       >
                         {statusMeta().label}
                       </span>
@@ -688,21 +692,21 @@ export function LocalDiffView() {
                           />
                         )}
                       </Show>
-                      <Show when={isMultiTarget()}>
-                        <span class="shrink-0 font-mono-code text-[11px] text-fg-subtle">
+                      <Show when={isMultiTarget() && reviewSize() !== 'normal'}>
+                        <span class="max-w-[120px] truncate font-mono-code text-xs text-fg-subtle">
                           {file().targetName} /
                         </span>
                       </Show>
-                      <span class="truncate font-mono-code text-xs text-fg">
+                      <span class="min-w-0 truncate font-mono-code text-xs text-fg">
                         {file().path}
                       </span>
                       <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
                     </button>
 
-                  <Show when={offPlanKeys().has(fKey())}>
+                  <Show when={reviewSize() !== 'normal' && offPlanKeys().has(fKey())}>
                     <span
                       title="File not listed in current plan steps"
-                      class="hidden sm:inline-flex shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 font-mono-code text-[10px] text-fg-subtle"
+                      class="hidden sm:inline-flex shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 font-mono-code text-2xs text-fg-subtle"
                     >
                       off-plan
                     </span>
@@ -722,7 +726,7 @@ export function LocalDiffView() {
                             )
                           }
                           title="Jump to first open issue in this file"
-                          class={`hidden sm:inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition cursor-pointer ${
+                          class={`hidden sm:inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-2xs font-medium transition cursor-pointer ${
                             sev() === 'critical' || sev() === 'high'
                               ? 'border-danger-border bg-danger-bg text-danger'
                               : sev() === 'medium'
@@ -752,7 +756,7 @@ export function LocalDiffView() {
               class="absolute left-0 top-full mt-1 z-30 w-80 rounded-md border border-border-strong bg-surface shadow-2xl overflow-hidden"
             >
               <Show when={isMultiTarget()}>
-                <div class="flex items-center gap-1 border-b border-border px-2.5 py-1.5 text-[11px]">
+                <div class="flex items-center gap-1 border-b border-border px-2.5 py-1.5 text-xs">
                   <button
                     type="button"
                     onClick={() => setSelectedTargetId('all')}
@@ -838,16 +842,16 @@ export function LocalDiffView() {
                       >
                         <div class="flex items-center gap-2 min-w-0">
                           <span
-                            class={`font-mono-code text-[10.5px] font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
+                            class={`font-mono-code text-2xs font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
                           >
                             {FILE_STATUS_META[file.status].label}
                           </span>
                           <div class="min-w-0">
-                            <div class="truncate font-mono-code text-[11.5px]">
+                            <div class="truncate font-mono-code text-xs">
                               {file.path}
                             </div>
                             <Show when={isMultiTarget()}>
-                              <div class="font-mono-code text-[10px] text-fg-subtle">
+                              <div class="font-mono-code text-2xs text-fg-subtle">
                                 {file.targetName}
                               </div>
                             </Show>
@@ -863,11 +867,11 @@ export function LocalDiffView() {
                             )}
                           </Show>
                           <Show when={queuedCount() > 0}>
-                            <span class="rounded bg-primary-bg px-1 text-[10px] font-semibold text-primary-fg tabular-nums">
+                            <span class="rounded bg-primary-bg px-1 text-2xs font-semibold text-primary-fg tabular-nums">
                               {queuedCount()}
                             </span>
                           </Show>
-                          <span class="font-mono-code tabular-nums text-[10.5px] text-fg-subtle">
+                          <span class="font-mono-code tabular-nums text-2xs text-fg-subtle">
                             +{file.additions} -{file.deletions}
                           </span>
                           <Show when={viewed()}>
@@ -884,12 +888,12 @@ export function LocalDiffView() {
         </div>
 
         {/* Right: Stats, Viewed toggle, Stepper, Rail, Collapse, Step/All */}
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-1.5 shrink-0">
           <Show when={activeDiffUpdatedLabel()}>
             {(label) => (
               <span
                 title={label()}
-                class="hidden xl:inline-flex items-center gap-1 text-[10.5px] text-ok"
+                class="hidden xl:inline-flex items-center gap-1 text-2xs text-ok"
               >
                 <span class="h-1.5 w-1.5 rounded-full bg-ok" />
                 <span>Updated</span>
@@ -900,7 +904,7 @@ export function LocalDiffView() {
           <Show
             when={viewLayout() === 'step' && activeFile()}
             fallback={
-              <div class="flex items-center gap-1 font-mono-code tabular-nums text-[11px]">
+              <div class="flex items-center gap-1 font-mono-code tabular-nums text-xs">
                 <span class="text-ok">+{totals().adds}</span>
                 <span class="text-danger">-{totals().dels}</span>
               </div>
@@ -908,14 +912,14 @@ export function LocalDiffView() {
           >
             {(file) => (
               <>
-                <div class="flex items-center gap-1 font-mono-code tabular-nums text-[11px]">
+                <div class="flex items-center gap-1 font-mono-code tabular-nums text-xs">
                   <span class="text-ok">+{file().additions}</span>
                   <span class="text-danger">-{file().deletions}</span>
                 </div>
                 <Show when={activeFileReviewState() === 'outdated'}>
                   <span
                     title="Changed since you last marked this file viewed"
-                    class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10px] font-medium text-warn"
+                    class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-2xs font-medium text-warn"
                   >
                     changed
                   </span>
@@ -928,7 +932,7 @@ export function LocalDiffView() {
                     const id = activeAgentId();
                     if (id) toggleFileViewed(id, file().targetId, file().path);
                   }}
-                  class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition cursor-pointer ${
+                  class={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded border px-2 py-0.5 text-xs transition cursor-pointer ${
                     activeFileViewed()
                       ? 'border-ok-border bg-ok-bg text-ok'
                       : activeFileReviewState() === 'outdated'
@@ -961,7 +965,7 @@ export function LocalDiffView() {
               >
                 <IconChevronLeft class="h-3 w-3" />
               </button>
-              <span class="px-1 font-mono-code tabular-nums text-[11px] text-fg-muted">
+              <span class="px-1 font-mono-code tabular-nums text-xs text-fg-muted">
                 {currentIndex() + 1}/{filteredDiffs().length}
               </span>
               <button
@@ -983,7 +987,7 @@ export function LocalDiffView() {
               aria-pressed={offPlanOnly()}
               onClick={() => setOffPlanOnly((v) => !v)}
               title="Show only files not listed in current plan steps"
-              class={`rounded px-1.5 py-0.5 text-[11px] transition cursor-pointer ${
+              class={`rounded px-1.5 py-0.5 text-xs transition cursor-pointer ${
                 offPlanOnly()
                   ? 'bg-warn-bg text-warn border border-warn-border font-medium'
                   : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
@@ -998,7 +1002,7 @@ export function LocalDiffView() {
             aria-pressed={wrapLines()}
             onClick={() => setWrapLines((v) => !v)}
             title="Toggle line soft-wrapping"
-            class={`rounded px-1.5 py-0.5 text-[11px] transition cursor-pointer ${
+            class={`rounded px-1.5 py-0.5 text-xs transition cursor-pointer ${
               wrapLines()
                 ? 'bg-surface-2 text-fg'
                 : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
@@ -1033,7 +1037,7 @@ export function LocalDiffView() {
                   ? 'Expand all file diffs'
                   : 'Collapse all file diffs into accordion headers'
               }
-              class="rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              class="rounded px-1.5 py-0.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
             >
               {allFilesCollapsed() ? 'Expand all' : 'Collapse all'}
             </button>
@@ -1049,7 +1053,7 @@ export function LocalDiffView() {
                 ? 'Show all changed files stacked'
                 : 'Step through one file at a time'
             }
-            class="rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+            class="rounded px-1.5 py-0.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
           >
             {viewLayout() === 'step' ? 'All' : 'Step'}
           </button>
@@ -1078,7 +1082,7 @@ export function LocalDiffView() {
                   value={fileFilter()}
                   onInput={(e) => setFileFilter(e.currentTarget.value)}
                   placeholder="Filter files..."
-                  class="w-full rounded border border-border bg-canvas px-2 py-1 text-[11px] text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+                  class="w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
                 />
               </div>
             </Show>
@@ -1090,7 +1094,7 @@ export function LocalDiffView() {
                     isProtectedBranch(group.targetBranch);
                   return (
                     <div class="py-1.5">
-                      <div class="flex items-center justify-between gap-1.5 px-2.5 py-1 text-[10.5px]">
+                      <div class="flex items-center justify-between gap-1.5 px-2.5 py-1 text-2xs">
                         <span
                           title={
                             group.targetBranch
@@ -1104,7 +1108,7 @@ export function LocalDiffView() {
                         <Show when={group.targetBranch && protectedGrp()}>
                           <span
                             title={`Protected branch: ${group.targetBranch}`}
-                            class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[9.5px] text-warn"
+                            class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-2xs text-warn"
                           >
                             {group.targetBranch}
                           </span>
@@ -1150,16 +1154,16 @@ export function LocalDiffView() {
                               >
                                 <div class="flex items-start gap-1.5 min-w-0">
                                   <span
-                                    class={`mt-0.5 font-mono-code text-[10px] font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
+                                    class={`mt-0.5 font-mono-code text-2xs font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
                                   >
                                     {FILE_STATUS_META[file.status].label}
                                   </span>
                                   <div class="min-w-0">
-                                    <div class="truncate font-mono-code text-[11px] font-medium">
+                                    <div class="truncate font-mono-code text-xs font-medium">
                                       {fileName}
                                     </div>
                                     <Show when={dirName}>
-                                      <div class="truncate font-mono-code text-[9.5px] text-fg-subtle">
+                                      <div class="truncate font-mono-code text-2xs text-fg-subtle">
                                         {dirName}
                                       </div>
                                     </Show>
@@ -1170,7 +1174,7 @@ export function LocalDiffView() {
                                   <Show when={offPlanKeys().has(fKey())}>
                                     <span
                                       title="File not listed in current plan steps"
-                                      class="rounded px-1 font-mono-code text-[9px] text-fg-subtle bg-surface-2"
+                                      class="rounded px-1 font-mono-code text-2xs text-fg-subtle bg-surface-2"
                                     >
                                       off
                                     </span>
@@ -1183,7 +1187,7 @@ export function LocalDiffView() {
                                     )}
                                   </Show>
                                   <Show when={queued() > 0}>
-                                    <span class="rounded bg-primary-bg px-1 text-[9.5px] font-semibold text-primary-fg tabular-nums">
+                                    <span class="rounded bg-primary-bg px-1 text-2xs font-semibold text-primary-fg tabular-nums">
                                       {queued()}
                                     </span>
                                   </Show>
@@ -1325,7 +1329,7 @@ export function LocalDiffView() {
         <Show when={queueOpen() && activeDraftComments().length > 0}>
           <div class="max-h-52 overflow-y-auto border-b border-border bg-canvas p-3 space-y-2">
             <div class="flex items-center justify-between">
-              <span class="text-[11px] font-medium text-fg">
+              <span class="text-xs font-medium text-fg">
                 Queued messages ({activeDraftComments().length})
               </span>
               <button
@@ -1334,7 +1338,7 @@ export function LocalDiffView() {
                   clearActiveDraftComments();
                   setQueueOpen(false);
                 }}
-                class="text-[11px] text-fg-subtle hover:text-danger cursor-pointer"
+                class="text-xs text-fg-subtle hover:text-danger cursor-pointer"
               >
                 Clear all
               </button>
@@ -1343,7 +1347,7 @@ export function LocalDiffView() {
               {(item) => (
                 <div class="flex items-start justify-between gap-2 rounded border border-border bg-surface px-2.5 py-1.5 text-xs">
                   <div class="min-w-0">
-                    <div class="font-mono-code text-[11px] text-fg-muted">
+                    <div class="font-mono-code text-xs text-fg-muted">
                       [{item.targetName}] {item.filePath}
                       {item.lineNumber !== undefined
                         ? `:${item.lineNumber}`
@@ -1391,7 +1395,7 @@ export function LocalDiffView() {
                     }
                   }}
                   placeholder={`Note on ${fileBaseName(file().path)} (${file().targetName}) · Ctrl+Enter to queue`}
-                  class="flex-1 min-w-0 rounded border border-border bg-canvas px-2.5 py-1 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none leading-5"
+                  class="flex-1 min-w-0 rounded border border-border bg-canvas px-2.5 py-1 text-sm text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none leading-5"
                 />
 
                 <Show when={activeDockNote().trim().length > 0}>
@@ -1399,14 +1403,14 @@ export function LocalDiffView() {
                     type="button"
                     disabled={sending()}
                     onClick={() => void sendOnlyThisChangeMessage(file())}
-                    class="shrink-0 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-[11px] text-fg transition cursor-pointer"
+                    class="shrink-0 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-xs text-fg transition cursor-pointer"
                   >
                     Send now
                   </button>
                   <button
                     type="button"
                     onClick={() => queueChangeMessage(file(), true)}
-                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-[11px] font-medium text-fg transition cursor-pointer"
+                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-xs font-medium text-fg transition cursor-pointer"
                   >
                     <span>Queue</span>
                     <IconChevronRight class="h-3 w-3" />
@@ -1418,7 +1422,7 @@ export function LocalDiffView() {
                     type="button"
                     onClick={() => advanceToNextUnreviewed(file())}
                     title="Next unreviewed file (n)"
-                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-[11px] text-fg transition cursor-pointer"
+                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-xs text-fg transition cursor-pointer"
                   >
                     <span>Next</span>
                     <IconChevronRight class="h-3 w-3" />
@@ -1431,7 +1435,7 @@ export function LocalDiffView() {
 
         {/* Slim h-9 Status & Batch Send Row */}
         <div class="flex h-9 items-center justify-between gap-3 px-3">
-          <div class="flex items-center gap-2 text-[11px] min-w-0">
+          <div class="flex items-center gap-2 text-xs min-w-0">
             <Show
               when={totals().files > 0 && viewedCount() === totals().files}
               fallback={
@@ -1442,14 +1446,14 @@ export function LocalDiffView() {
                 </span>
               }
             >
-              <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-[10.5px] font-medium text-ok tabular-nums">
+              <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-2xs font-medium text-ok tabular-nums">
                 <IconCheck class="h-3 w-3" />
                 <span>All reviewed</span>
               </span>
             </Show>
 
             <Show when={outdatedCount() > 0}>
-              <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-medium text-warn tabular-nums">
+              <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-2xs font-medium text-warn tabular-nums">
                 {outdatedCount()} changed
               </span>
             </Show>

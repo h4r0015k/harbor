@@ -78,7 +78,7 @@ export function PRReviewView() {
     <div class="flex h-full flex-col min-h-0 bg-canvas">
       {/* Multi-PR selector strip */}
       <Show when={activePRs().length > 1}>
-        <div class="no-scrollbar flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-surface px-3 text-[11px]">
+        <div class="no-scrollbar flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-surface px-3 text-xs">
           <button
             type="button"
             onClick={() => setSelectedPRKey('all')}
@@ -130,7 +130,6 @@ export function PRReviewView() {
                     blockingIssues: 0,
                     unansweredDecisions: 0,
                     unackedRisks: 0,
-                    unreviewedSteps: 0,
                     offPlanFiles: 0,
                     needsHuman: false,
                   };
@@ -158,10 +157,10 @@ export function PRReviewView() {
             return (
               <div class="p-4 space-y-3">
                 <div>
-                  <h3 class="text-[12.5px] font-semibold text-fg">
+                  <h3 class="text-sm font-semibold text-fg">
                     Ship readiness
                   </h3>
-                  <p class="mt-0.5 text-[11px] text-fg-subtle">
+                  <p class="mt-0.5 text-xs text-fg-subtle">
                     No open pull request linked to this session yet.
                   </p>
                 </div>
@@ -170,7 +169,7 @@ export function PRReviewView() {
                   <button
                     type="button"
                     onClick={() => setReviewTab('plan')}
-                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-surface-2/60 transition cursor-pointer"
                   >
                     <span class="flex items-center gap-2 text-fg">
                       <span
@@ -198,7 +197,7 @@ export function PRReviewView() {
                   <button
                     type="button"
                     onClick={() => setReviewTab('local')}
-                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-surface-2/60 transition cursor-pointer"
                   >
                     <span class="flex items-center gap-2 text-fg">
                       <span
@@ -226,7 +225,7 @@ export function PRReviewView() {
                   <button
                     type="button"
                     onClick={() => setReviewTab('issues')}
-                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-surface-2/60 transition cursor-pointer"
                   >
                     <span class="flex items-center gap-2 text-fg">
                       <span
@@ -248,7 +247,7 @@ export function PRReviewView() {
                   <button
                     type="button"
                     onClick={() => setReviewTab('local')}
-                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] hover:bg-surface-2/60 transition cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-surface-2/60 transition cursor-pointer"
                   >
                     <span class="flex items-center gap-2 text-fg">
                       <span
@@ -280,15 +279,15 @@ export function PRReviewView() {
                   <div class="bg-surface px-3.5 py-2.5 border-b border-border space-y-1.5">
                     <div class="flex items-start justify-between gap-2">
                       <div class="min-w-0">
-                        <div class="flex items-center gap-2 text-[11px]">
+                        <div class="flex items-center gap-2 text-xs">
                           <span class="font-mono-code font-medium text-fg-muted">
                             {pr.targetName} · #{pr.number}
                           </span>
-                          <span class="font-mono-code text-[10px] uppercase text-ok">
+                          <span class="font-mono-code text-2xs uppercase text-ok">
                             {pr.state}
                           </span>
                         </div>
-                        <h3 class="mt-0.5 text-[13px] font-medium text-fg leading-snug">
+                        <h3 class="mt-0.5 text-md font-medium text-fg leading-snug">
                           {pr.title}
                         </h3>
                       </div>
@@ -296,7 +295,7 @@ export function PRReviewView() {
                         href={pr.url}
                         target="_blank"
                         rel="noreferrer"
-                        class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg"
+                        class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg"
                       >
                         <span>GitHub</span>
                         <IconExternal class="h-3 w-3" />
@@ -304,7 +303,7 @@ export function PRReviewView() {
                     </div>
 
                     {/* Quiet inline CI checks */}
-                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                       <For each={pr.checks}>
                         {(check) => (
                           <span
@@ -365,7 +364,7 @@ export function PRReviewView() {
                                   class="mt-0.5 rounded border-border-strong bg-canvas accent-accent"
                                 />
                                 <div class="min-w-0 flex-1 space-y-1.5">
-                                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                                  <div class="flex items-center justify-between gap-2 text-xs">
                                     <div class="flex items-center gap-2 min-w-0">
                                       <span class="font-medium text-fg">
                                         @{thread.author}
@@ -379,7 +378,7 @@ export function PRReviewView() {
                                     </span>
                                   </div>
 
-                                  <pre class="border-l-2 border-border-strong bg-surface px-2.5 py-1 font-mono-code text-[11.5px] overflow-x-auto whitespace-pre">
+                                  <pre class="border-l-2 border-border-strong bg-surface px-2.5 py-1 font-mono-code text-xs overflow-x-auto whitespace-pre">
                                     <For each={tokens}>
                                       {(tok) => (
                                         <span class={TOKEN_CLASS[tok.kind]}>
@@ -389,7 +388,7 @@ export function PRReviewView() {
                                     </For>
                                   </pre>
 
-                                  <p class="text-xs leading-relaxed text-fg-muted">
+                                  <p class="text-sm leading-relaxed text-fg-muted">
                                     {thread.body}
                                   </p>
                                 </div>
@@ -403,7 +402,7 @@ export function PRReviewView() {
 
                   {/* Resolved Threads */}
                   <Show when={resolved().length > 0}>
-                    <details class="border-t border-border px-3.5 py-2 text-[11px] text-fg-subtle">
+                    <details class="border-t border-border px-3.5 py-2 text-xs text-fg-subtle">
                       <summary class="cursor-pointer hover:text-fg-muted">
                         {resolved().length} resolved thread
                         {resolved().length > 1 ? 's' : ''}
@@ -436,7 +435,7 @@ export function PRReviewView() {
       {/* Sticky Bottom Action Bar */}
       <Show when={totalUnresolvedCount() > 0}>
         <div class="flex h-9 shrink-0 items-center justify-between gap-2 border-t border-border bg-surface px-3">
-          <div class="flex items-center gap-3 text-[11px]">
+          <div class="flex items-center gap-3 text-xs">
             <span class="text-fg-subtle tabular-nums">
               {totalUnresolvedCount()} unresolved
             </span>

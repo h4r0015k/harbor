@@ -16,7 +16,6 @@ import {
   setDiffMode,
   setDiffViewStyle,
   setReviewTab,
-  setShortcutsModalOpen,
 } from '../store/harborStore';
 import { ISSUE_SEVERITY_META, ISSUE_SEVERITY_RANK } from './AgentMeta';
 import { IconCheck, IconColumns } from './Icons';
@@ -44,7 +43,6 @@ export function ReviewPanel() {
           blockingIssues: 0,
           unansweredDecisions: 0,
           unackedRisks: 0,
-          unreviewedSteps: 0,
           offPlanFiles: 0,
           needsHuman: false,
         };
@@ -105,7 +103,7 @@ export function ReviewPanel() {
           >
             <span>Plan</span>
             <Show when={activePlan()}>
-              <span class="font-mono-code text-[10.5px] text-fg-subtle tabular-nums">
+              <span class="font-mono-code text-2xs text-fg-subtle tabular-nums">
                 v{activePlan()!.version}
               </span>
             </Show>
@@ -120,7 +118,7 @@ export function ReviewPanel() {
               />
             </Show>
             <Show when={activePlanNotes().length > 0}>
-              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-[10px] font-semibold text-primary-fg tabular-nums">
+              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-2xs font-semibold text-primary-fg tabular-nums">
                 {activePlanNotes().length}
               </span>
             </Show>
@@ -144,7 +142,7 @@ export function ReviewPanel() {
             <Show when={unreviewedDiffCount() > 0}>
               <span
                 title={`${unreviewedDiffCount()} file(s) need review`}
-                class="tabular-nums text-[11px] text-fg-muted"
+                class="tabular-nums text-2xs text-fg-muted"
               >
                 {unreviewedDiffCount()}
               </span>
@@ -165,7 +163,7 @@ export function ReviewPanel() {
               <IconCheck class="h-3 w-3 text-ok" />
             </Show>
             <Show when={activeDraftComments().length > 0}>
-              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-[10px] font-semibold text-primary-fg tabular-nums">
+              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-2xs font-semibold text-primary-fg tabular-nums">
                 {activeDraftComments().length}
               </span>
             </Show>
@@ -187,7 +185,7 @@ export function ReviewPanel() {
           >
             <span>Issues</span>
             <Show when={openIssueCount() > 0}>
-              <span class="inline-flex items-center gap-1 tabular-nums text-[11px] text-fg-muted">
+              <span class="inline-flex items-center gap-1 tabular-nums text-2xs text-fg-muted">
                 <Show when={showCriticalIssueDot()}>
                   <span
                     class={`h-1.5 w-1.5 rounded-full ${ISSUE_SEVERITY_META[highestOpenSeverity()!].dot}`}
@@ -216,12 +214,12 @@ export function ReviewPanel() {
           >
             <span>PR</span>
             <Show when={activePRs().length === 1}>
-              <span class="font-mono-code text-[11px] text-fg-subtle">
+              <span class="font-mono-code text-2xs text-fg-subtle">
                 #{activePRs()[0].number}
               </span>
             </Show>
             <Show when={activePRs().length > 1}>
-              <span class="tabular-nums text-[11px] text-fg-subtle">
+              <span class="tabular-nums text-2xs text-fg-subtle">
                 {activePRs().length}
               </span>
             </Show>
@@ -243,7 +241,7 @@ export function ReviewPanel() {
                 setDiffMode((m) => (m === 'working' ? 'branch' : 'working'))
               }
               title="Switch between uncommitted changes and full branch diff"
-              class="rounded px-1.5 py-1 text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              class="rounded px-1.5 py-1 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
             >
               {diffMode() === 'working' ? 'Working' : 'Branch'}
             </button>
@@ -276,19 +274,9 @@ export function ReviewPanel() {
             type="button"
             onClick={cycleReviewSize}
             title="Cycle panel width (Ctrl+\) · or drag edge"
-            class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[10.5px] font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+            class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-2xs font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
           >
             {REVIEW_SIZE_LABEL[reviewSize()]}
-          </button>
-
-          <button
-            type="button"
-            aria-label="Keyboard shortcuts and theme"
-            title="Keyboard shortcuts & theme (?)"
-            onClick={() => setShortcutsModalOpen(true)}
-            class="rounded px-1.5 py-0.5 font-mono-code text-[11px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-          >
-            ?
           </button>
         </div>
       </div>

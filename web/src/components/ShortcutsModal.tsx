@@ -1,17 +1,26 @@
 import { createEffect, For, onCleanup, Show } from 'solid-js';
 import { THEMES } from '../lib/themes';
 import {
+  fontScale,
+  setFontScale,
   setShortcutsModalOpen,
   setTheme,
   shortcutsModalOpen,
   theme,
 } from '../store/harborStore';
+import type { FontScale } from '../types';
 import { IconCheck, IconX } from './Icons';
 
 interface ShortcutGroup {
   title: string;
   items: { keys: string; label: string }[];
 }
+
+const FONT_SCALE_OPTIONS: { id: FontScale; label: string; sample: string }[] = [
+  { id: 'compact', label: 'Compact', sample: '12px' },
+  { id: 'default', label: 'Default', sample: '13px' },
+  { id: 'large', label: 'Large', sample: '14px' },
+];
 
 const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
@@ -29,8 +38,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Plan Tab',
     items: [
       { keys: 'j / k', label: 'Navigate execution steps' },
-      { keys: 'v', label: 'Mark step reviewed / unreviewed' },
       { keys: 'n', label: 'Add note to focused step' },
+      { keys: 'e', label: 'Edit focused step (draft)' },
+      { keys: 's', label: 'Skip / restore focused step' },
     ],
   },
   {
@@ -47,6 +57,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: 'j / k', label: 'Navigate open findings' },
       { keys: 'x', label: 'Select / deselect finding' },
+      { keys: 'n', label: 'Add instruction to focused finding' },
       { keys: 'd', label: 'Dismiss focused finding' },
       { keys: 'p', label: 'Compose inline PR comment' },
     ],
@@ -80,7 +91,7 @@ export function ShortcutsModal() {
           class="w-full max-w-xl rounded-lg border border-border-strong bg-surface shadow-2xl overflow-hidden"
         >
           <div class="flex items-center justify-between border-b border-border px-4 py-2.5">
-            <h2 class="text-[13px] font-semibold text-fg">
+            <h2 class="text-md font-semibold text-fg">
               Shortcuts &amp; Appearance
             </h2>
             <button
@@ -96,7 +107,7 @@ export function ShortcutsModal() {
           <div class="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
             {/* Theme selector */}
             <div class="space-y-1.5">
-              <div class="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+              <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
                 Theme (Alt+T)
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -107,7 +118,7 @@ export function ShortcutsModal() {
                       <button
                         type="button"
                         onClick={() => setTheme(item.id)}
-                        class={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left text-[11.5px] transition cursor-pointer ${
+                        class={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
                           active()
                             ? 'border-accent bg-surface-2 text-fg font-medium'
                             : 'border-border bg-canvas text-fg-muted hover:border-border-strong hover:text-fg'
@@ -130,20 +141,50 @@ export function ShortcutsModal() {
               </div>
             </div>
 
+            {/* Text Size selector */}
+            <div class="space-y-1.5">
+              <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                Text Size
+              </div>
+              <div class="grid grid-cols-3 gap-1.5">
+                <For each={FONT_SCALE_OPTIONS}>
+                  {(opt) => {
+                    const active = () => fontScale() === opt.id;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setFontScale(opt.id)}
+                        class={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
+                          active()
+                            ? 'border-accent bg-surface-2 text-fg font-medium'
+                            : 'border-border bg-canvas text-fg-muted hover:border-border-strong hover:text-fg'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        <span class="font-mono-code text-2xs text-fg-subtle">
+                          {opt.sample}
+                        </span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+
             {/* Keyboard shortcuts */}
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-border">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-border">
               <For each={SHORTCUT_GROUPS}>
                 {(group) => (
                   <div class="space-y-1.5">
-                    <div class="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+                    <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
                       {group.title}
                     </div>
                     <div class="space-y-1">
                       <For each={group.items}>
                         {(item) => (
-                          <div class="flex items-center justify-between gap-2 text-[11.5px]">
+                          <div class="flex items-center justify-between gap-2 text-xs">
                             <span class="text-fg-muted">{item.label}</span>
-                            <kbd class="shrink-0 rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-[10px] text-fg-subtle">
+                            <kbd class="shrink-0 rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-2xs text-fg-subtle">
                               {item.keys}
                             </kbd>
                           </div>

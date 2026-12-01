@@ -54,7 +54,7 @@ export function InlineRenameInput(props: InlineRenameInputProps) {
       }}
       class={
         props.class ??
-        'min-w-0 flex-1 rounded border border-border-strong bg-canvas px-1.5 py-0.5 text-[13px] font-medium text-fg focus:outline-none'
+        'min-w-0 flex-1 rounded border border-border-strong bg-canvas px-1.5 py-0.5 text-sm font-medium text-fg focus:outline-none'
       }
     />
   );

@@ -5,7 +5,10 @@ import type {
   CreateTargetInput,
   DiffFile,
   DiffMode,
+  DirBrowseResponse,
+  DirInfo,
   FeedbackItem,
+  PlanStep,
   PullRequest,
   ReviewIssue,
   WorkspaceTarget,
@@ -18,6 +21,7 @@ import { formatFeedbackPrompt, slugify } from './format';
 interface HarborAPI {
   listAgents(): Promise<Agent[]>;
   createAgent(input: CreateAgentInput): Promise<Agent>;
+  browseDirs(path?: string): Promise<DirBrowseResponse>;
   renameAgent(id: string, name: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
   restartAgent(id: string, opts?: { fresh?: boolean }): Promise<Agent>;
@@ -29,7 +33,17 @@ interface HarborAPI {
     mode: DiffMode,
   ): Promise<DiffFile>;
   getPlan(agentId: string): Promise<AgentPlan | null>;
-  submitPlan(agentId: string, plan: AgentPlan): Promise<AgentPlan>;
+  getPlanHistory(agentId: string): Promise<AgentPlan[]>;
+  submitPlan(
+    agentId: string,
+    plan: AgentPlan,
+    opts?: { syncSteps?: boolean },
+  ): Promise<AgentPlan>;
+  updatePlanStep(
+    agentId: string,
+    stepId: string,
+    status: PlanStep['status'],
+  ): Promise<AgentPlan>;
   sendPlanFeedback(
     agentId: string,
     prompt: string,
@@ -87,6 +101,7 @@ interface MockState {
   agents: Agent[];
   diffs: Record<string, Record<DiffMode, DiffFile[]>>;
   plans: Record<string, AgentPlan>;
+  planHistory: Record<string, AgentPlan[]>;
   prs: Record<string, PullRequest[]>;
   issues: Record<string, ReviewIssue[]>;
 }
@@ -99,6 +114,7 @@ function getMockState(): Promise<MockState> {
       agents: structuredClone(m.INITIAL_AGENTS),
       diffs: structuredClone(m.INITIAL_DIFFS),
       plans: structuredClone(m.INITIAL_PLANS),
+      planHistory: {},
       prs: structuredClone(m.INITIAL_PRS),
       issues: structuredClone(m.INITIAL_REVIEW_ISSUES),
     }));
@@ -139,15 +155,25 @@ const mockApi: HarborAPI = {
 
   async createAgent(input) {
     const ms = await getMockState();
-    const slug = slugify(input.name, `item-${Date.now()}`);
-    const targets = input.targets.map(buildTarget);
-    const cwd = input.cwd.trim() || targets[0]?.path || `/Users/dev/work/${slug}`;
+    const trimmedCwd = input.cwd.trim();
+    const derivedName =
+      input.name.trim() ||
+      trimmedCwd.split('/').filter(Boolean).pop() ||
+      `agent-${ms.agents.length + 1}`;
+    const slug = slugify(derivedName, `item-${Date.now()}`);
+    const cwd = trimmedCwd || input.targets[0]?.path || `/Users/dev/work/${slug}`;
+    const rawTargets =
+      input.targets.length > 0
+        ? input.targets
+        : [{ name: derivedName, path: cwd, kind: 'folder' as const }];
+    const targets = rawTargets.map(buildTarget);
 
     const agent: Agent = {
       id: `agent-${slug}-${Math.random().toString(36).slice(2, 6)}`,
-      name: input.name.trim(),
+      name: derivedName,
       cwd,
       targets,
+      permissionMode: input.permissionMode,
       status: input.initialPrompt ? 'working' : 'idle',
       statusDetail: input.initialPrompt
         ? 'Starting task from initial prompt'
@@ -160,6 +186,50 @@ const mockApi: HarborAPI = {
     ms.prs[agent.id] = [];
     ms.issues[agent.id] = [];
     return structuredClone(agent);
+  },
+
+  async browseDirs(path) {
+    const ms = await getMockState();
+    const homeDir = '/Users/dev/work';
+    const seen = new Set<string>();
+    const recent: DirInfo[] = [];
+    for (const agent of ms.agents) {
+      const target = agent.targets[0];
+      const dirPath = agent.cwd || target?.path;
+      if (!dirPath || seen.has(dirPath)) continue;
+      seen.add(dirPath);
+      const branch = target?.branch;
+      recent.push({
+        path: dirPath,
+        name: dirPath.split('/').filter(Boolean).pop() || dirPath,
+        exists: true,
+        isDir: true,
+        isGitRepo: target?.kind === 'repo' || target?.kind === 'worktree',
+        isWorktree: target?.kind === 'worktree',
+        branch,
+        protectedBranch: branch === 'main' || branch === 'master',
+      });
+    }
+    const requested = path?.trim() || recent[0]?.path || homeDir;
+    const matched = recent.find((d) => d.path === requested);
+    const current: DirInfo = matched ?? {
+      path: requested,
+      name: requested.split('/').filter(Boolean).pop() || requested,
+      exists: true,
+      isDir: true,
+      isGitRepo: false,
+      isWorktree: false,
+    };
+    const parts = requested.split('/').filter(Boolean);
+    const parent = parts.length > 1 ? `/${parts.slice(0, -1).join('/')}` : '/';
+    return {
+      homeDir,
+      current,
+      browseDir: requested,
+      parent,
+      entries: recent,
+      recent,
+    };
   },
 
   async renameAgent(id, name) {
@@ -230,10 +300,41 @@ const mockApi: HarborAPI = {
     return plan ? structuredClone(plan) : null;
   },
 
+  async getPlanHistory(agentId) {
+    const ms = await getMockState();
+    return structuredClone(ms.planHistory[agentId] ?? []);
+  },
+
   async submitPlan(agentId, plan) {
     const ms = await getMockState();
-    ms.plans[agentId] = structuredClone(plan);
-    return structuredClone(plan);
+    const prev = ms.plans[agentId];
+    const next = structuredClone(plan);
+    if (!next.version || next.version <= 0) {
+      next.version = prev ? prev.version + 1 : 1;
+    }
+    if (prev && next.version > prev.version) {
+      const hist = ms.planHistory[agentId] ?? [];
+      if (hist.length === 0 || hist[hist.length - 1].version !== prev.version) {
+        ms.planHistory[agentId] = [...hist, structuredClone(prev)].slice(-10);
+      }
+    }
+    ms.plans[agentId] = next;
+    return structuredClone(next);
+  },
+
+  async updatePlanStep(agentId, stepId, status) {
+    const ms = await getMockState();
+    const plan = ms.plans[agentId];
+    if (!plan) {
+      throw new Error(`plan for ${agentId} not found`);
+    }
+    const updated: AgentPlan = {
+      ...plan,
+      steps: plan.steps.map((s) => (s.id === stepId ? { ...s, status } : s)),
+      updatedAt: 'just now',
+    };
+    ms.plans[agentId] = updated;
+    return structuredClone(updated);
   },
 
   async sendPlanFeedback() {
@@ -347,6 +448,11 @@ const httpApi: HarborAPI = {
     });
   },
 
+  browseDirs(path) {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return jsonRequest<DirBrowseResponse>(`/api/fs/dirs${query}`);
+  },
+
   renameAgent(id, name) {
     return jsonRequest<Agent>(`/api/agents/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -390,12 +496,29 @@ const httpApi: HarborAPI = {
     );
   },
 
-  submitPlan(agentId, plan) {
+  getPlanHistory(agentId) {
+    return jsonRequest<AgentPlan[]>(
+      `/api/agents/${encodeURIComponent(agentId)}/plan/history`,
+    );
+  },
+
+  submitPlan(agentId, plan, opts) {
+    const qs = opts?.syncSteps ? '?syncSteps=1' : '';
     return jsonRequest<AgentPlan>(
-      `/api/agents/${encodeURIComponent(agentId)}/plan`,
+      `/api/agents/${encodeURIComponent(agentId)}/plan${qs}`,
       {
         method: 'POST',
         body: JSON.stringify(plan),
+      },
+    );
+  },
+
+  updatePlanStep(agentId, stepId, status) {
+    return jsonRequest<AgentPlan>(
+      `/api/agents/${encodeURIComponent(agentId)}/plan/steps/${encodeURIComponent(stepId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
       },
     );
   },

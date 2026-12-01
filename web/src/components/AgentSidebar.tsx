@@ -25,6 +25,7 @@ import { AGENT_STATUS_META, TargetKindIcon } from './AgentMeta';
 import {
   IconChevronLeft,
   IconChevronRight,
+  IconHelpCircle,
   IconMoon,
   IconPencil,
   IconPlus,
@@ -150,7 +151,7 @@ export function AgentSidebar() {
                         aria-current={isSelected() ? 'true' : undefined}
                         title={tooltip()}
                         onClick={() => selectAgent(agent.id)}
-                        class={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold tracking-tight transition cursor-pointer ${
+                        class={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-xs font-semibold tracking-tight transition cursor-pointer ${
                           isSelected()
                             ? 'border-border-strong bg-surface-2 text-fg'
                             : 'border-border bg-canvas text-fg-muted hover:border-border-strong hover:text-fg'
@@ -170,7 +171,7 @@ export function AgentSidebar() {
                         {/* Multi-view slot badge */}
                         <Show when={compactPlace()}>
                           {(badge) => (
-                            <span class="absolute -bottom-1 -right-1 rounded bg-surface-2 border border-border px-1 font-mono-code text-[8.5px] leading-tight text-fg-muted">
+                            <span class="absolute -bottom-1 -right-1 rounded bg-surface-2 border border-border px-1 font-mono-code text-2xs leading-tight text-fg-muted">
                               {badge()}
                             </span>
                           )}
@@ -213,13 +214,13 @@ export function AgentSidebar() {
         {/* Expanded Sidebar View */}
         <div class="flex h-10 shrink-0 items-center justify-between px-3 border-b border-border">
           <div class="flex items-center gap-2 min-w-0">
-            <span class="text-[13px] font-semibold tracking-tight text-fg">
+            <span class="text-md font-semibold tracking-tight text-fg">
               harbor
             </span>
             <Show when={needsAttentionCount() > 0}>
               <span
                 title="Agents waiting for your input"
-                class="rounded bg-warn-bg border border-warn-border px-1.5 py-0.5 text-[10px] font-medium text-warn tabular-nums"
+                class="rounded bg-warn-bg border border-warn-border px-1.5 py-0.5 text-2xs font-medium text-warn tabular-nums"
               >
                 {needsAttentionCount()} attn
               </span>
@@ -232,9 +233,9 @@ export function AgentSidebar() {
               aria-label="Keyboard shortcuts and theme"
               title="Shortcuts & theme (?)"
               onClick={() => setShortcutsModalOpen(true)}
-              class="flex h-6 w-6 items-center justify-center rounded font-mono-code text-[11px] text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              class="flex h-6 w-6 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
             >
-              ?
+              <IconHelpCircle class="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -322,7 +323,7 @@ export function AgentSidebar() {
                                   class={`h-1.5 w-1.5 shrink-0 rounded-full ${meta().dotClass}`}
                                 />
                                 <span
-                                  class={`truncate text-[13px] font-medium ${
+                                  class={`truncate text-sm font-medium ${
                                     isSelected() ? 'text-fg' : 'text-fg-muted group-hover:text-fg'
                                   }`}
                                 >
@@ -333,19 +334,19 @@ export function AgentSidebar() {
                               <div class="flex items-center gap-1 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
                                 <Show when={multiBadge()}>
                                   {(tag) => (
-                                    <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[10px] text-fg-subtle">
+                                    <span class="rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-subtle">
                                       {tag()}
                                     </span>
                                   )}
                                 </Show>
-                                <span class="text-[10px] text-fg-subtle">
+                                <span class="text-2xs text-fg-subtle">
                                   {agent.updatedAt}
                                 </span>
                               </div>
                             </div>
 
                             {/* Row 2: target scope(s) + PRs + diff stats */}
-                            <div class="mt-1 flex items-center justify-between gap-2 pl-3.5 text-[11px]">
+                            <div class="mt-1 flex items-center justify-between gap-2 pl-3.5 text-xs">
                               <div class="flex items-center gap-1.5 min-w-0">
                                 <Show
                                   when={isMultiTarget()}
@@ -369,7 +370,7 @@ export function AgentSidebar() {
                                   >
                                     {targetSummary()}
                                   </span>
-                                  <span class="shrink-0 rounded border border-border bg-canvas px-1 text-[10px] text-fg-subtle tabular-nums">
+                                  <span class="shrink-0 rounded border border-border bg-canvas px-1 text-2xs text-fg-subtle tabular-nums">
                                     {displayTargets().length}
                                   </span>
                                 </Show>
@@ -378,7 +379,7 @@ export function AgentSidebar() {
                                   {(pt) => (
                                     <span
                                       title={`Editing directly on ${pt().branch}`}
-                                      class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[9.5px] text-warn"
+                                      class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-2xs text-warn"
                                     >
                                       {pt().branch}
                                     </span>
@@ -387,14 +388,14 @@ export function AgentSidebar() {
 
                                 <For each={stats().prNumbers}>
                                   {(prNum) => (
-                                    <span class="shrink-0 font-mono-code text-[10px] text-fg-subtle">
+                                    <span class="shrink-0 font-mono-code text-2xs text-fg-subtle">
                                       #{prNum}
                                     </span>
                                   )}
                                 </For>
                               </div>
 
-                              <div class="flex items-center gap-1 shrink-0 font-mono-code tabular-nums text-[11px]">
+                              <div class="flex items-center gap-1 shrink-0 font-mono-code tabular-nums text-xs">
                                 <span class="text-ok">
                                   +{stats().additions}
                                 </span>
@@ -408,7 +409,7 @@ export function AgentSidebar() {
                             <Show when={controlLine()}>
                               {(line) => (
                                 <p
-                                  class={`mt-1 pl-3.5 truncate text-[10.5px] ${
+                                  class={`mt-1 pl-3.5 truncate text-xs ${
                                     line().warn ? 'text-warn' : 'text-fg-subtle'
                                   }`}
                                 >

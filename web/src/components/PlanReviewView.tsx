@@ -8,25 +8,31 @@ import {
   Show,
 } from 'solid-js';
 import { formatDisplayPath, isTypingContext } from '../lib/format';
+import { computePlanDiff } from '../lib/planDiff';
+import { useDismissible } from '../lib/useDismissible';
 import {
+  acknowledgeAllPlanRisks,
   activeAgent,
   activeAgentId,
   activeDiffs,
   activePlan,
+  activePlanHistory,
   activePlanNotes,
+  activeSettledDecisions,
   addPlanNote,
   approveActivePlan,
   clearActivePlanNotes,
-  getPlanStepReviewState,
+  editActivePlanStep,
   isActivePlanPending,
   isPlanRiskAcknowledged,
   jumpToDiffLocation,
   removePlanNote,
+  restorePlanVersion,
   reviewOpen,
   reviewTab,
   sendPlanNotesToAgent,
+  toggleActivePlanStepSkipped,
   togglePlanRiskAcknowledged,
-  togglePlanStepReviewed,
 } from '../store/harborStore';
 import type {
   AgentPlan,
@@ -34,7 +40,6 @@ import type {
   PlanNoteKind,
   PlanStatus,
   PlanStep,
-  PlanStepReviewState,
 } from '../types';
 import {
   IconAlertCircle,
@@ -42,6 +47,8 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconMessage,
+  IconPencil,
+  IconRotate,
   IconSend,
   IconX,
 } from './Icons';
@@ -61,6 +68,10 @@ interface SplitFileRef {
   rawTargetName: string;
   rawFilePath: string;
   lineNumber?: number;
+}
+
+function normalizeQuestion(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function splitFileRef(
@@ -162,12 +173,12 @@ function InlineTextComposer(props: {
           }
         }}
         placeholder={props.placeholder}
-        class="min-w-0 flex-1 bg-transparent px-1.5 py-0.5 text-xs text-fg placeholder:text-fg-subtle focus:outline-none"
+        class="min-w-0 flex-1 bg-transparent px-1.5 py-0.5 text-sm text-fg placeholder:text-fg-subtle focus:outline-none"
       />
       <button
         type="button"
         onClick={() => props.onCancel()}
-        class="rounded px-2 py-0.5 text-[11px] text-fg-muted hover:text-fg cursor-pointer"
+        class="rounded px-2 py-0.5 text-xs text-fg-muted hover:text-fg cursor-pointer"
       >
         Cancel
       </button>
@@ -175,7 +186,7 @@ function InlineTextComposer(props: {
         type="button"
         disabled={!props.value.trim()}
         onClick={() => props.onSubmit()}
-        class="rounded border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-fg hover:bg-surface-3 disabled:opacity-40 cursor-pointer"
+        class="rounded border border-border-strong bg-surface-2 px-2 py-0.5 text-xs font-medium text-fg hover:bg-surface-3 disabled:opacity-40 cursor-pointer"
       >
         Queue
       </button>
@@ -183,46 +194,7 @@ function InlineTextComposer(props: {
   );
 }
 
-function StepMarker(props: {
-  step: PlanStep;
-  index: number;
-  isDraft: boolean;
-  reviewState: PlanStepReviewState;
-  onToggleReviewed?: () => void;
-}) {
-  if (props.isDraft) {
-    const reviewed = () => props.reviewState === 'reviewed';
-    const changed = () => props.reviewState === 'changed';
-    return (
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onToggleReviewed?.();
-        }}
-        title={
-          reviewed()
-            ? 'Marked reviewed (click or press v to unmark)'
-            : changed()
-              ? 'Step changed since review — click or press v to re-verify'
-              : 'Mark step reviewed (click or press v)'
-        }
-        aria-pressed={reviewed()}
-        class={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-mono-code text-[10px] transition cursor-pointer ${
-          reviewed()
-            ? 'border-ok-border bg-ok-bg text-ok'
-            : changed()
-              ? 'border-warn-border bg-warn-bg text-warn'
-              : 'border-border-strong bg-surface text-fg-muted hover:border-fg-subtle hover:text-fg'
-        }`}
-      >
-        <Show when={reviewed()} fallback={<>{props.index + 1}</>}>
-          <IconCheck class="w-3 h-3" />
-        </Show>
-      </button>
-    );
-  }
-
+function StepMarker(props: { step: PlanStep; index: number }) {
   return (
     <Show
       when={props.step.status === 'done'}
@@ -230,15 +202,21 @@ function StepMarker(props: {
         <Show
           when={props.step.status === 'in_progress'}
           fallback={
-            <span
-              class={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-strong bg-surface font-mono-code text-[10px] ${
-                props.step.status === 'skipped'
-                  ? 'text-fg-subtle line-through'
-                  : 'text-fg-muted'
-              }`}
+            <Show
+              when={props.step.status === 'skipped'}
+              fallback={
+                <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-strong bg-surface font-mono-code text-2xs text-fg-muted">
+                  {props.index + 1}
+                </span>
+              }
             >
-              {props.index + 1}
-            </span>
+              <span
+                title="Skipped"
+                class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border bg-canvas font-mono-code text-2xs text-fg-subtle"
+              >
+                —
+              </span>
+            </Show>
           }
         >
           <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-info-border bg-info-bg">
@@ -276,10 +254,10 @@ function QueuedNotesList(props: { notes: PlanNote[]; badgeLabel?: string }) {
                     ? 'bg-note-bg text-note'
                     : 'bg-info-bg text-info';
             return (
-              <div class="flex items-start justify-between gap-2 text-[11.5px]">
+              <div class="flex items-start justify-between gap-2 text-xs">
                 <div class="min-w-0 leading-relaxed">
                   <span
-                    class={`mr-1.5 rounded px-1 py-0.2 font-mono-code text-[9.5px] uppercase ${badgeCls}`}
+                    class={`mr-1.5 rounded px-1 py-0.2 font-mono-code text-2xs uppercase ${badgeCls}`}
                   >
                     {label}
                   </span>
@@ -317,13 +295,27 @@ type ActiveComposer =
     }
   | { scope: 'risk'; index: number; text: string };
 
+interface StepEditDraft {
+  stepId: string;
+  title: string;
+  detail: string;
+}
+
 export function PlanReviewView() {
   const [gatesShowOverride, setGatesShowOverride] = createSignal<
     boolean | null
   >(null);
   const [composer, setComposer] = createSignal<ActiveComposer | null>(null);
+  const [editingStep, setEditingStep] = createSignal<StepEditDraft | null>(
+    null,
+  );
   const [focusedStepIdx, setFocusedStepIdx] = createSignal(0);
   const [approveConfirmOpen, setApproveConfirmOpen] = createSignal(false);
+  const [viewingVersion, setViewingVersion] = createSignal<number | null>(null);
+  const [versionMenuOpen, setVersionMenuOpen] = createSignal(false);
+  const [showDiff, setShowDiff] = createSignal(true);
+  const [removedOpen, setRemovedOpen] = createSignal(false);
+  const [settledOpen, setSettledOpen] = createSignal(false);
 
   const [globalKind, setGlobalKind] = createSignal<PlanNoteKind>('suggestion');
   const [globalBody, setGlobalBody] = createSignal('');
@@ -336,16 +328,83 @@ export function PlanReviewView() {
     () => new Set(targets().map((t) => t.name)),
   );
 
-  // Reset transient UI state when switching agents or plan versions
+  useDismissible(
+    () => versionMenuOpen(),
+    () => '[data-plan-version-menu]',
+    () => setVersionMenuOpen(false),
+  );
+
+  // Reset transient UI state when switching agents or receiving a new plan version
   createEffect(() => {
     const plan = activePlan();
     void plan?.id;
     void plan?.version;
     setFocusedStepIdx(0);
     setComposer(null);
+    setEditingStep(null);
     setGatesShowOverride(null);
     setApproveConfirmOpen(false);
+    setViewingVersion(null);
+    setVersionMenuOpen(false);
+    setShowDiff(true);
+    setRemovedOpen(false);
   });
+
+  const latestPlan = activePlan;
+
+  const allVersions = createMemo<AgentPlan[]>(() => {
+    const cur = latestPlan();
+    if (!cur) return [];
+    const seen = new Set<number>([cur.version]);
+    const older: AgentPlan[] = [];
+    for (let i = activePlanHistory().length - 1; i >= 0; i--) {
+      const p = activePlanHistory()[i];
+      if (!seen.has(p.version)) {
+        seen.add(p.version);
+        older.push(p);
+      }
+    }
+    return [cur, ...older];
+  });
+
+  const displayPlan = createMemo<AgentPlan | null>(() => {
+    const cur = latestPlan();
+    if (!cur) return null;
+    const v = viewingVersion();
+    if (v === null || v === cur.version) return cur;
+    return activePlanHistory().find((p) => p.version === v) ?? cur;
+  });
+
+  const isViewingOlder = createMemo(() => {
+    const cur = latestPlan();
+    const shown = displayPlan();
+    return Boolean(cur && shown && shown.version !== cur.version);
+  });
+
+  const previousPlan = createMemo<AgentPlan | null>(() => {
+    const cur = latestPlan();
+    if (!cur) return null;
+    const hist = activePlanHistory();
+    for (let i = hist.length - 1; i >= 0; i--) {
+      if (hist[i].version < cur.version) return hist[i];
+    }
+    return null;
+  });
+
+  const planDiff = createMemo(() => {
+    if (isViewingOlder()) return null;
+    const cur = latestPlan();
+    const prev = previousPlan();
+    if (!cur || !prev) return null;
+    return computePlanDiff(cur, prev);
+  });
+
+  const settledDecisionForQuestion = (question: string) => {
+    const norm = normalizeQuestion(question);
+    return activeSettledDecisions().find(
+      (d) => normalizeQuestion(d.question) === norm,
+    );
+  };
 
   const scrollToSection = (sectionId: string) => {
     const el = scrollContainerRef?.querySelector<HTMLElement>(`#${sectionId}`);
@@ -377,7 +436,7 @@ export function PlanReviewView() {
       ) {
         return;
       }
-      const plan = activePlan();
+      const plan = displayPlan();
       const agentId = activeAgentId();
       if (!plan || !agentId || plan.steps.length === 0) return;
 
@@ -391,16 +450,15 @@ export function PlanReviewView() {
         const prev = Math.max(0, focusedStepIdx() - 1);
         setFocusedStepIdx(prev);
         scrollStepIntoView(plan.steps[prev].id);
-      } else if (e.key === 'v' && plan.status === 'draft') {
+      } else if (
+        e.key === 'n' &&
+        !isViewingOlder() &&
+        plan.status === 'draft'
+      ) {
         e.preventDefault();
         const step = plan.steps[focusedStepIdx()];
         if (step) {
-          togglePlanStepReviewed(agentId, plan.id, step);
-        }
-      } else if (e.key === 'n') {
-        e.preventDefault();
-        const step = plan.steps[focusedStepIdx()];
-        if (step) {
+          setEditingStep(null);
           setComposer({
             scope: 'step',
             stepId: step.id,
@@ -409,6 +467,34 @@ export function PlanReviewView() {
             text: '',
           });
           scrollStepIntoView(step.id);
+        }
+      } else if (
+        e.key === 'e' &&
+        !isViewingOlder() &&
+        plan.status === 'draft' &&
+        !isActivePlanPending()
+      ) {
+        e.preventDefault();
+        const step = plan.steps[focusedStepIdx()];
+        if (step) {
+          setComposer(null);
+          setEditingStep({
+            stepId: step.id,
+            title: step.title,
+            detail: step.detail,
+          });
+          scrollStepIntoView(step.id);
+        }
+      } else if (
+        e.key === 's' &&
+        !isViewingOlder() &&
+        plan.status === 'draft' &&
+        !isActivePlanPending()
+      ) {
+        e.preventDefault();
+        const step = plan.steps[focusedStepIdx()];
+        if (step) {
+          void toggleActivePlanStepSkipped(step.id);
         }
       }
     };
@@ -437,7 +523,7 @@ export function PlanReviewView() {
   const submitInlineComposer = () => {
     const current = composer();
     const agentId = activeAgentId();
-    const plan = activePlan();
+    const plan = latestPlan();
     if (!current || !agentId || !plan) return;
     const body = current.text.trim();
     if (!body) return;
@@ -470,7 +556,14 @@ export function PlanReviewView() {
     setComposer(null);
   };
 
-  const submitGlobalNote = () => {
+  const submitEditStep = async () => {
+    const draft = editingStep();
+    if (!draft || !draft.title.trim()) return;
+    setEditingStep(null);
+    await editActivePlanStep(draft.stepId, draft.title, draft.detail);
+  };
+
+  const submitGlobalQueue = () => {
     const agentId = activeAgentId();
     const body = globalBody().trim();
     if (!agentId || !body) return;
@@ -480,6 +573,19 @@ export function PlanReviewView() {
       body,
     });
     setGlobalBody('');
+  };
+
+  const submitGlobalDirectOrBatch = () => {
+    const body = globalBody().trim();
+    if (activePlanNotes().length === 0) {
+      if (!body) return;
+      setGlobalBody('');
+      void sendPlanNotesToAgent({ kind: globalKind(), body });
+      return;
+    }
+    const extra = body ? { kind: globalKind(), body } : undefined;
+    if (body) setGlobalBody('');
+    void sendPlanNotesToAgent(extra);
   };
 
   const notesForQuestion = (index: number) =>
@@ -502,7 +608,7 @@ export function PlanReviewView() {
   return (
     <div class="flex h-full flex-col bg-canvas">
       <Show
-        when={activePlan()}
+        when={displayPlan()}
         fallback={
           <div class="flex flex-1 flex-col items-center justify-center px-6 text-center">
             <div class="max-w-sm space-y-1.5">
@@ -512,7 +618,7 @@ export function PlanReviewView() {
                   {activeAgent()?.name ?? 'session'}
                 </span>
               </p>
-              <p class="text-[11px] leading-relaxed text-fg-subtle">
+              <p class="text-xs leading-relaxed text-fg-subtle">
                 Ask Claude to plan a task in the terminal to review steps and
                 decisions here.
               </p>
@@ -522,11 +628,17 @@ export function PlanReviewView() {
       >
         {(plan) => {
           const isDraft = () => plan().status === 'draft';
+          const canEditDraft = () =>
+            !isViewingOlder() && isDraft() && !isActivePlanPending();
           const agentId = () => activeAgentId() ?? '';
+          const diff = () => (showDiff() ? planDiff() : null);
 
           const answeredQuestionCount = () =>
-            plan().questions.filter((_, idx) => notesForQuestion(idx).length > 0)
-              .length;
+            plan().questions.filter(
+              (q, idx) =>
+                notesForQuestion(idx).length > 0 ||
+                Boolean(settledDecisionForQuestion(q)),
+            ).length;
 
           const unansweredQuestionCount = () =>
             plan().questions.length - answeredQuestionCount();
@@ -548,20 +660,12 @@ export function PlanReviewView() {
           const gatesExpanded = () =>
             gatesShowOverride() ?? openGateItems() > 0;
 
-          const reviewedStepCount = () => {
-            const id = agentId();
-            if (!id) return 0;
-            return plan().steps.filter(
-              (s) => getPlanStepReviewState(id, plan().id, s) === 'reviewed',
-            ).length;
-          };
-
-          const unreviewedStepCount = () =>
-            Math.max(0, plan().steps.length - reviewedStepCount());
-
           const totalFiles = createMemo(() =>
             countPlanFiles(plan(), targets(), targetNameSet()),
           );
+
+          const skippedStepCount = () =>
+            plan().steps.filter((s) => s.status === 'skipped').length;
 
           const openGates = createMemo(() => {
             const gates: string[] = [];
@@ -573,28 +677,154 @@ export function PlanReviewView() {
             if (ur > 0) {
               gates.push(`${ur} unacknowledged risk${ur === 1 ? '' : 's'}`);
             }
-            const us = isDraft() ? unreviewedStepCount() : 0;
-            if (us > 0) {
-              gates.push(`${us} unreviewed step${us === 1 ? '' : 's'}`);
-            }
             return gates;
           });
 
           const canDirectlyApprove = () => openGates().length === 0;
 
+          const diffSummaryParts = () => {
+            const d = planDiff();
+            if (!d || !d.hasChanges) return '';
+            const parts: string[] = [];
+            if (d.addedCount > 0) parts.push(`+${d.addedCount} added`);
+            if (d.updatedCount > 0) parts.push(`${d.updatedCount} edited`);
+            if (d.removedCount > 0) parts.push(`-${d.removedCount} removed`);
+            if (parts.length === 0 && d.summaryChanged) parts.push('summary edited');
+            if (parts.length === 0) parts.push('updated');
+            return parts.join(' · ');
+          };
+
           return (
             <>
+              {/* Older Version Banner */}
+              <Show when={isViewingOlder() && latestPlan()}>
+                {(latest) => (
+                  <div class="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg/60 px-4 py-1.5 text-xs">
+                    <span class="font-medium text-warn">
+                      Viewing Plan v{plan().version} (read-only)
+                    </span>
+                    <div class="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isActivePlanPending()}
+                        onClick={() => {
+                          setViewingVersion(null);
+                          void restorePlanVersion(plan());
+                        }}
+                        class="inline-flex items-center gap-1 rounded border border-border-strong bg-canvas px-2 py-0.5 text-xs font-medium text-fg hover:bg-surface-2 disabled:opacity-40 cursor-pointer"
+                      >
+                        <IconRotate class="h-3 w-3" />
+                        <span>Restore as draft</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewingVersion(null)}
+                        class="rounded px-2 py-0.5 text-xs text-fg hover:bg-surface-2 cursor-pointer"
+                      >
+                        Back to v{latest().version}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </Show>
+
               {/* Scrollable Plan Document */}
               <div
                 ref={scrollContainerRef}
                 class="flex-1 min-h-0 overflow-y-auto select-text"
               >
-                {/* Clean Header */}
+                {/* Header */}
                 <div class="border-b border-border px-4 pt-3.5 pb-3">
-                  <h2 class="text-[13.5px] font-semibold tracking-tight text-fg leading-snug">
-                    {plan().title}
-                  </h2>
-                  <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-fg-subtle tabular-nums">
+                  <div class="flex items-start justify-between gap-2">
+                    <h2 class="text-md font-semibold tracking-tight text-fg leading-snug min-w-0">
+                      {plan().title}
+                    </h2>
+
+                    {/* Version & Diff Controls */}
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <Show when={!isViewingOlder() && planDiff()?.hasChanges}>
+                        <button
+                          type="button"
+                          aria-pressed={showDiff()}
+                          onClick={() => setShowDiff((v) => !v)}
+                          title={`Changes since Plan v${planDiff()!.prevVersion} (click to toggle highlights)`}
+                          class={`rounded border px-1.5 py-0.5 font-mono-code text-2xs transition cursor-pointer ${
+                            showDiff()
+                              ? 'border-warn-border bg-warn-bg text-warn'
+                              : 'border-border bg-surface text-fg-subtle hover:text-fg'
+                          }`}
+                        >
+                          {diffSummaryParts()}
+                        </button>
+                      </Show>
+
+                      <Show when={allVersions().length > 1}>
+                        <div class="relative" data-plan-version-menu>
+                          <button
+                            type="button"
+                            aria-haspopup="menu"
+                            aria-expanded={versionMenuOpen()}
+                            onClick={() => setVersionMenuOpen((v) => !v)}
+                            class="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 font-mono-code text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+                          >
+                            <span>v{plan().version}</span>
+                            <IconChevronDown class="h-3 w-3 text-fg-subtle" />
+                          </button>
+                          <Show when={versionMenuOpen()}>
+                            <div
+                              role="menu"
+                              aria-label="Plan versions"
+                              class="absolute right-0 top-full mt-1 z-30 w-52 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
+                            >
+                              <div class="px-2.5 py-1 text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                                Plan History
+                              </div>
+                              <For each={allVersions()}>
+                                {(ver) => {
+                                  const isSelected = () =>
+                                    plan().version === ver.version;
+                                  const isLatest = () =>
+                                    latestPlan()?.version === ver.version;
+                                  return (
+                                    <button
+                                      type="button"
+                                      role="menuitemradio"
+                                      aria-checked={isSelected()}
+                                      onClick={() => {
+                                        setViewingVersion(
+                                          isLatest() ? null : ver.version,
+                                        );
+                                        setVersionMenuOpen(false);
+                                      }}
+                                      class={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
+                                        isSelected()
+                                          ? 'bg-surface-2 text-fg font-medium'
+                                          : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
+                                      }`}
+                                    >
+                                      <span class="flex items-center gap-1.5 font-mono-code">
+                                        <span>v{ver.version}</span>
+                                        <Show when={isLatest()}>
+                                          <span class="rounded bg-info-bg px-1 text-2xs text-info">
+                                            latest
+                                          </span>
+                                        </Show>
+                                      </span>
+                                      <span class="text-2xs text-fg-subtle tabular-nums">
+                                        {ver.steps.length} steps
+                                      </span>
+                                    </button>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          </Show>
+                        </div>
+                      </Show>
+                    </div>
+                  </div>
+
+                  <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle tabular-nums">
                     <span
                       class={
                         isDraft()
@@ -616,15 +846,31 @@ export function PlanReviewView() {
                         {totalFiles()} {totalFiles() === 1 ? 'file' : 'files'}
                       </span>
                     </Show>
+                    <Show when={skippedStepCount() > 0}>
+                      <span>·</span>
+                      <span class="text-fg-subtle">
+                        {skippedStepCount()} skipped
+                      </span>
+                    </Show>
                   </div>
-                  <p class="mt-2 text-[12px] leading-[1.55] text-fg-muted">
+
+                  <p class="mt-2 text-sm leading-[1.55] text-fg-muted">
                     <RichInlineText text={plan().summary} />
                   </p>
+                  <Show when={diff()?.summaryChanged && diff()?.prevSummary}>
+                    <p class="mt-1.5 rounded border border-border bg-surface/50 px-2 py-1 text-xs text-fg-subtle line-through">
+                      Was (v{diff()!.prevVersion}): {diff()!.prevSummary}
+                    </p>
+                  </Show>
                 </div>
 
-                {/* Unified "Before you approve" block: Decisions + Risks */}
+                {/* Unified "Before you approve" block: Decisions + Settled + Risks */}
                 <Show
-                  when={plan().questions.length > 0 || plan().risks.length > 0}
+                  when={
+                    plan().questions.length > 0 ||
+                    plan().risks.length > 0 ||
+                    activeSettledDecisions().length > 0
+                  }
                 >
                   <div
                     id="plan-gates"
@@ -643,7 +889,7 @@ export function PlanReviewView() {
                       }`}
                     >
                       <div
-                        class={`flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider ${
+                        class={`flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider ${
                           openGateItems() > 0 ? 'text-warn' : 'text-ok'
                         }`}
                       >
@@ -658,11 +904,11 @@ export function PlanReviewView() {
                         <span>
                           {openGateItems() > 0
                             ? 'Before you approve'
-                            : 'Decisions answered · risks acknowledged'}
+                            : 'Decisions settled · risks acknowledged'}
                         </span>
                       </div>
 
-                      <div class="flex items-center gap-2 text-[10.5px] text-fg-subtle">
+                      <div class="flex items-center gap-2 text-2xs text-fg-subtle">
                         <Show when={openGateItems() > 0}>
                           <span class="font-mono-code tabular-nums text-warn">
                             {openGateItems()} open
@@ -683,7 +929,12 @@ export function PlanReviewView() {
                         <For each={plan().questions}>
                           {(question, idx) => {
                             const qNotes = () => notesForQuestion(idx());
-                            const isAnswered = () => qNotes().length > 0;
+                            const settled = () =>
+                              settledDecisionForQuestion(question);
+                            const isAnswered = () =>
+                              qNotes().length > 0 || Boolean(settled());
+                            const isNewQ = () =>
+                              Boolean(diff()?.addedQuestions.has(question));
                             const isComposingHere = () => {
                               const c = composer();
                               return (
@@ -694,6 +945,7 @@ export function PlanReviewView() {
                             return (
                               <div
                                 onClick={() => {
+                                  if (!canEditDraft()) return;
                                   if (window.getSelection()?.toString()) return;
                                   setComposer(
                                     isComposingHere()
@@ -705,12 +957,16 @@ export function PlanReviewView() {
                                         },
                                   );
                                 }}
-                                class="group px-4 py-2.5 bg-canvas/50 hover:bg-surface/40 transition cursor-pointer"
+                                class={`group px-4 py-2.5 bg-canvas/50 transition ${
+                                  canEditDraft()
+                                    ? 'hover:bg-surface/40 cursor-pointer'
+                                    : ''
+                                }`}
                               >
                                 <div class="flex items-start justify-between gap-3">
                                   <div class="flex items-start gap-2.5 min-w-0">
                                     <span
-                                      class={`mt-0.5 shrink-0 font-mono-code text-[11px] font-medium tabular-nums ${
+                                      class={`mt-0.5 shrink-0 font-mono-code text-xs font-medium tabular-nums ${
                                         isAnswered()
                                           ? 'text-ok'
                                           : 'text-fg-subtle'
@@ -723,14 +979,33 @@ export function PlanReviewView() {
                                         Q{idx() + 1}
                                       </Show>
                                     </span>
-                                    <p class="text-[12px] leading-[1.55] text-fg">
-                                      <RichInlineText text={question} />
-                                    </p>
+                                    <div class="min-w-0 space-y-1">
+                                      <p class="text-sm leading-[1.55] text-fg">
+                                        <RichInlineText text={question} />
+                                        <Show when={isNewQ()}>
+                                          <span class="ml-1.5 rounded bg-ok-bg px-1 py-0.2 font-mono-code text-2xs text-ok">
+                                            new
+                                          </span>
+                                        </Show>
+                                      </p>
+                                      <Show when={qNotes().length === 0 ? settled() : undefined}>
+                                        {(dec) => (
+                                          <div class="text-xs text-ok">
+                                            Decided (v{dec().version}):{' '}
+                                            <span class="text-fg-muted">
+                                              {dec().answer}
+                                            </span>
+                                          </div>
+                                        )}
+                                      </Show>
+                                    </div>
                                   </div>
 
-                                  <span class="shrink-0 text-[11px] text-fg-subtle opacity-0 group-hover:opacity-100 transition-opacity">
-                                    {isAnswered() ? '+ Add' : 'Answer'}
-                                  </span>
+                                  <Show when={canEditDraft()}>
+                                    <span class="shrink-0 text-xs text-fg-subtle opacity-0 group-hover:opacity-100 transition-opacity">
+                                      {isAnswered() ? '+ Add' : 'Answer'}
+                                    </span>
+                                  </Show>
                                 </div>
 
                                 <div class="pl-7">
@@ -759,11 +1034,63 @@ export function PlanReviewView() {
                           }}
                         </For>
 
+                        {/* Settled Decisions history (persists after Claude removes resolved questions in v2+) */}
+                        <Show when={activeSettledDecisions().length > 0}>
+                          <div class="bg-surface/20">
+                            <button
+                              type="button"
+                              aria-expanded={settledOpen()}
+                              onClick={() => setSettledOpen((v) => !v)}
+                              class="flex w-full items-center justify-between gap-2 px-4 py-1.5 text-left text-2xs font-medium text-fg-subtle hover:text-fg transition cursor-pointer"
+                            >
+                              <span>
+                                Settled decisions (
+                                {activeSettledDecisions().length})
+                              </span>
+                              <Show
+                                when={settledOpen()}
+                                fallback={<IconChevronRight class="h-3 w-3" />}
+                              >
+                                <IconChevronDown class="h-3 w-3" />
+                              </Show>
+                            </button>
+                            <Show when={settledOpen()}>
+                              <div class="divide-y divide-border/50 border-t border-border/50 px-4 py-1.5 space-y-1.5">
+                                <For each={activeSettledDecisions()}>
+                                  {(dec) => (
+                                    <div class="pt-1.5 first:pt-0 text-xs space-y-0.5">
+                                      <div class="text-fg-subtle">
+                                        v{dec.version} · {dec.question}
+                                      </div>
+                                      <div class="text-fg">→ {dec.answer}</div>
+                                    </div>
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
+                          </div>
+                        </Show>
+
                         {/* Risks sub-list (require explicit ack) */}
                         <Show when={plan().risks.length > 0}>
-                          <div class="bg-surface/25 px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
-                            Risks to acknowledge ({ackedRiskCount()}/
-                            {plan().risks.length})
+                          <div class="flex items-center justify-between bg-surface/25 px-4 py-1.5">
+                            <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                              Risks to acknowledge ({ackedRiskCount()}/
+                              {plan().risks.length})
+                            </span>
+                            <Show when={unackedRiskCount() > 0 && !isViewingOlder()}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (agentId()) {
+                                    acknowledgeAllPlanRisks(agentId(), plan());
+                                  }
+                                }}
+                                class="text-2xs font-medium text-fg-muted hover:text-fg underline underline-offset-2 cursor-pointer"
+                              >
+                                Acknowledge all
+                              </button>
+                            </Show>
                           </div>
                         </Show>
                         <For each={plan().risks}>
@@ -780,6 +1107,8 @@ export function PlanReviewView() {
                                 risk,
                               );
                             const rNotes = () => notesForRisk(idx());
+                            const isNewRisk = () =>
+                              Boolean(diff()?.addedRisks.has(risk));
                             const isComposingHere = () => {
                               const c = composer();
                               return c?.scope === 'risk' && c.index === idx();
@@ -788,12 +1117,13 @@ export function PlanReviewView() {
                             return (
                               <div class="group px-4 py-2.5 hover:bg-surface/35 transition">
                                 <div class="flex items-start justify-between gap-3">
-                                  <label class="flex items-start gap-2.5 min-w-0 text-[12px] leading-[1.55] cursor-pointer flex-1">
+                                  <label class="flex items-start gap-2.5 min-w-0 text-sm leading-[1.55] cursor-pointer flex-1">
                                     <input
                                       type="checkbox"
                                       checked={acked()}
+                                      disabled={isViewingOlder()}
                                       onChange={() => {
-                                        if (agentId()) {
+                                        if (agentId() && !isViewingOlder()) {
                                           togglePlanRiskAcknowledged(
                                             agentId(),
                                             plan().id,
@@ -803,7 +1133,7 @@ export function PlanReviewView() {
                                         }
                                       }}
                                       aria-label={`Acknowledge risk: ${risk}`}
-                                      class="mt-1 rounded border-border-strong bg-canvas accent-accent cursor-pointer shrink-0"
+                                      class="mt-1 rounded border-border-strong bg-canvas accent-accent cursor-pointer shrink-0 disabled:opacity-50"
                                     />
                                     <div
                                       class={`min-w-0 ${acked() ? 'text-fg-subtle' : ''}`}
@@ -818,24 +1148,31 @@ export function PlanReviewView() {
                                       <span class="text-fg-muted">
                                         <RichInlineText text={parsed().body} />
                                       </span>
+                                      <Show when={isNewRisk()}>
+                                        <span class="ml-1.5 rounded bg-warn-bg px-1 py-0.2 font-mono-code text-2xs text-warn">
+                                          new
+                                        </span>
+                                      </Show>
                                     </div>
                                   </label>
 
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setComposer({
-                                        scope: 'risk',
-                                        index: idx(),
-                                        text: '',
-                                      })
-                                    }
-                                    class="shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                                    title="Add mitigation or note for this risk"
-                                  >
-                                    <IconMessage class="w-3 h-3" />
-                                    <span>Note</span>
-                                  </button>
+                                  <Show when={canEditDraft()}>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setComposer({
+                                          scope: 'risk',
+                                          index: idx(),
+                                          text: '',
+                                        })
+                                      }
+                                      class="shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                      title="Add mitigation or note for this risk"
+                                    >
+                                      <IconMessage class="w-3 h-3" />
+                                      <span>Note</span>
+                                    </button>
+                                  </Show>
                                 </div>
 
                                 <div class="pl-6">
@@ -871,13 +1208,12 @@ export function PlanReviewView() {
                 {/* Section 2: Execution Steps */}
                 <div id="plan-steps">
                   <div class="flex items-center justify-between gap-2 border-b border-border bg-surface/40 px-4 py-2">
-                    <span class="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
-                      Execution steps
+                    <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                      Execution steps ({plan().steps.length})
                     </span>
-
-                    <Show when={isDraft() && plan().steps.length > 0}>
-                      <span class="font-mono-code text-[10.5px] text-fg-muted tabular-nums">
-                        {reviewedStepCount()}/{plan().steps.length} reviewed
+                    <Show when={canEditDraft()}>
+                      <span class="font-mono-code text-2xs text-fg-subtle">
+                        j/k · e edit · s skip · n note
                       </span>
                     </Show>
                   </div>
@@ -886,15 +1222,15 @@ export function PlanReviewView() {
                     <For each={plan().steps}>
                       {(step, idx) => {
                         const sNotes = () => notesForStep(step.id);
-                        const reviewState = (): PlanStepReviewState =>
-                          agentId()
-                            ? getPlanStepReviewState(agentId(), plan().id, step)
-                            : 'unreviewed';
+                        const isSkipped = () => step.status === 'skipped';
                         const isFocused = () => focusedStepIdx() === idx();
+                        const stepDiff = () => diff()?.stepById[step.id];
                         const isComposingHere = () => {
                           const c = composer();
                           return c?.scope === 'step' && c.stepId === step.id;
                         };
+                        const isEditingHere = () =>
+                          editingStep()?.stepId === step.id;
                         const stepDraftKind = () => {
                           const c = composer();
                           return c?.scope === 'step' ? c.kind : 'suggestion';
@@ -907,87 +1243,250 @@ export function PlanReviewView() {
                             class={`group border-l-2 px-4 py-2.5 transition ${
                               isFocused()
                                 ? 'border-l-accent bg-surface/45'
-                                : 'border-l-transparent hover:bg-surface/35'
+                                : stepDiff()?.kind === 'added'
+                                  ? 'border-l-ok bg-ok-bg/15 hover:bg-surface/35'
+                                  : stepDiff()?.kind === 'updated'
+                                    ? 'border-l-warn bg-warn-bg/15 hover:bg-surface/35'
+                                    : 'border-l-transparent hover:bg-surface/35'
                             }`}
                           >
                             <div class="flex items-start gap-2.5">
                               <div class="pt-0.5">
-                                <StepMarker
-                                  step={step}
-                                  index={idx()}
-                                  isDraft={isDraft()}
-                                  reviewState={reviewState()}
-                                  onToggleReviewed={() =>
-                                    togglePlanStepReviewed(
-                                      agentId(),
-                                      plan().id,
-                                      step,
-                                    )
-                                  }
-                                />
+                                <StepMarker step={step} index={idx()} />
                               </div>
 
                               <div class="min-w-0 flex-1 space-y-1">
-                                <div class="flex items-start justify-between gap-2">
-                                  <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                                    <span
-                                      class={`text-[12.5px] font-semibold leading-snug ${
-                                        step.status === 'skipped'
-                                          ? 'text-fg-subtle line-through'
-                                          : isDraft() &&
-                                              reviewState() === 'reviewed'
-                                            ? 'text-fg-muted'
-                                            : 'text-fg'
-                                      }`}
-                                    >
-                                      {step.title}
-                                    </span>
-                                    <Show
-                                      when={
-                                        isDraft() && reviewState() === 'changed'
-                                      }
-                                    >
-                                      <span
-                                        title="Step changed since you reviewed it"
-                                        class="rounded bg-warn-bg px-1.5 py-0.2 font-mono-code text-[9.5px] font-medium text-warn"
+                                <Show
+                                  when={isEditingHere()}
+                                  fallback={
+                                    <>
+                                      <div class="flex items-start justify-between gap-2">
+                                        <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                          <span
+                                            class={`text-sm font-semibold leading-snug ${
+                                              isSkipped()
+                                                ? 'text-fg-subtle line-through'
+                                                : 'text-fg'
+                                            }`}
+                                          >
+                                            {step.title}
+                                          </span>
+
+                                          <Show
+                                            when={stepDiff()?.kind === 'added'}
+                                          >
+                                            <span class="rounded border border-ok-border bg-ok-bg px-1.5 py-0.2 font-mono-code text-2xs font-medium text-ok">
+                                              new
+                                            </span>
+                                          </Show>
+                                          <Show
+                                            when={
+                                              stepDiff()?.kind === 'updated'
+                                            }
+                                          >
+                                            <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.2 font-mono-code text-2xs font-medium text-warn">
+                                              edited
+                                            </span>
+                                          </Show>
+                                          <Show when={isSkipped()}>
+                                            <span class="rounded border border-border bg-surface px-1.5 py-0.2 font-mono-code text-2xs text-fg-subtle">
+                                              skipped
+                                            </span>
+                                          </Show>
+                                        </div>
+
+                                        <Show when={canEditDraft()}>
+                                          <div
+                                            class={`shrink-0 flex items-center gap-0.5 transition-opacity ${
+                                              isFocused() || isComposingHere()
+                                                ? 'opacity-100'
+                                                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                                            }`}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setFocusedStepIdx(idx());
+                                                setEditingStep(null);
+                                                setComposer({
+                                                  scope: 'step',
+                                                  stepId: step.id,
+                                                  stepTitle: step.title,
+                                                  kind: 'suggestion',
+                                                  text: '',
+                                                });
+                                              }}
+                                              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                              title="Add note or question on this step (n)"
+                                            >
+                                              <IconMessage class="w-3 h-3" />
+                                              <span>Note</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setFocusedStepIdx(idx());
+                                                setComposer(null);
+                                                setEditingStep({
+                                                  stepId: step.id,
+                                                  title: step.title,
+                                                  detail: step.detail,
+                                                });
+                                              }}
+                                              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                              title="Edit step wording (e)"
+                                            >
+                                              <IconPencil class="w-3 h-3" />
+                                              <span>Edit</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setFocusedStepIdx(idx());
+                                                void toggleActivePlanStepSkipped(
+                                                  step.id,
+                                                );
+                                              }}
+                                              class={`rounded px-1.5 py-0.5 text-xs font-medium transition cursor-pointer ${
+                                                isSkipped()
+                                                  ? 'text-info hover:bg-surface-2'
+                                                  : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                                              }`}
+                                              title={
+                                                isSkipped()
+                                                  ? 'Include step again (s)'
+                                                  : 'Skip this step during execution (s)'
+                                              }
+                                            >
+                                              {isSkipped() ? 'Restore' : 'Skip'}
+                                            </button>
+                                          </div>
+                                        </Show>
+                                      </div>
+
+                                      <p
+                                        class={`text-sm leading-[1.55] ${
+                                          isSkipped()
+                                            ? 'text-fg-subtle line-through'
+                                            : 'text-fg-muted'
+                                        }`}
                                       >
-                                        changed
-                                      </span>
-                                    </Show>
-                                  </div>
+                                        <RichInlineText text={step.detail} />
+                                      </p>
 
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setFocusedStepIdx(idx());
-                                      setComposer({
-                                        scope: 'step',
-                                        stepId: step.id,
-                                        stepTitle: step.title,
-                                        kind: 'suggestion',
-                                        text: '',
-                                      });
-                                    }}
-                                    class={`shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer ${
-                                      isFocused() || isComposingHere()
-                                        ? 'opacity-100'
-                                        : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'
-                                    }`}
-                                    title="Add note or question on this step (n)"
+                                      <Show
+                                        when={
+                                          stepDiff()?.kind === 'updated' &&
+                                          stepDiff()?.prevStep
+                                        }
+                                      >
+                                        {(prevSt) => (
+                                          <div class="mt-1 rounded border border-border bg-surface/60 px-2.5 py-1.5 text-xs text-fg-subtle space-y-0.5">
+                                            <Show when={stepDiff()?.titleChanged}>
+                                              <div class="line-through">
+                                                Title was: {prevSt().title}
+                                              </div>
+                                            </Show>
+                                            <Show when={stepDiff()?.detailChanged}>
+                                              <div class="line-through">
+                                                Was: {prevSt().detail}
+                                              </div>
+                                            </Show>
+                                          </div>
+                                        )}
+                                      </Show>
+                                    </>
+                                  }
+                                >
+                                  {/* Inline Step Edit Form */}
+                                  <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    class="rounded border border-border-strong bg-surface p-2 space-y-2"
                                   >
-                                    <IconMessage class="w-3 h-3" />
-                                    <span>Note</span>
-                                  </button>
-                                </div>
-
-                                <p class="text-[12px] leading-[1.55] text-fg-muted">
-                                  <RichInlineText text={step.detail} />
-                                </p>
+                                    <input
+                                      type="text"
+                                      autofocus
+                                      value={editingStep()?.title ?? ''}
+                                      onInput={(e) => {
+                                        const cur = editingStep();
+                                        if (cur) {
+                                          setEditingStep({
+                                            ...cur,
+                                            title: e.currentTarget.value,
+                                          });
+                                        }
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Escape') {
+                                          setEditingStep(null);
+                                        } else if (
+                                          e.key === 'Enter' &&
+                                          (e.metaKey || e.ctrlKey)
+                                        ) {
+                                          e.preventDefault();
+                                          void submitEditStep();
+                                        }
+                                      }}
+                                      class="w-full rounded border border-border bg-canvas px-2 py-1 text-sm font-medium text-fg focus:border-accent focus:outline-none"
+                                    />
+                                    <textarea
+                                      rows={2}
+                                      value={editingStep()?.detail ?? ''}
+                                      onInput={(e) => {
+                                        const cur = editingStep();
+                                        if (cur) {
+                                          setEditingStep({
+                                            ...cur,
+                                            detail: e.currentTarget.value,
+                                          });
+                                        }
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Escape') {
+                                          setEditingStep(null);
+                                        } else if (
+                                          e.key === 'Enter' &&
+                                          (e.metaKey || e.ctrlKey)
+                                        ) {
+                                          e.preventDefault();
+                                          void submitEditStep();
+                                        }
+                                      }}
+                                      class="w-full resize-y rounded border border-border bg-canvas px-2 py-1 text-sm text-fg focus:border-accent focus:outline-none"
+                                    />
+                                    <div class="flex items-center justify-between gap-2">
+                                      <span class="font-mono-code text-2xs text-fg-subtle">
+                                        Ctrl+Enter save · Esc cancel
+                                      </span>
+                                      <div class="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingStep(null)}
+                                          class="rounded px-2 py-0.5 text-xs text-fg-muted hover:text-fg cursor-pointer"
+                                        >
+                                          Cancel
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            !(editingStep()?.title ?? '').trim()
+                                          }
+                                          onClick={() => void submitEditStep()}
+                                          class="rounded bg-primary-bg px-2.5 py-0.5 text-xs font-medium text-primary-fg hover:bg-primary-hover disabled:opacity-40 cursor-pointer"
+                                        >
+                                          Save
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </Show>
 
                                 {/* Quiet comma-separated repo-relative file list */}
                                 <Show when={step.files && step.files.length > 0}>
-                                  <div class="flex flex-wrap items-center gap-x-1 gap-y-0.5 pt-0.5 font-mono-code text-[11px] text-fg-subtle">
+                                  <div class="flex flex-wrap items-center gap-x-1 gap-y-0.5 pt-0.5 font-mono-code text-xs text-fg-subtle">
                                     <For each={step.files}>
                                       {(rawRef, fIdx) => {
                                         const split = createMemo(() =>
@@ -1072,7 +1571,7 @@ export function PlanReviewView() {
                                               });
                                             }
                                           }}
-                                          class={`rounded px-2 py-0.5 text-[10px] font-medium transition cursor-pointer ${
+                                          class={`rounded px-2 py-0.5 text-2xs font-medium transition cursor-pointer ${
                                             stepDraftKind() === 'suggestion'
                                               ? 'bg-info-bg text-info'
                                               : 'text-fg-subtle hover:text-fg-muted'
@@ -1094,7 +1593,7 @@ export function PlanReviewView() {
                                               });
                                             }
                                           }}
-                                          class={`rounded px-2 py-0.5 text-[10px] font-medium transition cursor-pointer ${
+                                          class={`rounded px-2 py-0.5 text-2xs font-medium transition cursor-pointer ${
                                             stepDraftKind() === 'question'
                                               ? 'bg-note-bg text-note'
                                               : 'text-fg-subtle hover:text-fg-muted'
@@ -1103,7 +1602,7 @@ export function PlanReviewView() {
                                           Question
                                         </button>
                                       </div>
-                                      <span class="font-mono-code text-[10px] text-fg-subtle">
+                                      <span class="font-mono-code text-2xs text-fg-subtle">
                                         Ctrl+Enter to queue
                                       </span>
                                     </div>
@@ -1137,14 +1636,14 @@ export function PlanReviewView() {
                                           ? 'Ask Claude a question about this step…'
                                           : 'Suggest a change to this step…'
                                       }
-                                      class="w-full resize-none rounded border border-border bg-canvas px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+                                      class="w-full resize-none rounded border border-border bg-canvas px-2.5 py-1.5 text-sm text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
                                     />
 
                                     <div class="flex items-center justify-end gap-1.5">
                                       <button
                                         type="button"
                                         onClick={() => setComposer(null)}
-                                        class="rounded px-2 py-1 text-[11px] text-fg-muted hover:text-fg cursor-pointer"
+                                        class="rounded px-2 py-1 text-xs text-fg-muted hover:text-fg cursor-pointer"
                                       >
                                         Cancel
                                       </button>
@@ -1154,7 +1653,7 @@ export function PlanReviewView() {
                                           !(composer()?.text ?? '').trim()
                                         }
                                         onClick={submitInlineComposer}
-                                        class="rounded border border-border-strong bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-fg hover:bg-surface-3 disabled:opacity-40 cursor-pointer"
+                                        class="rounded border border-border-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-fg hover:bg-surface-3 disabled:opacity-40 cursor-pointer"
                                       >
                                         Queue
                                       </button>
@@ -1168,12 +1667,48 @@ export function PlanReviewView() {
                       }}
                     </For>
                   </div>
+
+                  {/* Removed Steps Disclosure */}
+                  <Show when={diff()?.removedSteps.length}>
+                    <div class="border-t border-border bg-surface/25">
+                      <button
+                        type="button"
+                        aria-expanded={removedOpen()}
+                        onClick={() => setRemovedOpen((v) => !v)}
+                        class="flex w-full items-center justify-between gap-2 px-4 py-2 text-left text-xs text-fg-subtle hover:text-fg transition cursor-pointer"
+                      >
+                        <span>
+                          {diff()!.removedSteps.length} removed step
+                          {diff()!.removedSteps.length === 1 ? '' : 's'} since
+                          v{diff()!.prevVersion}
+                        </span>
+                        <Show
+                          when={removedOpen()}
+                          fallback={<IconChevronRight class="h-3.5 w-3.5" />}
+                        >
+                          <IconChevronDown class="h-3.5 w-3.5" />
+                        </Show>
+                      </button>
+                      <Show when={removedOpen()}>
+                        <div class="divide-y divide-border/60 border-t border-border/60 px-4 py-2 space-y-2">
+                          <For each={diff()!.removedSteps}>
+                            {(rm) => (
+                              <div class="pt-2 first:pt-0 text-xs text-fg-subtle line-through">
+                                <div class="font-medium">{rm.title}</div>
+                                <div class="mt-0.5">{rm.detail}</div>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
 
                 {/* Overall Queued Notes */}
                 <Show when={globalNotes().length > 0}>
                   <div class="border-t border-border bg-surface/60 px-4 py-2.5">
-                    <div class="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                    <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
                       Overall follow-up notes ({globalNotes().length})
                     </div>
                     <QueuedNotesList notes={globalNotes()} />
@@ -1181,18 +1716,19 @@ export function PlanReviewView() {
                 </Show>
               </div>
 
-              {/* Slim Bottom Action Dock with Gate Confirmation */}
+              {/* Slim Bottom Action Dock (1-step Send + optional batch Queue + Gate Confirmation) */}
               <div class="relative shrink-0 border-t border-border bg-surface px-3 py-2 space-y-2">
                 <div class="flex items-center gap-1.5 rounded border border-border bg-canvas px-2 py-1 focus-within:border-border-strong">
                   <button
                     type="button"
+                    disabled={isViewingOlder()}
                     onClick={() =>
                       setGlobalKind((k) =>
                         k === 'suggestion' ? 'question' : 'suggestion',
                       )
                     }
                     title="Click or press Tab to switch between Note and Ask"
-                    class={`shrink-0 font-mono-code text-[10.5px] font-medium transition cursor-pointer ${
+                    class={`shrink-0 font-mono-code text-xs font-medium transition cursor-pointer disabled:opacity-40 ${
                       globalKind() === 'question' ? 'text-note' : 'text-info'
                     }`}
                   >
@@ -1201,6 +1737,7 @@ export function PlanReviewView() {
 
                   <input
                     type="text"
+                    disabled={isViewingOlder() || isActivePlanPending()}
                     value={globalBody()}
                     onInput={(e) => setGlobalBody(e.currentTarget.value)}
                     onKeyDown={(e) => {
@@ -1211,30 +1748,48 @@ export function PlanReviewView() {
                         );
                       } else if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
-                        submitGlobalNote();
+                        if (activePlanNotes().length === 0) {
+                          submitGlobalDirectOrBatch();
+                        } else {
+                          submitGlobalQueue();
+                        }
                       }
                     }}
                     placeholder={
-                      globalKind() === 'question'
-                        ? 'Ask the agent… (Enter to queue, Tab for Note)'
-                        : 'Note for the agent… (Enter to queue, Tab for Ask)'
+                      activePlanNotes().length === 0
+                        ? globalKind() === 'question'
+                          ? 'Ask Claude about this plan… (Enter sends, Tab switches)'
+                          : 'Request a plan change… (Enter sends, Tab switches)'
+                        : 'Add another note to queue… (Enter queues)'
                     }
-                    class="min-w-0 flex-1 bg-transparent px-1 py-0.5 text-xs text-fg placeholder:text-fg-subtle focus:outline-none"
+                    class="min-w-0 flex-1 bg-transparent px-1 py-0.5 text-sm text-fg placeholder:text-fg-subtle focus:outline-none disabled:opacity-40"
                   />
 
-                  <Show when={globalBody().trim().length > 0}>
+                  <Show when={globalBody().trim().length > 0 && !isViewingOlder()}>
                     <button
                       type="button"
-                      onClick={submitGlobalNote}
-                      class="rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-fg hover:border-border-strong transition cursor-pointer"
+                      onClick={submitGlobalQueue}
+                      title="Queue with other notes before sending"
+                      class="rounded border border-border bg-canvas px-2 py-0.5 text-xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
                     >
                       Queue
                     </button>
+                    <Show when={activePlanNotes().length === 0}>
+                      <button
+                        type="button"
+                        disabled={isActivePlanPending()}
+                        onClick={submitGlobalDirectOrBatch}
+                        class="inline-flex items-center gap-1 rounded bg-primary-bg px-2 py-0.5 text-xs font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-40 transition cursor-pointer"
+                      >
+                        <IconSend class="w-3 h-3" />
+                        <span>Send</span>
+                      </button>
+                    </Show>
                   </Show>
                 </div>
 
                 <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 text-[11px]">
+                  <div class="flex items-center gap-2 text-xs">
                     <Show
                       when={activePlanNotes().length > 0}
                       fallback={
@@ -1275,9 +1830,9 @@ export function PlanReviewView() {
                     <Show when={activePlanNotes().length > 0}>
                       <button
                         type="button"
-                        disabled={isActivePlanPending()}
-                        onClick={() => void sendPlanNotesToAgent()}
-                        class="inline-flex items-center gap-1.5 rounded bg-primary-bg px-2.5 py-1 text-[11px] font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-40 transition cursor-pointer"
+                        disabled={isActivePlanPending() || isViewingOlder()}
+                        onClick={submitGlobalDirectOrBatch}
+                        class="inline-flex items-center gap-1.5 rounded bg-primary-bg px-2.5 py-1 text-xs font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-40 transition cursor-pointer"
                       >
                         <IconSend class="w-3 h-3" />
                         <span>
@@ -1290,6 +1845,7 @@ export function PlanReviewView() {
                     <button
                       type="button"
                       disabled={
+                        isViewingOlder() ||
                         isActivePlanPending() ||
                         plan().status === 'executing' ||
                         plan().status === 'completed'
@@ -1302,15 +1858,18 @@ export function PlanReviewView() {
                         }
                       }}
                       title={
-                        openGates().length > 0
-                          ? `Open gates: ${openGates().join(', ')}`
-                          : 'Approve plan and start execution in terminal'
+                        isViewingOlder()
+                          ? 'Switch to latest plan or restore this version to approve'
+                          : openGates().length > 0
+                            ? `Open gates: ${openGates().join(', ')}`
+                            : 'Approve plan and start execution in terminal'
                       }
-                      class={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 transition cursor-pointer ${
+                      class={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium disabled:opacity-40 transition cursor-pointer ${
                         plan().status === 'executing' ||
                         plan().status === 'completed'
                           ? 'border border-border bg-surface-2 text-fg-muted'
-                          : isDraft() &&
+                          : !isViewingOlder() &&
+                              isDraft() &&
                               canDirectlyApprove() &&
                               activePlanNotes().length === 0
                             ? 'bg-primary-bg text-primary-fg hover:bg-primary-hover font-semibold'
@@ -1333,7 +1892,7 @@ export function PlanReviewView() {
                         <div class="text-xs font-semibold text-fg">
                           Open items remain
                         </div>
-                        <ul class="space-y-1 text-[11px] text-fg-muted">
+                        <ul class="space-y-1 text-xs text-fg-muted">
                           <For each={openGates()}>
                             {(gate) => (
                               <li class="flex items-center gap-1.5">
@@ -1347,7 +1906,7 @@ export function PlanReviewView() {
                           <button
                             type="button"
                             onClick={() => setApproveConfirmOpen(false)}
-                            class="rounded px-2 py-1 text-[11px] text-fg-muted hover:text-fg cursor-pointer"
+                            class="rounded px-2 py-1 text-xs text-fg-muted hover:text-fg cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -1357,7 +1916,7 @@ export function PlanReviewView() {
                               setApproveConfirmOpen(false);
                               approveActivePlan();
                             }}
-                            class="rounded border border-warn-border bg-warn-bg px-2.5 py-1 text-[11px] font-medium text-warn hover:brightness-110 transition cursor-pointer"
+                            class="rounded border border-warn-border bg-warn-bg px-2.5 py-1 text-xs font-medium text-warn hover:brightness-110 transition cursor-pointer"
                           >
                             Approve with open items
                           </button>

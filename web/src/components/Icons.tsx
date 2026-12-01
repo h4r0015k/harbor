@@ -220,3 +220,13 @@ export function IconMoon(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconHelpCircle(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M6.35 6.35a1.75 1.75 0 013.35.7c0 1.15-1.7 1.45-1.7 2.45" />
+      <path d="M8 11.4h.01" />
+    </SvgIcon>
+  );
+}
