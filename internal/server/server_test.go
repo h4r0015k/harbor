@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 
 	"harbor/internal/events"
+	"harbor/internal/git"
 	"harbor/internal/model"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
@@ -1137,5 +1138,89 @@ func TestListDirsAndSpawnDefaults(t *testing.T) {
 	})
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid permissionMode, got %d (%s)", badRec.Code, badRec.Body.String())
+	}
+}
+
+func TestPlanHistoryAndApprovalSync(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	rec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{Name: "plan-hist"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create agent = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var agent model.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &agent); err != nil {
+		t.Fatalf("unmarshal agent: %v", err)
+	}
+
+	v1Rec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan", model.AgentPlan{
+		Title:   "Refactor auth",
+		Summary: "Initial plan",
+		Steps: []model.PlanStep{
+			{ID: "step-1", Title: "Read middleware", Detail: "Inspect current JWT check"},
+			{ID: "step-2", Title: "Add refresh", Detail: "Store refresh token"},
+		},
+	})
+	if v1Rec.Code != http.StatusOK {
+		t.Fatalf("post v1 = %d, body = %s", v1Rec.Code, v1Rec.Body.String())
+	}
+
+	v2Rec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan", model.AgentPlan{
+		Title:   "Refactor auth",
+		Summary: "Revised plan",
+		Steps: []model.PlanStep{
+			{ID: "step-1", Title: "Read middleware", Detail: "Inspect current JWT check"},
+			{ID: "step-2", Title: "Add refresh", Detail: "Rotate refresh token"},
+			{ID: "step-3", Title: "Add tests", Detail: "Verify expiry handling"},
+		},
+	})
+	if v2Rec.Code != http.StatusOK {
+		t.Fatalf("post v2 = %d, body = %s", v2Rec.Code, v2Rec.Body.String())
+	}
+	var v2Plan model.AgentPlan
+	if err := json.Unmarshal(v2Rec.Body.Bytes(), &v2Plan); err != nil {
+		t.Fatalf("unmarshal v2: %v", err)
+	}
+	if v2Plan.Version != 2 {
+		t.Fatalf("expected v2Plan version=2, got %d", v2Plan.Version)
+	}
+
+	histRec := doJSON(t, srv, http.MethodGet, "/api/agents/"+agent.ID+"/plan/history", nil)
+	if histRec.Code != http.StatusOK {
+		t.Fatalf("GET plan history = %d, body = %s", histRec.Code, histRec.Body.String())
+	}
+	var history []model.AgentPlan
+	if err := json.Unmarshal(histRec.Body.Bytes(), &history); err != nil {
+		t.Fatalf("unmarshal history: %v", err)
+	}
+	if len(history) != 1 || history[0].Version != 1 || history[0].Summary != "Initial plan" {
+		t.Fatalf("unexpected history = %+v", history)
+	}
+
+	// Skip step-2 and verify history length stays 1.
+	patchRec := doJSON(t, srv, http.MethodPatch, "/api/agents/"+agent.ID+"/plan/steps/step-2", map[string]string{"status": "skipped"})
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH step-2 = %d, body = %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patched model.AgentPlan
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("unmarshal patched: %v", err)
+	}
+	if patched.Steps[1].Status != "skipped" {
+		t.Fatalf("expected step-2 status=skipped, got %q", patched.Steps[1].Status)
+	}
+
+	// Editing v2 in-place (version=2) should not add a duplicate history entry.
+	patched.Steps[0].Detail = "Edited detail in place"
+	editRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/plan?syncSteps=1", patched)
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("in-place edit = %d, body = %s", editRec.Code, editRec.Body.String())
+	}
+	histRec2 := doJSON(t, srv, http.MethodGet, "/api/agents/"+agent.ID+"/plan/history", nil)
+	var history2 []model.AgentPlan
+	if err := json.Unmarshal(histRec2.Body.Bytes(), &history2); err != nil {
+		t.Fatalf("unmarshal history2: %v", err)
+	}
+	if len(history2) != 1 {
+		t.Fatalf("expected history len=1 after in-place v2 update, got %d", len(history2))
 	}
 }

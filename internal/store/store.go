@@ -23,11 +23,12 @@ var (
 )
 
 type snapshot struct {
-	Agents []model.Agent                                 `json:"agents"`
-	Diffs  map[string]map[model.DiffMode][]model.DiffFile `json:"diffs"`
-	Plans  map[string]*model.AgentPlan                   `json:"plans"`
-	Issues map[string][]model.ReviewIssue                `json:"issues"`
-	PRs    map[string][]model.PullRequest                `json:"prs"`
+	Agents      []model.Agent                                 `json:"agents"`
+	Diffs       map[string]map[model.DiffMode][]model.DiffFile `json:"diffs"`
+	Plans       map[string]*model.AgentPlan                   `json:"plans"`
+	PlanHistory map[string][]model.AgentPlan                  `json:"planHistory,omitempty"`
+	Issues      map[string][]model.ReviewIssue                `json:"issues"`
+	PRs         map[string][]model.PullRequest                `json:"prs"`
 }
 
 type Store struct {
@@ -40,11 +41,12 @@ func New(dataPath string) (*Store, error) {
 	st := &Store{
 		dataPath: strings.TrimSpace(dataPath),
 		snap: snapshot{
-			Agents: []model.Agent{},
-			Diffs:  make(map[string]map[model.DiffMode][]model.DiffFile),
-			Plans:  make(map[string]*model.AgentPlan),
-			Issues: make(map[string][]model.ReviewIssue),
-			PRs:    make(map[string][]model.PullRequest),
+			Agents:      []model.Agent{},
+			Diffs:       make(map[string]map[model.DiffMode][]model.DiffFile),
+			Plans:       make(map[string]*model.AgentPlan),
+			PlanHistory: make(map[string][]model.AgentPlan),
+			Issues:      make(map[string][]model.ReviewIssue),
+			PRs:         make(map[string][]model.PullRequest),
 		},
 	}
 
@@ -76,6 +78,9 @@ func New(dataPath string) (*Store, error) {
 	}
 	if loaded.Plans != nil {
 		st.snap.Plans = loaded.Plans
+	}
+	if loaded.PlanHistory != nil {
+		st.snap.PlanHistory = loaded.PlanHistory
 	}
 	if loaded.Issues != nil {
 		st.snap.Issues = loaded.Issues
@@ -320,6 +325,7 @@ func (s *Store) DeleteAgent(id string) error {
 	s.snap.Agents = slices.Delete(s.snap.Agents, idx, idx+1)
 	delete(s.snap.Diffs, id)
 	delete(s.snap.Plans, id)
+	delete(s.snap.PlanHistory, id)
 	delete(s.snap.Issues, id)
 	delete(s.snap.PRs, id)
 
@@ -510,6 +516,21 @@ func (s *Store) GetPlan(agentID string) (*model.AgentPlan, error) {
 	return &cp, nil
 }
 
+func (s *Store) GetPlanHistory(agentID string) ([]model.AgentPlan, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+	history := s.snap.PlanHistory[agentID]
+	out := make([]model.AgentPlan, len(history))
+	for i, p := range history {
+		out[i] = clonePlan(p)
+	}
+	return out, nil
+}
+
 func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPlan, error) {
 	if strings.TrimSpace(plan.Title) == "" {
 		return model.AgentPlan{}, fmt.Errorf("%w: plan title is required", ErrInvalidInput)
@@ -564,6 +585,17 @@ func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPla
 		plan.Steps = []model.PlanStep{}
 	}
 	plan.UpdatedAt = "just now"
+
+	if existing != nil && plan.Version > existing.Version {
+		hist := s.snap.PlanHistory[agentID]
+		if len(hist) == 0 || hist[len(hist)-1].Version != existing.Version {
+			hist = append(hist, clonePlan(*existing))
+			if len(hist) > 10 {
+				hist = hist[len(hist)-10:]
+			}
+			s.snap.PlanHistory[agentID] = hist
+		}
+	}
 
 	stored := clonePlan(plan)
 	s.snap.Plans[agentID] = &stored

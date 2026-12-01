@@ -74,6 +74,16 @@ func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, plan)
 }
 
+func (s *Server) handleGetPlanHistory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	history, err := s.store.GetPlanHistory(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, history)
+}
+
 func (s *Server) handleUpsertPlan(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var plan model.AgentPlan
@@ -81,6 +91,8 @@ func (s *Server) handleUpsertPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	prev, _ := s.store.GetPlan(id)
 
 	saved, err := s.store.UpsertPlan(id, plan)
 	if err != nil {
@@ -100,9 +112,33 @@ func (s *Server) handleUpsertPlan(w http.ResponseWriter, r *http.Request) {
 			Payload: agent,
 		})
 	}
-	if saved.Status == model.PlanStatusExecuting {
-		msg := fmt.Sprintf("Plan v%d (%s) approved. Execute the approved steps and report progress via harbor_update_plan_step.", saved.Version, saved.Title)
-		_ = s.term.SubmitPrompt(id, msg)
+	if saved.Status == model.PlanStatusExecuting && (prev == nil || prev.Status != model.PlanStatusExecuting) {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Plan v%d (%s) approved. Execute the approved steps and report progress via harbor_update_plan_step.", saved.Version, saved.Title)
+
+		var skipped []string
+		var active []model.PlanStep
+		for _, st := range saved.Steps {
+			if st.Status == "skipped" {
+				skipped = append(skipped, st.Title)
+			} else {
+				active = append(active, st)
+			}
+		}
+		if len(skipped) > 0 {
+			fmt.Fprintf(&b, "\nSkip these dropped steps: %s.", strings.Join(skipped, ", "))
+		}
+		if r.URL.Query().Get("syncSteps") == "1" && len(active) > 0 {
+			b.WriteString("\nApproved steps:")
+			for i, st := range active {
+				if detail := strings.TrimSpace(st.Detail); detail != "" {
+					fmt.Fprintf(&b, "\n%d. %s — %s", i+1, st.Title, detail)
+				} else {
+					fmt.Fprintf(&b, "\n%d. %s", i+1, st.Title)
+				}
+			}
+		}
+		_ = s.term.SubmitPrompt(id, b.String())
 	}
 	writeJSON(w, http.StatusOK, saved)
 }

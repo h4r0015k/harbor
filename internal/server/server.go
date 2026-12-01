@@ -70,6 +70,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/agents/{id}/targets/{targetId}", s.handleRemoveTarget)
 
 	s.mux.HandleFunc("GET /api/agents/{id}/plan", s.handleGetPlan)
+	s.mux.HandleFunc("GET /api/agents/{id}/plan/history", s.handleGetPlanHistory)
 	s.mux.HandleFunc("POST /api/agents/{id}/plan", s.handleUpsertPlan)
 	s.mux.HandleFunc("POST /api/agents/{id}/plan/feedback", s.handleSendPlanFeedback)
 	s.mux.HandleFunc("PATCH /api/agents/{id}/plan/steps/{stepId}", s.handleUpdatePlanStep)
