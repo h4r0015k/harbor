@@ -20,7 +20,7 @@ func allowedOrigin(origin string) bool {
 	if u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
 		return true
 	}
-	if u.Scheme == "https" && strings.EqualFold(u.Host, "h4r0015k.github.io") {
+	if u.Scheme == "https" && (strings.EqualFold(u.Host, "h4r0015k.github.io") || strings.EqualFold(u.Host, "nikhilsahani.com")) {
 		return true
 	}
 	normalized := strings.TrimRight(origin, "/")
@@ -34,7 +34,7 @@ func allowedOrigin(origin string) bool {
 }
 
 func wsOriginPatterns() []string {
-	patterns := []string{"localhost:*", "127.0.0.1:*", "[::1]:*", "h4r0015k.github.io"}
+	patterns := []string{"localhost:*", "127.0.0.1:*", "[::1]:*", "h4r0015k.github.io", "nikhilsahani.com"}
 	for _, entry := range strings.Split(os.Getenv("HARBOR_ALLOWED_ORIGINS"), ",") {
 		candidate := strings.TrimSpace(entry)
 		if candidate == "" {

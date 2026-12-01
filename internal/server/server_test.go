@@ -1256,22 +1256,24 @@ func TestCORSAndPrivateNetworkAccess(t *testing.T) {
 		t.Fatalf("Access-Control-Max-Age = %q, want 600", got)
 	}
 
-	// 2. GET /api/health from GitHub Pages origin.
-	reqGet, err := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
-	if err != nil {
-		t.Fatalf("NewRequest GET: %v", err)
-	}
-	reqGet.Header.Set("Origin", "https://h4r0015k.github.io")
-	resGet, err := http.DefaultClient.Do(reqGet)
-	if err != nil {
-		t.Fatalf("Do GET: %v", err)
-	}
-	resGet.Body.Close()
-	if resGet.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/health status = %d, want 200", resGet.StatusCode)
-	}
-	if got := resGet.Header.Get("Access-Control-Allow-Origin"); got != "https://h4r0015k.github.io" {
-		t.Fatalf("GET Access-Control-Allow-Origin = %q, want https://h4r0015k.github.io", got)
+	// 2. GET /api/health from hosted origins (GitHub Pages & custom domain).
+	for _, allowed := range []string{"https://h4r0015k.github.io", "https://nikhilsahani.com"} {
+		reqGet, err := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+		if err != nil {
+			t.Fatalf("NewRequest GET: %v", err)
+		}
+		reqGet.Header.Set("Origin", allowed)
+		resGet, err := http.DefaultClient.Do(reqGet)
+		if err != nil {
+			t.Fatalf("Do GET: %v", err)
+		}
+		resGet.Body.Close()
+		if resGet.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/health status = %d, want 200", resGet.StatusCode)
+		}
+		if got := resGet.Header.Get("Access-Control-Allow-Origin"); got != allowed {
+			t.Fatalf("GET Access-Control-Allow-Origin = %q, want %q", got, allowed)
+		}
 	}
 
 	// 3. Untrusted origin or origin containing path must not receive Access-Control-Allow-Origin.
