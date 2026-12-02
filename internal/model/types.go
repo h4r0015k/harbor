@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -178,6 +179,134 @@ func ValidIssueStatus(s IssueStatus) bool {
 	return s == IssueStatusOpen || s == IssueStatusFixed || s == IssueStatusDismissed
 }
 
+var (
+	issueTitleBracketTagRe = regexp.MustCompile(`^\[([^\]]+)\]\s*(.+)$`)
+	issueDetailStatusRe    = regexp.MustCompile(`(?i)^status:\s*([^\n.;(]+)`)
+)
+
+// NormalizeIssueStatus maps status strings (including deferred, ignored, accepted, kept, etc.)
+// to a canonical IssueStatus plus an optional human-readable Resolution label.
+func NormalizeIssueStatus(raw string) (IssueStatus, string, bool) {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	if cleaned == "" {
+		return "", "", false
+	}
+	cleaned = strings.NewReplacer("_", " ", "-", " ").Replace(cleaned)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+
+	switch cleaned {
+	case "open", "reopen", "reopened":
+		return IssueStatusOpen, "", true
+	case "fixed":
+		return IssueStatusFixed, "", true
+	case "resolved", "done", "addressed":
+		return IssueStatusFixed, "resolved", true
+	case "dismissed":
+		return IssueStatusDismissed, "", true
+	case "deferred", "defer":
+		return IssueStatusDismissed, "deferred", true
+	case "ignored", "ignore", "user said ignore", "user said ignore for now":
+		return IssueStatusDismissed, "ignored", true
+	case "accepted", "accepted by user":
+		return IssueStatusDismissed, "accepted", true
+	case "kept", "user chose to keep", "user chose to keep it", "resolved kept":
+		return IssueStatusDismissed, "kept", true
+	case "wontfix", "won't fix", "wont fix":
+		return IssueStatusDismissed, "wontfix", true
+	case "skipped", "skip":
+		return IssueStatusDismissed, "skipped", true
+	case "no change", "no change needed", "no changes needed":
+		return IssueStatusDismissed, "no change needed", true
+	case "informational", "info", "note":
+		return IssueStatusDismissed, "informational", true
+	default:
+		return "", "", false
+	}
+}
+
+// SanitizeRaisedIssue normalizes non-canonical statuses and cleans up leading bracketed
+// status prefixes (e.g. "[FIXED]", "[DEFERRED]") or leading "Status: ..." prefixes.
+func SanitizeRaisedIssue(iss ReviewIssue) (ReviewIssue, bool) {
+	changed := false
+
+	if rawStatus := strings.TrimSpace(string(iss.Status)); rawStatus != "" && !ValidIssueStatus(iss.Status) {
+		if norm, label, ok := NormalizeIssueStatus(rawStatus); ok {
+			iss.Status = norm
+			if iss.Resolution == "" && label != "" {
+				iss.Resolution = label
+			}
+			changed = true
+		}
+	}
+
+	trimmedTitle := strings.TrimSpace(iss.Title)
+	if m := issueTitleBracketTagRe.FindStringSubmatch(trimmedTitle); len(m) == 3 {
+		if norm, label, ok := NormalizeIssueStatus(m[1]); ok && norm != IssueStatusOpen {
+			iss.Title = strings.TrimSpace(m[2])
+			if iss.Status == "" || iss.Status == IssueStatusOpen {
+				iss.Status = norm
+			}
+			if iss.Resolution == "" && label != "" {
+				iss.Resolution = label
+			}
+			changed = true
+		}
+	}
+
+	if iss.Status == "" || iss.Status == IssueStatusOpen {
+		trimmedDetail := strings.TrimSpace(iss.Detail)
+		if m := issueDetailStatusRe.FindStringSubmatch(trimmedDetail); len(m) == 2 {
+			candidate := strings.TrimSpace(m[1])
+			if norm, label, ok := NormalizeIssueStatus(candidate); ok && norm != IssueStatusOpen {
+				iss.Status = norm
+				if iss.Resolution == "" && label != "" {
+					iss.Resolution = label
+				}
+				changed = true
+			} else {
+				lower := strings.ToLower(candidate)
+				switch {
+				case strings.HasPrefix(lower, "fixed"):
+					iss.Status = IssueStatusFixed
+					changed = true
+				case strings.HasPrefix(lower, "accepted by user") || strings.HasPrefix(lower, "accepted"):
+					iss.Status = IssueStatusDismissed
+					if iss.Resolution == "" {
+						iss.Resolution = "accepted"
+					}
+					changed = true
+				case strings.HasPrefix(lower, "user said ignore") || strings.HasPrefix(lower, "ignored"):
+					iss.Status = IssueStatusDismissed
+					if iss.Resolution == "" {
+						iss.Resolution = "ignored"
+					}
+					changed = true
+				case strings.HasPrefix(lower, "deferred"):
+					iss.Status = IssueStatusDismissed
+					if iss.Resolution == "" {
+						iss.Resolution = "deferred"
+					}
+					changed = true
+				case strings.HasPrefix(lower, "user chose to keep"):
+					iss.Status = IssueStatusDismissed
+					if iss.Resolution == "" {
+						iss.Resolution = "kept"
+					}
+					changed = true
+				case strings.HasPrefix(lower, "informational"):
+					iss.Status = IssueStatusDismissed
+					if iss.Resolution == "" {
+						iss.Resolution = "informational"
+					}
+					changed = true
+				}
+			}
+		}
+	}
+
+	return iss, changed
+}
+
 type PRReviewContext struct {
 	Repo    string `json:"repo,omitempty"`
 	Number  int    `json:"number,omitempty"`
@@ -277,6 +406,7 @@ type ReviewIssue struct {
 	GitHubCommentID  int64         `json:"githubCommentId,omitempty"`
 	GitHubCommentURL string        `json:"githubCommentUrl,omitempty"`
 	Status           IssueStatus   `json:"status"`
+	Resolution       string        `json:"resolution,omitempty"`
 	CreatedAt        string        `json:"createdAt"`
 }
 
@@ -416,7 +546,17 @@ type UpdateStepStatusInput struct {
 }
 
 type UpdateIssueStatusInput struct {
-	Status IssueStatus `json:"status"`
+	Status     IssueStatus `json:"status"`
+	Resolution string      `json:"resolution,omitempty"`
+}
+
+type IssueUpdateInput struct {
+	IssueID    string `json:"issueId,omitempty"`
+	FilePath   string `json:"filePath,omitempty"`
+	LineNumber int    `json:"lineNumber,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Status     string `json:"status"`
+	Resolution string `json:"resolution,omitempty"`
 }
 
 type RaiseIssuesInput struct {
@@ -439,4 +579,101 @@ func FormatFeedbackPrompt(items []FeedbackItem) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+type DeploymentState string
+
+const (
+	DeploymentStateActive     DeploymentState = "active"
+	DeploymentStateSuccess    DeploymentState = "success"
+	DeploymentStateInProgress DeploymentState = "in_progress"
+	DeploymentStateQueued     DeploymentState = "queued"
+	DeploymentStateWaiting    DeploymentState = "waiting"
+	DeploymentStateFailure    DeploymentState = "failure"
+	DeploymentStateCancelled  DeploymentState = "cancelled"
+	DeploymentStateInactive   DeploymentState = "inactive"
+)
+
+type WorkflowInputSpec struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Required    bool     `json:"required,omitempty"`
+	Type        string   `json:"type"`
+	Default     string   `json:"default,omitempty"`
+	Options     []string `json:"options,omitempty"`
+}
+
+type WorkflowOption struct {
+	ID         int64               `json:"id"`
+	Name       string              `json:"name"`
+	Path       string              `json:"path"`
+	DefaultRef string              `json:"defaultRef"`
+	Inputs     []WorkflowInputSpec `json:"inputs,omitempty"`
+}
+
+type DeploymentEnvironment struct {
+	ID           int64           `json:"id"`
+	Name         string          `json:"name"`
+	Protected    bool            `json:"protected"`
+	State        DeploymentState `json:"state"`
+	Ref          string          `json:"ref"`
+	SHA          string          `json:"sha"`
+	Actor        string          `json:"actor"`
+	UpdatedAt    string          `json:"updatedAt"`
+	URL          string          `json:"url,omitempty"`
+	DeploymentID int64           `json:"deploymentId,omitempty"`
+}
+
+type PendingDeploymentApproval struct {
+	ID              string `json:"id"`
+	RunID           int64  `json:"runId"`
+	RunName         string `json:"runName"`
+	WorkflowPath    string `json:"workflowPath"`
+	EnvironmentID   int64  `json:"environmentId"`
+	EnvironmentName string `json:"environmentName"`
+	Ref             string `json:"ref"`
+	SHA             string `json:"sha"`
+	Actor           string `json:"actor"`
+	RequestedAt     string `json:"requestedAt"`
+	URL             string `json:"url"`
+}
+
+type DeploymentRun struct {
+	ID               int64           `json:"id"`
+	Name             string          `json:"name"`
+	WorkflowPath     string          `json:"workflowPath"`
+	Environment      string          `json:"environment,omitempty"`
+	Ref              string          `json:"ref"`
+	SHA              string          `json:"sha"`
+	Status           DeploymentState `json:"status"`
+	Actor            string          `json:"actor"`
+	CreatedAt        string          `json:"createdAt"`
+	Duration         string          `json:"duration,omitempty"`
+	URL              string          `json:"url"`
+	FailedSummary    string          `json:"failedSummary,omitempty"`
+	FailedLogSnippet string          `json:"failedLogSnippet,omitempty"`
+}
+
+type RepoDeployments struct {
+	TargetID         string                      `json:"targetId"`
+	TargetName       string                      `json:"targetName"`
+	Repo             string                      `json:"repo"`
+	DefaultBranch    string                      `json:"defaultBranch"`
+	CurrentBranch    string                      `json:"currentBranch,omitempty"`
+	Environments     []DeploymentEnvironment     `json:"environments"`
+	Workflows        []WorkflowOption            `json:"workflows"`
+	PendingApprovals []PendingDeploymentApproval `json:"pendingApprovals"`
+	Runs             []DeploymentRun             `json:"runs"`
+	UpdatedAt        string                      `json:"updatedAt"`
+}
+
+type DispatchDeploymentInput struct {
+	TargetID     string            `json:"targetId"`
+	Repo         string            `json:"repo"`
+	Mode         string            `json:"mode"`
+	WorkflowPath string            `json:"workflowPath,omitempty"`
+	Environment  string            `json:"environment,omitempty"`
+	Ref          string            `json:"ref"`
+	Inputs       map[string]string `json:"inputs,omitempty"`
+	Description  string            `json:"description,omitempty"`
 }
