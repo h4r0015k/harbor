@@ -271,3 +271,68 @@ export function IconKeyboard(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconRocket(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M9.5 2.5c2.2 0 4 1.8 4 4 0 3.2-2.8 5.2-5.2 6.1L5.8 10.1C6.7 7.7 8.7 2.5 9.5 2.5Z" />
+      <path d="M6.6 8.3 3.5 8.8l2-2.6M7.7 9.4l-.5 3.1 2.6-2" />
+      <circle cx="10.2" cy="5.8" r="1" />
+    </SvgIcon>
+  );
+}
+
+export function IconPlay(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z" />
+    </SvgIcon>
+  );
+}
+
+export function IconStop(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="4" y="4" width="8" height="8" rx="1.2" />
+    </SvgIcon>
+  );
+}
+
+export function IconShield(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M8 2.2 13 4.2v3.6c0 3.2-2.1 5.4-5 6.3-2.9-.9-5-3.1-5-6.3V4.2l5-2Z" />
+    </SvgIcon>
+  );
+}
+
+export function IconListChecks(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M2.5 5.25l1.25 1.25 2.25-2.5M2.5 10.75l1.25 1.25 2.25-2.5" />
+      <path d="M8 5.25h5.5M8 10.75h5.5" />
+    </SvgIcon>
+  );
+}
+
+export function IconFileDiff(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M4 2.25h5.25L12.75 5.75v7.5a1 1 0 01-1 1H4a1 1 0 01-1-1v-10a1 1 0 011-1z" />
+      <path d="M9 2.25v3.5h3.5M8 7.5v3M6.5 9h3M6.5 12h3" />
+    </SvgIcon>
+  );
+}
+
+export function IconGitPullRequest(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <circle cx="4.5" cy="3.75" r="1.4" />
+      <circle cx="4.5" cy="12.25" r="1.4" />
+      <path d="M4.5 5.15v5.7" />
+      <circle cx="11.5" cy="12.25" r="1.4" />
+      <path d="M11.5 10.85V6.5a2 2 0 00-2-2H7.75" />
+      <path d="M9.25 3L7.5 4.5 9.25 6" />
+    </SvgIcon>
+  );
+}

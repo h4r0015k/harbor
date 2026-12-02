@@ -10,15 +10,28 @@ import {
   diffMode,
   diffViewStyle,
   getAgentReviewSummary,
+  hasActiveDeploymentRun,
+  hasFailedLatestDeployment,
   openIssueCount,
+  pendingDeploymentApprovalCount,
   reviewSize,
+  type ReviewTab,
   reviewTab,
   setDiffMode,
   setDiffViewStyle,
   setReviewTab,
 } from '../store/harborStore';
 import { ISSUE_SEVERITY_META, ISSUE_SEVERITY_RANK } from './AgentMeta';
-import { IconCheck, IconColumns } from './Icons';
+import { DeployReviewView } from './DeployReviewView';
+import {
+  IconAlertCircle,
+  IconCheck,
+  IconColumns,
+  IconFileDiff,
+  IconGitPullRequest,
+  IconListChecks,
+  IconRocket,
+} from './Icons';
 import { IssuesReviewView } from './IssuesReviewView';
 import { LocalDiffView } from './LocalDiffView';
 import { PlanReviewView } from './PlanReviewView';
@@ -30,7 +43,43 @@ const REVIEW_SIZE_LABEL = {
   full: 'Full',
 } as const;
 
+const TAB_ORDER: readonly ReviewTab[] = [
+  'plan',
+  'local',
+  'issues',
+  'pr',
+  'deploy',
+];
+
+const tabButtonClass = (active: boolean) =>
+  `group relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+    active
+      ? 'bg-surface-2 text-fg shadow-[inset_0_0_0_1px_var(--border-strong)]'
+      : 'text-fg-muted hover:bg-surface-2/65 hover:text-fg'
+  }`;
+
+const tabIconClass = (active: boolean) =>
+  `h-3.5 w-3.5 shrink-0 transition-colors ${
+    active ? 'text-accent' : 'text-fg-subtle group-hover:text-fg-muted'
+  }`;
+
+const chipClass = (active: boolean) =>
+  `rounded px-1 py-px font-mono-code text-[10px] leading-tight tabular-nums ${
+    active
+      ? 'bg-canvas/90 text-fg-muted border border-border/70'
+      : 'bg-surface-2/90 text-fg-subtle'
+  }`;
+
+const countPillClass = (active: boolean) =>
+  `rounded-full px-1.5 py-px font-mono-code text-[10px] leading-tight tabular-nums ${
+    active
+      ? 'bg-canvas/90 text-fg-muted border border-border/70'
+      : 'bg-surface-2 text-fg-muted'
+  }`;
+
 export function ReviewPanel() {
+  const tabRefs: Partial<Record<ReviewTab, HTMLButtonElement>> = {};
+
   const reviewSummary = createMemo(() => {
     const id = activeAgentId();
     return id
@@ -78,32 +127,59 @@ export function ReviewPanel() {
   const showPlanDot = () =>
     reviewSummary().unansweredDecisions > 0 || activePlan()?.status === 'draft';
 
+  const onTabListKeyDown = (e: KeyboardEvent) => {
+    const currentIndex = TAB_ORDER.indexOf(reviewTab());
+    if (currentIndex === -1) return;
+
+    let nextTab: ReviewTab | null = null;
+    if (e.key === 'ArrowRight') {
+      nextTab = TAB_ORDER[(currentIndex + 1) % TAB_ORDER.length];
+    } else if (e.key === 'ArrowLeft') {
+      nextTab =
+        TAB_ORDER[(currentIndex - 1 + TAB_ORDER.length) % TAB_ORDER.length];
+    } else if (e.key === 'Home') {
+      nextTab = TAB_ORDER[0];
+    } else if (e.key === 'End') {
+      nextTab = TAB_ORDER[TAB_ORDER.length - 1];
+    }
+
+    if (!nextTab) return;
+    e.preventDefault();
+    setReviewTab(nextTab);
+    tabRefs[nextTab]?.focus();
+  };
+
   return (
     <aside
       aria-label="Review panel"
       class="flex h-full flex-col bg-canvas border-l border-border"
     >
       {/* Aligned 40px header (Bar 1) */}
-      <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+      <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-2.5">
         <div
           role="tablist"
           aria-label="Review sections"
-          class="flex h-full items-center gap-3"
+          onKeyDown={onTabListKeyDown}
+          class="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1"
         >
           <button
+            ref={(el) => {
+              tabRefs.plan = el;
+            }}
+            id="review-tab-plan"
             type="button"
             role="tab"
+            tabIndex={reviewTab() === 'plan' ? 0 : -1}
             aria-selected={reviewTab() === 'plan'}
+            aria-controls="review-tabpanel"
+            title="Plan (Alt+1)"
             onClick={() => setReviewTab('plan')}
-            class={`relative flex h-full items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
-              reviewTab() === 'plan'
-                ? 'text-fg'
-                : 'text-fg-subtle hover:text-fg-muted'
-            }`}
+            class={tabButtonClass(reviewTab() === 'plan')}
           >
+            <IconListChecks class={tabIconClass(reviewTab() === 'plan')} />
             <span>Plan</span>
             <Show when={activePlan()}>
-              <span class="font-mono-code text-2xs text-fg-subtle tabular-nums">
+              <span class={chipClass(reviewTab() === 'plan')}>
                 v{activePlan()!.version}
               </span>
             </Show>
@@ -118,31 +194,32 @@ export function ReviewPanel() {
               />
             </Show>
             <Show when={activePlanNotes().length > 0}>
-              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-2xs font-semibold text-primary-fg tabular-nums">
+              <span class="rounded-full bg-primary-bg px-1.5 py-px font-mono-code text-[10px] leading-tight font-semibold text-primary-fg tabular-nums">
                 {activePlanNotes().length}
               </span>
-            </Show>
-            <Show when={reviewTab() === 'plan'}>
-              <span class="absolute inset-x-0 bottom-0 h-[2px] bg-fg" />
             </Show>
           </button>
 
           <button
+            ref={(el) => {
+              tabRefs.local = el;
+            }}
+            id="review-tab-local"
             type="button"
             role="tab"
+            tabIndex={reviewTab() === 'local' ? 0 : -1}
             aria-selected={reviewTab() === 'local'}
+            aria-controls="review-tabpanel"
+            title="Changes (Alt+2)"
             onClick={() => setReviewTab('local')}
-            class={`relative flex h-full items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
-              reviewTab() === 'local'
-                ? 'text-fg'
-                : 'text-fg-subtle hover:text-fg-muted'
-            }`}
+            class={tabButtonClass(reviewTab() === 'local')}
           >
+            <IconFileDiff class={tabIconClass(reviewTab() === 'local')} />
             <span>Changes</span>
             <Show when={unreviewedDiffCount() > 0}>
               <span
                 title={`${unreviewedDiffCount()} file(s) need review`}
-                class="tabular-nums text-2xs text-fg-muted"
+                class={countPillClass(reviewTab() === 'local')}
               >
                 {unreviewedDiffCount()}
               </span>
@@ -163,71 +240,122 @@ export function ReviewPanel() {
               <IconCheck class="h-3 w-3 text-ok" />
             </Show>
             <Show when={activeDraftComments().length > 0}>
-              <span class="rounded bg-primary-bg px-1.5 py-0.2 text-2xs font-semibold text-primary-fg tabular-nums">
+              <span class="rounded-full bg-primary-bg px-1.5 py-px font-mono-code text-[10px] leading-tight font-semibold text-primary-fg tabular-nums">
                 {activeDraftComments().length}
               </span>
             </Show>
-            <Show when={reviewTab() === 'local'}>
-              <span class="absolute inset-x-0 bottom-0 h-[2px] bg-fg" />
-            </Show>
           </button>
 
           <button
+            ref={(el) => {
+              tabRefs.issues = el;
+            }}
+            id="review-tab-issues"
             type="button"
             role="tab"
+            tabIndex={reviewTab() === 'issues' ? 0 : -1}
             aria-selected={reviewTab() === 'issues'}
+            aria-controls="review-tabpanel"
+            title="Issues (Alt+3)"
             onClick={() => setReviewTab('issues')}
-            class={`relative flex h-full items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
-              reviewTab() === 'issues'
-                ? 'text-fg'
-                : 'text-fg-subtle hover:text-fg-muted'
-            }`}
+            class={tabButtonClass(reviewTab() === 'issues')}
           >
+            <IconAlertCircle class={tabIconClass(reviewTab() === 'issues')} />
             <span>Issues</span>
             <Show when={openIssueCount() > 0}>
-              <span class="inline-flex items-center gap-1 tabular-nums text-2xs text-fg-muted">
-                <Show when={showCriticalIssueDot()}>
+              <Show
+                when={showCriticalIssueDot()}
+                fallback={
+                  <span class={countPillClass(reviewTab() === 'issues')}>
+                    {openIssueCount()}
+                  </span>
+                }
+              >
+                <span class="inline-flex items-center gap-1 rounded-full border border-danger-border bg-danger-bg px-1.5 py-px font-mono-code text-[10px] leading-tight font-medium text-danger tabular-nums">
                   <span
                     class={`h-1.5 w-1.5 rounded-full ${ISSUE_SEVERITY_META[highestOpenSeverity()!].dot}`}
                   />
-                </Show>
-                {openIssueCount()}
-              </span>
-            </Show>
-            <Show when={reviewTab() === 'issues'}>
-              <span class="absolute inset-x-0 bottom-0 h-[2px] bg-fg" />
+                  {openIssueCount()}
+                </span>
+              </Show>
             </Show>
           </button>
 
           <button
+            ref={(el) => {
+              tabRefs.pr = el;
+            }}
+            id="review-tab-pr"
             type="button"
             role="tab"
+            tabIndex={reviewTab() === 'pr' ? 0 : -1}
             aria-selected={reviewTab() === 'pr'}
+            aria-controls="review-tabpanel"
+            title="Pull requests (Alt+4)"
             onClick={() => setReviewTab('pr')}
-            class={`relative flex h-full items-center gap-1.5 text-xs font-medium transition cursor-pointer ${
-              reviewTab() === 'pr'
-                ? 'text-fg'
-                : activePRs().length === 0
-                  ? 'text-fg-subtle/60 hover:text-fg-muted'
-                  : 'text-fg-subtle hover:text-fg-muted'
-            }`}
+            class={tabButtonClass(reviewTab() === 'pr')}
           >
+            <IconGitPullRequest class={tabIconClass(reviewTab() === 'pr')} />
             <span>PR</span>
             <Show when={activePRs().length === 1}>
-              <span class="font-mono-code text-2xs text-fg-subtle">
+              <span class={chipClass(reviewTab() === 'pr')}>
                 #{activePRs()[0].number}
               </span>
             </Show>
             <Show when={activePRs().length > 1}>
-              <span class="tabular-nums text-2xs text-fg-subtle">
+              <span class={countPillClass(reviewTab() === 'pr')}>
                 {activePRs().length}
               </span>
             </Show>
             <Show when={unresolvedPRCount() > 0}>
-              <span class="h-1.5 w-1.5 rounded-full bg-warn" />
+              <span
+                title={`${unresolvedPRCount()} unresolved review thread(s)`}
+                class="h-1.5 w-1.5 rounded-full bg-warn"
+              />
             </Show>
-            <Show when={reviewTab() === 'pr'}>
-              <span class="absolute inset-x-0 bottom-0 h-[2px] bg-fg" />
+          </button>
+
+          <button
+            ref={(el) => {
+              tabRefs.deploy = el;
+            }}
+            id="review-tab-deploy"
+            type="button"
+            role="tab"
+            tabIndex={reviewTab() === 'deploy' ? 0 : -1}
+            aria-selected={reviewTab() === 'deploy'}
+            aria-controls="review-tabpanel"
+            title="Deployments (Alt+5)"
+            onClick={() => setReviewTab('deploy')}
+            class={tabButtonClass(reviewTab() === 'deploy')}
+          >
+            <IconRocket class={tabIconClass(reviewTab() === 'deploy')} />
+            <span>Deploy</span>
+            <Show
+              when={pendingDeploymentApprovalCount() > 0}
+              fallback={
+                <Show
+                  when={hasActiveDeploymentRun()}
+                  fallback={
+                    <Show when={hasFailedLatestDeployment()}>
+                      <span
+                        title="Latest deployment failed"
+                        class="h-1.5 w-1.5 rounded-full bg-danger"
+                      />
+                    </Show>
+                  }
+                >
+                  <span
+                    title="Deployment in progress"
+                    class="h-1.5 w-1.5 rounded-full bg-accent animate-pulse"
+                  />
+                </Show>
+              }
+            >
+              <span
+                title={`${pendingDeploymentApprovalCount()} pending approval(s)`}
+                class="h-1.5 w-1.5 rounded-full bg-warn"
+              />
             </Show>
           </button>
         </div>
@@ -241,7 +369,7 @@ export function ReviewPanel() {
                 setDiffMode((m) => (m === 'working' ? 'branch' : 'working'))
               }
               title="Switch between uncommitted changes and full branch diff"
-              class="rounded px-1.5 py-1 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              class="inline-flex h-6 items-center rounded-md border border-border bg-canvas px-2 text-2xs font-medium text-fg-muted hover:border-border-strong hover:bg-surface-2/60 hover:text-fg transition-colors cursor-pointer"
             >
               {diffMode() === 'working' ? 'Working' : 'Branch'}
             </button>
@@ -258,10 +386,10 @@ export function ReviewPanel() {
                   ? 'Switch to split side-by-side diff'
                   : 'Switch to unified diff'
               }
-              class={`rounded p-1 transition cursor-pointer ${
+              class={`inline-flex h-6 w-6 items-center justify-center rounded-md border transition-colors cursor-pointer ${
                 diffViewStyle() === 'split'
-                  ? 'bg-surface-2 text-fg'
-                  : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                  ? 'border-border-strong bg-surface-2 text-fg'
+                  : 'border-transparent text-fg-subtle hover:bg-surface-2 hover:text-fg'
               }`}
             >
               <IconColumns class="h-3.5 w-3.5" />
@@ -274,7 +402,7 @@ export function ReviewPanel() {
             type="button"
             onClick={cycleReviewSize}
             title="Cycle panel width (Ctrl+\) · or drag edge"
-            class="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-2xs font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+            class="inline-flex h-6 items-center rounded-md border border-border bg-canvas px-2 font-mono-code text-2xs font-medium text-fg-muted hover:border-border-strong hover:bg-surface-2/60 hover:text-fg transition-colors cursor-pointer"
           >
             {REVIEW_SIZE_LABEL[reviewSize()]}
           </button>
@@ -282,7 +410,12 @@ export function ReviewPanel() {
       </div>
 
       {/* Tab Body */}
-      <div role="tabpanel" class="flex-1 min-h-0">
+      <div
+        id="review-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`review-tab-${reviewTab()}`}
+        class="flex-1 min-h-0"
+      >
         <Show when={reviewTab() === 'plan'}>
           <PlanReviewView />
         </Show>
@@ -294,6 +427,9 @@ export function ReviewPanel() {
         </Show>
         <Show when={reviewTab() === 'pr'}>
           <PRReviewView />
+        </Show>
+        <Show when={reviewTab() === 'deploy'}>
+          <DeployReviewView />
         </Show>
       </div>
     </aside>

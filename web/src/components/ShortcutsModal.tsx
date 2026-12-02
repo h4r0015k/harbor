@@ -29,6 +29,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: '[ / Alt+[', label: 'Toggle sessions sidebar' },
       { keys: '] / Alt+]', label: 'Toggle review panel' },
       { keys: 'Ctrl+\\', label: 'Cycle review width (Std / Wide / Full)' },
+      { keys: 'Alt+1–5', label: 'Switch review tab' },
       { keys: 'Alt+M', label: 'Toggle multi-agent dock' },
       { keys: 'Alt+T', label: 'Cycle color theme' },
       { keys: '?', label: 'Open shortcuts & theme' },
@@ -60,6 +61,19 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: 'n', label: 'Add instruction to focused finding' },
       { keys: 'd', label: 'Dismiss focused finding' },
       { keys: 'p', label: 'Compose inline PR comment' },
+    ],
+  },
+  {
+    title: 'PR Tab',
+    items: [{ keys: 'r', label: 'Refresh pull requests' }],
+  },
+  {
+    title: 'Deploy Tab',
+    items: [
+      { keys: 'j / k', label: 'Navigate recent runs' },
+      { keys: 'd', label: 'New deployment view' },
+      { keys: 'Ctrl+Enter', label: 'Dispatch from deploy view' },
+      { keys: 'r', label: 'Refresh GitHub deployments' },
     ],
   },
 ];

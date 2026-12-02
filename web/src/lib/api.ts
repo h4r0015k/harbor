@@ -4,13 +4,16 @@ import type {
   AgentPlan,
   CreateAgentInput,
   CreateTargetInput,
+  DeploymentRun,
   DiffFile,
   DiffMode,
   DirBrowseResponse,
   DirInfo,
+  DispatchDeploymentInput,
   FeedbackItem,
   PlanStep,
   PullRequest,
+  RepoDeployments,
   ReviewIssue,
   WorkspaceTarget,
 } from '../types';
@@ -140,7 +143,7 @@ interface HarborAPI {
     agentId: string,
     prompt: string,
   ): Promise<{ injected?: boolean }>;
-  getPRs(agentId: string): Promise<PullRequest[]>;
+  getPRs(agentId: string, opts?: { refresh?: boolean }): Promise<PullRequest[]>;
   getIssues(agentId: string): Promise<ReviewIssue[]>;
   updateIssueStatus(
     agentId: string,
@@ -179,6 +182,36 @@ interface HarborAPI {
     items: FeedbackItem[],
     prompt?: string,
   ): Promise<{ formattedPrompt: string; injected?: boolean }>;
+  getDeployments(
+    agentId: string,
+    opts?: { refresh?: boolean },
+  ): Promise<RepoDeployments[]>;
+  dispatchDeployment(
+    agentId: string,
+    input: DispatchDeploymentInput,
+  ): Promise<DeploymentRun>;
+  reviewDeploymentApproval(
+    agentId: string,
+    payload: {
+      repo: string;
+      runId: number;
+      environmentId: number;
+      state: 'approved' | 'rejected';
+      comment?: string;
+    },
+  ): Promise<void>;
+  rerunDeploymentRun(
+    agentId: string,
+    payload: { repo: string; runId: number; failedOnly?: boolean },
+  ): Promise<DeploymentRun>;
+  cancelDeploymentRun(
+    agentId: string,
+    payload: { repo: string; runId: number },
+  ): Promise<void>;
+  sendDeploymentFailureToAgent(
+    agentId: string,
+    payload: { repo: string; runId: number; prompt: string },
+  ): Promise<{ injected?: boolean }>;
 }
 
 export class ApiError extends Error {
@@ -196,6 +229,7 @@ interface MockState {
   planHistory: Record<string, AgentPlan[]>;
   prs: Record<string, PullRequest[]>;
   issues: Record<string, ReviewIssue[]>;
+  deployments: Record<string, RepoDeployments[]>;
 }
 
 let mockStatePromise: Promise<MockState> | null = null;
@@ -209,6 +243,7 @@ function getMockState(): Promise<MockState> {
       planHistory: structuredClone(m.INITIAL_PLAN_HISTORY),
       prs: structuredClone(m.INITIAL_PRS),
       issues: structuredClone(m.INITIAL_REVIEW_ISSUES),
+      deployments: structuredClone(m.INITIAL_DEPLOYMENTS),
     }));
   }
   return mockStatePromise;
@@ -500,6 +535,96 @@ const mockApi: HarborAPI = {
       formattedPrompt: prompt?.trim() || formatFeedbackPrompt(items),
     };
   },
+
+  async getDeployments(agentId) {
+    const ms = await getMockState();
+    return structuredClone(ms.deployments[agentId] ?? []);
+  },
+
+  async dispatchDeployment(agentId, input) {
+    const ms = await getMockState();
+    const list = ms.deployments[agentId] ?? [];
+    const target = list.find((d) => d.repo === input.repo || d.targetId === input.targetId);
+    const runId = Math.floor(8850000 + (Date.now() % 10000));
+    const wf = target?.workflows.find((w) => w.path === input.workflowPath);
+    const run: DeploymentRun = {
+      id: runId,
+      name:
+        input.mode === 'workflow'
+          ? wf?.name || input.workflowPath?.split('/').pop() || 'Workflow dispatch'
+          : `Deploy to ${input.environment || 'production'}`,
+      workflowPath: input.workflowPath || '.github/workflows/deploy.yml',
+      environment: input.environment || input.inputs?.environment || 'staging',
+      ref: input.ref,
+      sha: '9e2a41f',
+      status: 'queued',
+      actor: 'h4r0015k',
+      createdAt: 'just now',
+      url: `https://github.com/${input.repo}/actions/runs/${runId}`,
+    };
+    if (target) {
+      target.runs = [run, ...target.runs];
+    }
+    return structuredClone(run);
+  },
+
+  async reviewDeploymentApproval(agentId, payload) {
+    const ms = await getMockState();
+    const list = ms.deployments[agentId] ?? [];
+    const target = list.find((d) => d.repo === payload.repo);
+    if (!target) return;
+    target.pendingApprovals = target.pendingApprovals.filter(
+      (a) => !(a.runId === payload.runId && a.environmentId === payload.environmentId),
+    );
+    target.runs = target.runs.map((r) =>
+      r.id === payload.runId
+        ? { ...r, status: payload.state === 'approved' ? 'in_progress' : 'cancelled' }
+        : r,
+    );
+  },
+
+  async rerunDeploymentRun(agentId, payload) {
+    const ms = await getMockState();
+    const list = ms.deployments[agentId] ?? [];
+    const target = list.find((d) => d.repo === payload.repo);
+    const existing = target?.runs.find((r) => r.id === payload.runId);
+    const nextRun: DeploymentRun = {
+      ...(existing ?? {
+        id: payload.runId,
+        name: 'Deployment run',
+        workflowPath: '.github/workflows/deploy.yml',
+        ref: 'main',
+        sha: '8f41c2a',
+        actor: 'h4r0015k',
+        url: `https://github.com/${payload.repo}/actions/runs/${payload.runId}`,
+      }),
+      id: Math.floor(8860000 + (Date.now() % 10000)),
+      status: 'queued',
+      createdAt: 'just now',
+      duration: undefined,
+      failedSummary: undefined,
+      failedLogSnippet: undefined,
+    };
+    if (target) {
+      target.runs = [nextRun, ...target.runs];
+    }
+    return structuredClone(nextRun);
+  },
+
+  async cancelDeploymentRun(agentId, payload) {
+    const ms = await getMockState();
+    const list = ms.deployments[agentId] ?? [];
+    const target = list.find((d) => d.repo === payload.repo);
+    if (!target) return;
+    target.pendingApprovals = target.pendingApprovals.filter((a) => a.runId !== payload.runId);
+    target.runs = target.runs.map((r) =>
+      r.id === payload.runId ? { ...r, status: 'cancelled' } : r,
+    );
+  },
+
+  async sendDeploymentFailureToAgent() {
+    return { injected: false };
+  },
 };
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -638,9 +763,10 @@ const httpApi: HarborAPI = {
     );
   },
 
-  getPRs(agentId) {
+  getPRs(agentId, opts) {
+    const qs = opts?.refresh ? '?refresh=1' : '';
     return jsonRequest<PullRequest[]>(
-      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/prs`),
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/prs${qs}`),
     );
   },
 
@@ -705,6 +831,69 @@ const httpApi: HarborAPI = {
       },
     );
   },
+
+  getDeployments(agentId, opts) {
+    const qs = opts?.refresh ? '?refresh=1' : '';
+    return jsonRequest<RepoDeployments[]>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/deployments${qs}`),
+    );
+  },
+
+  dispatchDeployment(agentId, input) {
+    return jsonRequest<DeploymentRun>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/deployments/dispatch`),
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  reviewDeploymentApproval(agentId, payload) {
+    return jsonRequest<void>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/deployments/approvals`),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  rerunDeploymentRun(agentId, payload) {
+    return jsonRequest<DeploymentRun>(
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/deployments/runs/${encodeURIComponent(String(payload.runId))}/rerun`,
+      ),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  cancelDeploymentRun(agentId, payload) {
+    return jsonRequest<void>(
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/deployments/runs/${encodeURIComponent(String(payload.runId))}/cancel`,
+      ),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  sendDeploymentFailureToAgent(agentId, payload) {
+    return jsonRequest<{ injected?: boolean }>(
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/deployments/runs/${encodeURIComponent(String(payload.runId))}/send-logs`,
+      ),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
 };
 
 function currentApi(): HarborAPI {
@@ -729,7 +918,7 @@ export const api: HarborAPI = {
     currentApi().updatePlanStep(agentId, stepId, status),
   sendPlanFeedback: (agentId, prompt) =>
     currentApi().sendPlanFeedback(agentId, prompt),
-  getPRs: (agentId) => currentApi().getPRs(agentId),
+  getPRs: (agentId, opts) => currentApi().getPRs(agentId, opts),
   getIssues: (agentId) => currentApi().getIssues(agentId),
   updateIssueStatus: (agentId, issueId, status) =>
     currentApi().updateIssueStatus(agentId, issueId, status),
@@ -739,4 +928,16 @@ export const api: HarborAPI = {
     currentApi().postIssuesGitHubReview(agentId, payload),
   sendFeedback: (agentId, items, prompt) =>
     currentApi().sendFeedback(agentId, items, prompt),
+  getDeployments: (agentId, opts) =>
+    currentApi().getDeployments(agentId, opts),
+  dispatchDeployment: (agentId, input) =>
+    currentApi().dispatchDeployment(agentId, input),
+  reviewDeploymentApproval: (agentId, payload) =>
+    currentApi().reviewDeploymentApproval(agentId, payload),
+  rerunDeploymentRun: (agentId, payload) =>
+    currentApi().rerunDeploymentRun(agentId, payload),
+  cancelDeploymentRun: (agentId, payload) =>
+    currentApi().cancelDeploymentRun(agentId, payload),
+  sendDeploymentFailureToAgent: (agentId, payload) =>
+    currentApi().sendDeploymentFailureToAgent(agentId, payload),
 };

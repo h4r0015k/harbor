@@ -100,7 +100,10 @@ export function buildIssuesFixPrompt(
   instructionsById?: Record<string, string>,
 ): string {
   if (issues.length === 0) return '';
-  return formatFeedbackPrompt(issuesToFeedbackItems(issues, instructionsById));
+  const body = formatFeedbackPrompt(
+    issuesToFeedbackItems(issues, instructionsById),
+  );
+  return `${body}\n\nAfter addressing or resolving these findings, call mcp__harbor__harbor_update_issue to mark fixed items as "fixed" and deferred/ignored/accepted items as "dismissed".`;
 }
 
 export function slugify(value: string, fallback = ''): string {

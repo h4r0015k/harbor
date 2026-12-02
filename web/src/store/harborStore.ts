@@ -30,9 +30,11 @@ import type {
   AgentPlan,
   AgentStatus,
   CreateAgentInput,
+  DeploymentRun,
   DiffFile,
   DiffMode,
   DiffViewStyle,
+  DispatchDeploymentInput,
   DraftComment,
   FeedbackItem,
   FontScale,
@@ -40,13 +42,14 @@ import type {
   PlanNoteKind,
   PlanStep,
   PullRequest,
+  RepoDeployments,
   ReviewIssue,
   ReviewSize,
   SettledPlanDecision,
   WorkspaceTarget,
 } from '../types';
 
-export type ReviewTab = 'plan' | 'local' | 'issues' | 'pr';
+export type ReviewTab = 'plan' | 'local' | 'issues' | 'pr' | 'deploy';
 type TerminalLayout = 'single' | 'multi';
 export type DockSlotIndex = 0 | 1 | 2;
 type DockSlots = [string | null, string | null, string | null];
@@ -72,6 +75,7 @@ interface HarborState {
   settledDecisionsByAgent: Record<string, SettledPlanDecision[]>;
   planLocalEditedByAgent: Record<string, boolean>;
   prsByAgent: Record<string, PullRequest[]>;
+  prsLoadingByAgent: Record<string, boolean>;
   issuesByAgent: Record<string, ReviewIssue[]>;
   planPendingByAgent: Record<string, boolean>;
   lastDiffUpdateByAgent: Record<string, string>;
@@ -82,6 +86,9 @@ interface HarborState {
   terminalBannerByAgent: Record<string, TerminalBanner | null>;
   terminalBuffers: Record<string, string[]>;
   terminalEpochByAgent: Record<string, number>;
+  deploymentsByAgent: Record<string, RepoDeployments[]>;
+  deploymentsLoadingByAgent: Record<string, boolean>;
+  deploymentsErrorByAgent: Record<string, string | null>;
 }
 
 export type FileReviewState = 'unreviewed' | 'viewed' | 'outdated';
@@ -94,6 +101,7 @@ const [state, setState] = createStore<HarborState>({
   settledDecisionsByAgent: {},
   planLocalEditedByAgent: {},
   prsByAgent: {},
+  prsLoadingByAgent: {},
   issuesByAgent: {},
   planPendingByAgent: {},
   lastDiffUpdateByAgent: {},
@@ -104,6 +112,9 @@ const [state, setState] = createStore<HarborState>({
   terminalBannerByAgent: {},
   terminalBuffers: {},
   terminalEpochByAgent: {},
+  deploymentsByAgent: {},
+  deploymentsLoadingByAgent: {},
+  deploymentsErrorByAgent: {},
 });
 
 // Scalar UI signals
@@ -116,6 +127,17 @@ function setReviewTab(next: ReviewTab): void {
   const id = activeAgentId();
   if (id && state.terminalBannerByAgent[id]?.tab === next) {
     setState('terminalBannerByAgent', id, null);
+  }
+  if (
+    next === 'deploy' &&
+    id &&
+    !isMockMode() &&
+    state.deploymentsByAgent[id] === undefined
+  ) {
+    void loadAgentDeployments(id);
+  }
+  if (next === 'pr' && id && !isMockMode()) {
+    void loadAgentPRs(id);
   }
 }
 const [diffMode, _setDiffMode] = createSignal<DiffMode>('working');
@@ -306,6 +328,36 @@ const activeTerminalBanner = createMemo<TerminalBanner | null>(
   () => state.terminalBannerByAgent[activeAgentId() ?? ''] ?? null,
 );
 
+const activeDeployments = createMemo<RepoDeployments[]>(
+  () => state.deploymentsByAgent[activeAgentId() ?? ''] ?? [],
+);
+
+const activeDeploymentsLoading = createMemo<boolean>(() =>
+  Boolean(state.deploymentsLoadingByAgent[activeAgentId() ?? '']),
+);
+
+const activePRsLoading = createMemo<boolean>(() =>
+  Boolean(state.prsLoadingByAgent[activeAgentId() ?? '']),
+);
+
+const activeDeploymentsError = createMemo<string | null>(
+  () => state.deploymentsErrorByAgent[activeAgentId() ?? ''] ?? null,
+);
+
+const pendingDeploymentApprovalCount = createMemo<number>(() =>
+  activeDeployments().reduce((sum, r) => sum + r.pendingApprovals.length, 0),
+);
+
+const hasActiveDeploymentRun = createMemo<boolean>(() =>
+  activeDeployments().some((r) =>
+    r.runs.some((run) => run.status === 'queued' || run.status === 'in_progress'),
+  ),
+);
+
+const hasFailedLatestDeployment = createMemo<boolean>(() =>
+  activeDeployments().some((r) => r.runs[0]?.status === 'failure'),
+);
+
 export function dismissTerminalBanner(agentId: string): void {
   if (!state.terminalBannerByAgent[agentId]) return;
   setState('terminalBannerByAgent', agentId, null);
@@ -488,7 +540,7 @@ export function getAgentReviewSummary(agentId: string): {
   const settled = state.settledDecisionsByAgent[agentId] ?? [];
   let unansweredDecisions = 0;
   let unackedRisks = 0;
-  if (plan) {
+  if (plan && plan.status === 'draft') {
     unansweredDecisions = plan.questions.filter((q, idx) => {
       const hasQueued = state.planNotes.some(
         (n) => n.agentId === agentId && n.questionIndex === idx,
@@ -638,7 +690,7 @@ function syncTargetStatsFromDiff(agentId: string): void {
 }
 
 async function hydrateAgentReviewData(agentId: string): Promise<void> {
-  const [workingDiff, branchDiff, prs, plan, planHistory, issues] =
+  const [workingDiff, branchDiff, prs, plan, planHistory, issues, deployments] =
     await Promise.all([
       api.getDiff(agentId, 'working'),
       api.getDiff(agentId, 'branch'),
@@ -646,6 +698,7 @@ async function hydrateAgentReviewData(agentId: string): Promise<void> {
       api.getPlan(agentId),
       api.getPlanHistory(agentId),
       api.getIssues(agentId),
+      isMockMode() ? api.getDeployments(agentId) : Promise.resolve(undefined),
     ]);
   setState('diffsByAgent', agentId, {
     working: workingDiff,
@@ -655,6 +708,9 @@ async function hydrateAgentReviewData(agentId: string): Promise<void> {
   setState('plansByAgent', agentId, plan);
   setState('planHistoryByAgent', agentId, planHistory);
   setState('issuesByAgent', agentId, issues);
+  if (deployments !== undefined) {
+    setState('deploymentsByAgent', agentId, deployments);
+  }
 }
 
 function defaultBootScrollback(
@@ -824,6 +880,11 @@ function connectEventStream(): void {
         tab: 'plan',
         text: `Plan v${ev.payload.version} ready for review`,
       });
+    } else if (
+      ev.payload.status !== 'draft' &&
+      state.terminalBannerByAgent[ev.agentId]?.tab === 'plan'
+    ) {
+      setState('terminalBannerByAgent', ev.agentId, null);
     }
     announce(`Plan v${ev.payload.version} updated`);
   });
@@ -848,8 +909,24 @@ function connectEventStream(): void {
         tab: 'issues',
         text: `${openCount} finding${openCount === 1 ? '' : 's'} posted`,
       });
+    } else if (
+      openCount === 0 &&
+      state.terminalBannerByAgent[ev.agentId]?.tab === 'issues'
+    ) {
+      setState('terminalBannerByAgent', ev.agentId, null);
     }
     announce(`Issues updated: ${openCount} open`);
+  });
+
+  es.addEventListener('prs.updated', (e) => {
+    const ev = parseSSE<{ agentId?: string; payload?: PullRequest[] }>(e);
+    if (!ev?.agentId || !ev.payload) return;
+    setState('prsByAgent', ev.agentId, ev.payload);
+    if (ev.payload.length > 0) {
+      announce(
+        `Linked ${ev.payload.length} pull request${ev.payload.length === 1 ? '' : 's'}`,
+      );
+    }
   });
 
   es.addEventListener('diff.updated', (e) => {
@@ -993,6 +1070,16 @@ export function selectAgent(id: string): void {
   }
 
   setActiveAgentId(id);
+  if (
+    reviewTab() === 'deploy' &&
+    !isMockMode() &&
+    state.deploymentsByAgent[id] === undefined
+  ) {
+    void loadAgentDeployments(id);
+  }
+  if (reviewTab() === 'pr' && !isMockMode()) {
+    void loadAgentPRs(id);
+  }
 }
 
 export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
@@ -1090,6 +1177,7 @@ function removeAgentLocalState(id: string): void {
   setState('settledDecisionsByAgent', produce((m) => { delete m[id]; }));
   setState('planLocalEditedByAgent', produce((m) => { delete m[id]; }));
   setState('prsByAgent', produce((m) => { delete m[id]; }));
+  setState('prsLoadingByAgent', produce((m) => { delete m[id]; }));
   setState('issuesByAgent', produce((m) => { delete m[id]; }));
   setState('planPendingByAgent', produce((m) => { delete m[id]; }));
   setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
@@ -1098,6 +1186,9 @@ function removeAgentLocalState(id: string): void {
   setState('terminalBannerByAgent', produce((m) => { delete m[id]; }));
   setState('terminalBuffers', produce((m) => { delete m[id]; }));
   setState('terminalEpochByAgent', produce((m) => { delete m[id]; }));
+  setState('deploymentsByAgent', produce((m) => { delete m[id]; }));
+  setState('deploymentsLoadingByAgent', produce((m) => { delete m[id]; }));
+  setState('deploymentsErrorByAgent', produce((m) => { delete m[id]; }));
 
   const nextSlots: DockSlots = [
     dockSlots()[0] === id ? null : dockSlots()[0],
@@ -1813,6 +1904,7 @@ function clearStoreSlices(): void {
     settledDecisionsByAgent: {},
     planLocalEditedByAgent: {},
     prsByAgent: {},
+    prsLoadingByAgent: {},
     issuesByAgent: {},
     planPendingByAgent: {},
     lastDiffUpdateByAgent: {},
@@ -1823,7 +1915,336 @@ function clearStoreSlices(): void {
     terminalBannerByAgent: {},
     terminalBuffers: {},
     terminalEpochByAgent: nextEpochs,
+    deploymentsByAgent: {},
+    deploymentsLoadingByAgent: {},
+    deploymentsErrorByAgent: {},
   });
+}
+
+function scheduleSimulatedRunCompletion(
+  agentId: string,
+  repoSlug: string,
+  runId: number,
+  envName: string | undefined,
+  ref: string,
+  sha: string,
+): void {
+  window.setTimeout(() => {
+    if (!hasAgent(agentId)) return;
+    setState(
+      'deploymentsByAgent',
+      agentId,
+      (list = []) =>
+        list.map((r) =>
+          r.repo !== repoSlug
+            ? r
+            : {
+                ...r,
+                runs: r.runs.map((run) =>
+                  run.id === runId && run.status === 'queued'
+                    ? { ...run, status: 'in_progress' }
+                    : run,
+                ),
+              },
+        ),
+    );
+  }, 600);
+
+  window.setTimeout(() => {
+    if (!hasAgent(agentId)) return;
+    let completed = false;
+    setState(
+      'deploymentsByAgent',
+      agentId,
+      (list = []) =>
+        list.map((r) => {
+          if (r.repo !== repoSlug) return r;
+          const nextRuns = r.runs.map((run) => {
+            if (run.id !== runId || run.status === 'cancelled') return run;
+            completed = true;
+            return { ...run, status: 'success' as const, duration: '24s' };
+          });
+          if (!completed || !envName) return { ...r, runs: nextRuns };
+          const hasEnv = r.environments.some((e) => e.name === envName);
+          const nextEnvs = hasEnv
+            ? r.environments.map((e) =>
+                e.name === envName
+                  ? { ...e, state: 'active' as const, ref, sha, updatedAt: 'just now' }
+                  : e,
+              )
+            : [
+                {
+                  id: Date.now(),
+                  name: envName,
+                  protected: /prod/i.test(envName),
+                  state: 'active' as const,
+                  ref,
+                  sha,
+                  actor: 'h4r0015k',
+                  updatedAt: 'just now',
+                },
+                ...r.environments,
+              ];
+          return { ...r, environments: nextEnvs, runs: nextRuns, updatedAt: 'just now' };
+        }),
+    );
+    if (completed) {
+      announce(`Deployment run finished on ${envName || repoSlug}`);
+    }
+  }, 2200);
+}
+
+export async function loadAgentPRs(
+  agentId: string,
+  opts?: { refresh?: boolean },
+): Promise<void> {
+  if (!agentId || !hasAgent(agentId)) return;
+  if (isMockMode()) {
+    const prs = await api.getPRs(agentId, opts);
+    if (hasAgent(agentId)) {
+      setState('prsByAgent', agentId, prs);
+    }
+    return;
+  }
+
+  setState('prsLoadingByAgent', agentId, true);
+  try {
+    const prs = await api.getPRs(agentId, opts);
+    if (!hasAgent(agentId)) return;
+    setState('prsByAgent', agentId, prs);
+  } catch {
+    // Preserve any existing PR list on transient error
+  } finally {
+    if (hasAgent(agentId)) {
+      setState('prsLoadingByAgent', agentId, false);
+    }
+  }
+}
+
+export async function loadAgentDeployments(
+  agentId: string,
+  opts?: { refresh?: boolean },
+): Promise<void> {
+  if (!agentId || !hasAgent(agentId)) return;
+
+  setState('deploymentsLoadingByAgent', agentId, true);
+  setState('deploymentsErrorByAgent', agentId, null);
+  try {
+    const list = await api.getDeployments(agentId, opts);
+    if (!hasAgent(agentId)) return;
+    setState('deploymentsByAgent', agentId, list);
+  } catch (err) {
+    if (!hasAgent(agentId)) return;
+    setState(
+      'deploymentsErrorByAgent',
+      agentId,
+      err instanceof Error ? err.message : 'Unable to load GitHub deployments',
+    );
+  } finally {
+    if (hasAgent(agentId)) {
+      setState('deploymentsLoadingByAgent', agentId, false);
+    }
+  }
+}
+
+export async function dispatchAgentDeployment(
+  input: DispatchDeploymentInput,
+): Promise<void> {
+  const id = activeAgentId();
+  if (!id || !hasAgent(id)) return;
+
+  if (isMockMode()) {
+    const newRun = await api.dispatchDeployment(id, input);
+    setState('deploymentsByAgent', id, (prev = []) =>
+      prev.map((r) =>
+        r.repo === input.repo ? { ...r, runs: [newRun, ...r.runs] } : r,
+      ),
+    );
+    const envName =
+      newRun.environment ||
+      input.environment ||
+      input.inputs?.environment ||
+      'staging';
+    appendTerminalOutput(
+      id,
+      `\r\n\x1b[34m❯ [harbor deploy]\x1b[0m Triggered ${newRun.name} on \x1b[1m${input.ref}\x1b[0m (${envName})\r\n\x1b[1;32mclaude>\x1b[0m `,
+    );
+    scheduleSimulatedRunCompletion(
+      id,
+      input.repo,
+      newRun.id,
+      envName,
+      input.ref,
+      newRun.sha,
+    );
+    announce(`Triggered ${newRun.name} on ${input.ref}`);
+    return;
+  }
+
+  await api.dispatchDeployment(id, input);
+  await loadAgentDeployments(id, { refresh: true });
+  announce(`Triggered deployment on ${input.ref}`);
+}
+
+export async function reviewAgentDeploymentApproval(payload: {
+  repo: string;
+  runId: number;
+  environmentId: number;
+  environmentName: string;
+  state: 'approved' | 'rejected';
+  comment?: string;
+}): Promise<void> {
+  const id = activeAgentId();
+  if (!id || !hasAgent(id)) return;
+
+  if (!isMockMode()) {
+    await api.reviewDeploymentApproval(id, payload);
+    await loadAgentDeployments(id, { refresh: true });
+    announce(
+      `${payload.state === 'approved' ? 'Approved' : 'Rejected'} ${payload.environmentName} deployment`,
+    );
+    return;
+  }
+
+  let runRef = 'main';
+  let runSha = '8f41c2a';
+  setState('deploymentsByAgent', id, (prev = []) =>
+    prev.map((r) => {
+      if (r.repo !== payload.repo) return r;
+      const matched = r.runs.find((x) => x.id === payload.runId);
+      if (matched) {
+        runRef = matched.ref;
+        runSha = matched.sha;
+      }
+      return {
+        ...r,
+        pendingApprovals: r.pendingApprovals.filter(
+          (a) => !(a.runId === payload.runId && a.environmentId === payload.environmentId),
+        ),
+        runs: r.runs.map((run) =>
+          run.id === payload.runId
+            ? {
+                ...run,
+                status: payload.state === 'approved' ? 'in_progress' : 'cancelled',
+              }
+            : run,
+        ),
+      };
+    }),
+  );
+
+  void api.reviewDeploymentApproval(id, payload).catch(() => {});
+  appendTerminalOutput(
+    id,
+    `\r\n\x1b[33m❯ [harbor deploy]\x1b[0m ${payload.state === 'approved' ? 'Approved' : 'Rejected'} ${payload.environmentName} gate for run #${payload.runId}\r\n\x1b[1;32mclaude>\x1b[0m `,
+  );
+  if (payload.state === 'approved') {
+    scheduleSimulatedRunCompletion(
+      id,
+      payload.repo,
+      payload.runId,
+      payload.environmentName,
+      runRef,
+      runSha,
+    );
+  }
+  announce(
+    `${payload.state === 'approved' ? 'Approved' : 'Rejected'} ${payload.environmentName} deployment`,
+  );
+}
+
+export async function rerunAgentDeploymentRun(payload: {
+  repo: string;
+  runId: number;
+  failedOnly?: boolean;
+}): Promise<void> {
+  const id = activeAgentId();
+  if (!id || !hasAgent(id)) return;
+
+  if (!isMockMode()) {
+    await api.rerunDeploymentRun(id, payload);
+    await loadAgentDeployments(id, { refresh: true });
+    announce(`Re-running workflow #${payload.runId}`);
+    return;
+  }
+
+  const cloned = await api.rerunDeploymentRun(id, payload);
+  setState('deploymentsByAgent', id, (prev = []) =>
+    prev.map((r) =>
+      r.repo === payload.repo ? { ...r, runs: [cloned, ...r.runs] } : r,
+    ),
+  );
+  scheduleSimulatedRunCompletion(
+    id,
+    payload.repo,
+    cloned.id,
+    cloned.environment,
+    cloned.ref,
+    cloned.sha,
+  );
+  announce(`Re-running workflow #${payload.runId}`);
+}
+
+export async function cancelAgentDeploymentRun(payload: {
+  repo: string;
+  runId: number;
+}): Promise<void> {
+  const id = activeAgentId();
+  if (!id || !hasAgent(id)) return;
+
+  if (!isMockMode()) {
+    await api.cancelDeploymentRun(id, payload);
+    await loadAgentDeployments(id, { refresh: true });
+    announce(`Cancelled workflow #${payload.runId}`);
+    return;
+  }
+
+  setState('deploymentsByAgent', id, (prev = []) =>
+    prev.map((r) =>
+      r.repo !== payload.repo
+        ? r
+        : {
+            ...r,
+            pendingApprovals: r.pendingApprovals.filter((a) => a.runId !== payload.runId),
+            runs: r.runs.map((run) =>
+              run.id === payload.runId ? { ...run, status: 'cancelled' } : run,
+            ),
+          },
+    ),
+  );
+  void api.cancelDeploymentRun(id, payload).catch(() => {});
+  announce(`Cancelled workflow #${payload.runId}`);
+}
+
+export async function sendDeploymentFailureToAgent(
+  repo: string,
+  run: DeploymentRun,
+  prompt: string,
+): Promise<void> {
+  const id = activeAgentId();
+  if (!id || !hasAgent(id)) return;
+  const body = prompt.trim();
+  if (!body) return;
+
+  setAgentStatus(id, 'working', `Investigating failed deploy #${run.id}`);
+  if (!isMockMode()) {
+    const res = await api.sendDeploymentFailureToAgent(id, {
+      repo,
+      runId: run.id,
+      prompt: body,
+    });
+    if (res.injected) {
+      announce(`Sent failed deploy #${run.id} logs to Claude`);
+    }
+    return;
+  }
+
+  const formatted = body.replace(/\n/g, '\r\n');
+  appendTerminalOutput(
+    id,
+    `\r\n\x1b[34m❯ [harbor deploy failure]\x1b[0m\r\n${formatted}\r\n\r\n\x1b[32m✻ Analyzing deployment failure on ${run.environment || repo}...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+  );
+  announce(`Sent failed deploy #${run.id} to agent`);
 }
 
 export async function checkLocalDaemon(customUrl?: string): Promise<boolean> {
@@ -1927,9 +2348,16 @@ export {
   activePlanNotes,
   isActivePlanPending,
   activePRs,
+  activePRsLoading,
   activeIssues,
   openIssueCount,
   activeDiffUpdatedLabel,
   activeDraftComments,
   needsAttentionCount,
+  activeDeployments,
+  activeDeploymentsLoading,
+  activeDeploymentsError,
+  pendingDeploymentApprovalCount,
+  hasActiveDeploymentRun,
+  hasFailedLatestDeployment,
 };

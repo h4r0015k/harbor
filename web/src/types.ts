@@ -64,6 +64,7 @@ export interface ReviewIssue {
   githubCommentId?: number;
   githubCommentUrl?: string;
   status: IssueStatus;
+  resolution?: string;
   createdAt: string;
 }
 
@@ -234,4 +235,98 @@ export interface SettledPlanDecision {
   question: string;
   answer: string;
   version: number;
+}
+
+export type DeploymentState =
+  | 'active'
+  | 'success'
+  | 'in_progress'
+  | 'queued'
+  | 'waiting'
+  | 'failure'
+  | 'cancelled'
+  | 'inactive';
+
+export interface WorkflowInputSpec {
+  name: string;
+  description?: string;
+  required?: boolean;
+  type: 'string' | 'choice' | 'boolean';
+  default?: string;
+  options?: string[];
+}
+
+export interface WorkflowOption {
+  id: number;
+  name: string;
+  path: string;
+  defaultRef: string;
+  inputs?: WorkflowInputSpec[];
+}
+
+export interface DeploymentEnvironment {
+  id: number;
+  name: string;
+  protected: boolean;
+  state: DeploymentState;
+  ref: string;
+  sha: string;
+  actor: string;
+  updatedAt: string;
+  url?: string;
+  deploymentId?: number;
+}
+
+export interface PendingDeploymentApproval {
+  id: string;
+  runId: number;
+  runName: string;
+  workflowPath: string;
+  environmentId: number;
+  environmentName: string;
+  ref: string;
+  sha: string;
+  actor: string;
+  requestedAt: string;
+  url: string;
+}
+
+export interface DeploymentRun {
+  id: number;
+  name: string;
+  workflowPath: string;
+  environment?: string;
+  ref: string;
+  sha: string;
+  status: DeploymentState;
+  actor: string;
+  createdAt: string;
+  duration?: string;
+  url: string;
+  failedSummary?: string;
+  failedLogSnippet?: string;
+}
+
+export interface RepoDeployments {
+  targetId: string;
+  targetName: string;
+  repo: string;
+  defaultBranch: string;
+  currentBranch?: string;
+  environments: DeploymentEnvironment[];
+  workflows: WorkflowOption[];
+  pendingApprovals: PendingDeploymentApproval[];
+  runs: DeploymentRun[];
+  updatedAt: string;
+}
+
+export interface DispatchDeploymentInput {
+  targetId: string;
+  repo: string;
+  mode: 'workflow' | 'deployment';
+  workflowPath?: string;
+  environment?: string;
+  ref: string;
+  inputs?: Record<string, string>;
+  description?: string;
 }

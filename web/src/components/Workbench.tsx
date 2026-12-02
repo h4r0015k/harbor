@@ -8,6 +8,7 @@ import {
   reviewWidth,
   setReviewOpen,
   setReviewSize,
+  setReviewTab,
   setReviewWidth,
   setShortcutsModalOpen,
   setSidebarCompact,
@@ -27,6 +28,14 @@ import { TerminalPane } from './TerminalPane';
 
 export type MobileWorkbenchPane = 'sessions' | 'terminal' | 'review';
 
+const ALT_TAB_KEYS = {
+  '1': 'plan',
+  '2': 'local',
+  '3': 'issues',
+  '4': 'pr',
+  '5': 'deploy',
+} as const;
+
 interface WorkbenchProps {
   embedded?: boolean;
   mobilePane?: MobileWorkbenchPane;
@@ -45,6 +54,12 @@ export function Workbench(props: WorkbenchProps) {
       if (e.altKey && e.key === ']') {
         e.preventDefault();
         setReviewOpen((v) => !v);
+        return;
+      }
+      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key in ALT_TAB_KEYS) {
+        e.preventDefault();
+        setReviewOpen(true);
+        setReviewTab(ALT_TAB_KEYS[e.key as keyof typeof ALT_TAB_KEYS]);
         return;
       }
       if (e.altKey && e.key.toLowerCase() === 'm') {

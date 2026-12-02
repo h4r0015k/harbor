@@ -291,3 +291,48 @@
     linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
   background-size: 40px 40px;
 }
+
+@keyframes deploy-beam {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes deploy-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes deploy-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.deploy-beam {
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: deploy-beam 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.deploy-orbit {
+  animation: deploy-orbit 1.4s linear infinite;
+}
+
+.deploy-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 25%,
+    var(--surface-3) 50%,
+    var(--surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: deploy-shimmer 1.6s ease-in-out infinite;
+}

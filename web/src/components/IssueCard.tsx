@@ -242,7 +242,7 @@ export function IssueCard(props: IssueCardProps) {
                   <Show when={props.issue.status === 'fixed'}>
                     <IconCheck class="h-2.5 w-2.5" />
                   </Show>
-                  <span>{props.issue.status}</span>
+                  <span>{props.issue.resolution || props.issue.status}</span>
                 </span>
               </Show>
 
