@@ -1,0 +1,178 @@
+# harbor
+
+**Steer Claude Code without flying blind.**
+
+Local workbench for running multiple Claude Code sessions in parallel—review versioned plans with step diffs, track real-time working and branch diffs with off-plan alerts, triage security and correctness findings, and post inline GitHub PR reviews from one local Go daemon.
+
+**Live preview & hosted SPA:** [https://nikhilsahani.com/harbor/](https://nikhilsahani.com/harbor/)
+
+![Harbor workbench preview](web/public/og-image.png)
+
+---
+
+## Why Harbor
+
+- **Plans and diffs shouldn't disappear into terminal scrollback.** Harbor gives Claude structured MCP tools so plans, code review findings, and progress updates render cleanly in a review sidepane instead of noisy markdown walls.
+- **Parallel and multi-repo sessions need scope guardrails.** Track multiple attached targets (`--add-dir` repos, git worktrees, plain folders) per session, detect off-plan file edits as the agent writes, and invalidate `viewed` badges automatically when files change again.
+- **No wrapper, no cloud, no database.** Harbor spawns the real `claude` CLI inside a Go PTY, exposes a local HTTP/WebSocket/MCP server on `127.0.0.1:7777`, and persists state locally in `~/.harbor/state.json`.
+
+---
+
+## Core Workflows
+
+### 1. Plan (`v1 → v2` diffs & gates)
+- Agents publish structured plans (`title`, `summary`, `steps`, `files`, `questions`, `risks`) through `harbor_submit_plan`.
+- Compare plan revisions (`v1 → v2`) to highlight added, edited, and removed steps instead of blindly overwriting the previous plan.
+- Edit or skip draft steps inline, settle open decisions, acknowledge risks, and approve (`Approve & Execute`) with step progress synced back via `harbor_update_plan_step`.
+
+### 2. Changes (live diffs & off-plan guard)
+- Inspect live **Working** (`HEAD` + untracked) or **Branch** diffs in **Unified** or **Split** view backed by `fsnotify` (debounced updates pushed over SSE).
+- Content-hashed review tracking flips a previously viewed file or reviewed plan step to `changed` whenever new edits land.
+- Files touched outside the approved plan's `files` list are flagged `off-plan` with a filter toggle.
+- Queue per-line or per-file review notes and send them together directly into the session's PTY.
+
+### 3. Issues & GitHub PR Bridge
+- Findings raised via `harbor_raise_issues` are grouped by severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) with repo-relative locations, inline code suggestions, and per-issue instructions.
+- Single `Fix` or batch `Fix Selected` opens an editable prompt preview before injecting work into the terminal.
+- Linked GitHub PRs surface CI check status and unresolved review threads; click `Send to Agent` on a teammate's comment or post inline/batch review comments directly via `gh`.
+
+### 4. Multi-Session Workbench
+- Browse local directories in the **New Session** modal with git repo, worktree, branch, and protected-branch detection plus selectable Start Mode (`Ask`, `Plan`, `Auto-edit`).
+- Switch between active sessions without killing running terminals (per-agent PTY scrollback + Claude `--resume` session ID persistence).
+- Toggle **Multi** view to keep one primary session on top with up to 3 docked agent terminals side by side.
+
+---
+
+## Quick Start
+
+### Prerequisites
+- **Go** (`go` 1.24+ / module targets `go 1.27`)
+- **Claude Code CLI** (`claude` in `PATH`)
+- **Optional:** **GitHub CLI** (`gh`, authenticated) for PR checks, threads, and posting inline review comments
+- **Optional:** **Node.js & npm** (only required if running the frontend dev server locally instead of connecting the hosted SPA)
+
+### Option A — Hosted UI + Local Daemon (fastest)
+
+No frontend build or `npm install` required:
+
+```bash
+git clone https://github.com/h4r0015k/harbor.git
+cd harbor
+go run ./cmd/harbor
+```
+
+Then open **[https://nikhilsahani.com/harbor/](https://nikhilsahani.com/harbor/)** and click **Connect local** (`127.0.0.1:7777` + Private Network Access CORS is already allowed by default).
+
+### Option B — Full Local Dev (`:7777` + `:5173`)
+
+Terminal 1 (Go backend):
+
+```bash
+git clone https://github.com/h4r0015k/harbor.git
+cd harbor
+go run ./cmd/harbor
+```
+
+Terminal 2 (SolidJS UI):
+
+```bash
+cd harbor/web
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173`.
+
+---
+
+## Architecture & How It Works
+
+```mermaid
+flowchart LR
+  Claude["Claude Code CLI<br/>PTY + Hooks + MCP"] <-->|"WebSocket I/O · HTTP Hooks · /mcp/agents/:id"| Daemon["Harbor Go Daemon<br/>127.0.0.1:7777 · fsnotify · ~/.harbor/state.json"]
+  Daemon <-->|"REST · SSE /api/events · WS /ws/agents/:id/terminal"| UI["SolidJS + xterm.js UI<br/>localhost:5173 or nikhilsahani.com/harbor"]
+```
+
+Harbor writes session-scoped MCP/hook configuration for each spawned agent automatically (no manual edits to your global Claude config):
+
+| MCP Tool | Purpose |
+|---|---|
+| `harbor_submit_plan` | Publish or revise a versioned plan (`questions`, `risks`, `steps`, `files`). |
+| `harbor_update_plan_step` | Report step execution status (`pending`, `in_progress`, `done`, `skipped`). |
+| `harbor_raise_issues` | Post severity-ranked findings (`critical`–`low`) and optional PR metadata. |
+| `harbor_report_changes` | Register worktrees or files modified outside standard Edit/Write hooks (e.g. Bash). |
+| `harbor_set_status` | Update the agent's live sidebar status (`working`, `needs_attention`, `idle`). |
+
+---
+
+## Configuration & CLI Flags
+
+`cmd/harbor` flags:
+
+| Flag | Default | Description |
+|---|---|---|
+| `-addr` | `127.0.0.1:7777` | HTTP / WebSocket / MCP listen address. |
+| `-data` | `~/.harbor/state.json` | JSON persistence path (pass `""` for in-memory only). |
+| `-cmd` | `claude` | Command spawned inside each agent PTY (`claude`, `bash`, etc.). |
+| `-demo` | `false` | Seed sample sessions, plans, diffs, and issues when state is empty. |
+
+Environment variables:
+
+| Variable | Where | Description |
+|---|---|---|
+| `HARBOR_ALLOWED_ORIGINS` | Go server | Comma-separated extra origins allowed for CORS & terminal WebSockets (e.g. `https://example.dev`). `localhost`, `127.0.0.1`, `[::1]`, `https://h4r0015k.github.io`, and `https://nikhilsahani.com` are allowed by default. |
+| `VITE_MOCK=1` | `web/` | Run the local Vite UI entirely against in-browser mock data. |
+| `VITE_HOSTED=1` | `web/` | Build/serve the hosted showcase + **Connect local** landing shell. |
+| `VITE_BASE=/harbor/` | `web/` | Asset base path used for GitHub Pages builds. |
+
+---
+
+## Keyboard Shortcuts
+
+Press `?` anywhere outside an input to open **Shortcuts & Appearance** (theme + `Compact` / `Default` / `Large` font scale):
+
+| Context | Keys | Action |
+|---|---|---|
+| Global | `[` / `Alt+[` | Toggle sessions sidebar |
+| Global | `]` / `Alt+]` | Toggle review panel |
+| Global | `Ctrl+\` | Cycle review panel width (`Std` / `Wide` / `Full`) |
+| Global | `Alt+M` | Toggle multi-agent terminal dock |
+| Global | `Alt+T` | Cycle color theme (`Obsidian` / `Paper`) |
+| Global | `?` | Open Shortcuts & Appearance modal |
+| Plan tab | `j` / `k` | Navigate execution steps |
+| Plan tab | `n` / `e` / `s` | Add note / edit step (draft) / skip or restore step |
+| Changes tab | `j` / `k` | Previous / next changed file |
+| Changes tab | `v` / `n` / `\` | Toggle viewed / jump next unreviewed / toggle file rail |
+| Issues tab | `j` / `k` / `x` | Navigate findings / toggle selection |
+| Issues tab | `n` / `d` / `p` | Add instruction / dismiss / compose inline PR comment |
+
+---
+
+## Development, Testing & Roadmap
+
+Run backend tests:
+
+```bash
+go test ./...
+```
+
+Type-check and build the frontend:
+
+```bash
+cd web
+npx tsc --noEmit
+npm run build
+```
+
+Build the hosted GitHub Pages bundle locally:
+
+```bash
+cd web
+VITE_HOSTED=1 VITE_BASE=/harbor/ npm run build
+```
+
+### Roadmap
+- Single-binary distribution (`//go:embed web/dist`) so `harbor` serves the UI directly on `127.0.0.1:7777`
+- Automatic `git worktree add` creation on session spawn and cleanup on archive
+- Dedicated one-click code review endpoint (`POST /api/agents/:id/review`)
+- Command palette (`Ctrl+K`) and teammate PR checkout for co-review
