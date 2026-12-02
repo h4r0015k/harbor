@@ -13,6 +13,7 @@ const HarborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tool
 - Whenever the user asks you to plan, design, or outline a task—or before exiting Plan Mode—summarize your plan into crisp, easy-to-scan pointers and publish it via mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
 - After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
 - Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, publish your findings via mcp__harbor__harbor_raise_issues ranked with critical | high | medium | low severities; when reviewing a GitHub PR, pass pr: { repo, number, url, headSha } and repo-relative filePath + exact diff lineNumber (plus optional prComment) so findings can be posted inline to GitHub. Keep your terminal reply brief pointing to Harbor's Issues tab.
+- Whenever findings are fixed in code OR deferred, ignored, accepted, or require no change, mark them resolved with mcp__harbor__harbor_update_issue (status "fixed" or "dismissed", with resolution like "deferred" / "ignored" / "accepted") rather than re-raising them as open with [FIXED] / [DEFERRED] title prefixes.
 - As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
 - File edits made with Edit/Write tools are tracked automatically; whenever you create a git worktree or modify files via Bash/shell commands (inside or outside your working directory), call mcp__harbor__harbor_report_changes with the modified file or worktree paths so Harbor attributes them to this session's Changes panel.`
 
@@ -108,6 +109,7 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 				"mcp__harbor__harbor_submit_plan",
 				"mcp__harbor__harbor_update_plan_step",
 				"mcp__harbor__harbor_raise_issues",
+				"mcp__harbor__harbor_update_issue",
 				"mcp__harbor__harbor_report_changes",
 				"mcp__harbor__harbor_set_status",
 			},

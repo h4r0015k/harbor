@@ -4,3 +4,5 @@ web/.vite/
 .DS_Store
 /harbor
 *.log
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep

@@ -73,6 +73,11 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	s.invalidateDeployCache(id)
+	s.invalidatePRCache(id)
+	s.bashMu.Lock()
+	delete(s.bashSnaps, id)
+	s.bashMu.Unlock()
 
 	s.broker.Publish(events.Event{
 		Type:    "agent.deleted",
@@ -96,6 +101,7 @@ func (s *Server) handleAddTarget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if agent, ok := s.store.GetAgent(id); ok {
+		s.invalidatePRCache(id)
 		if s.watcher != nil {
 			s.watcher.SyncAgent(agent)
 		}
@@ -118,6 +124,7 @@ func (s *Server) handleRemoveTarget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if agent, ok := s.store.GetAgent(id); ok {
+		s.invalidatePRCache(id)
 		if s.watcher != nil {
 			s.watcher.SyncAgent(agent)
 		}

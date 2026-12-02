@@ -641,19 +641,37 @@ func (s *Server) handleUpdateIssueStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	updated, err := s.store.UpdateIssueStatus(id, issueID, in.Status)
+	normStatus, normRes, ok := model.NormalizeIssueStatus(string(in.Status))
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid issue status %q", in.Status))
+		return
+	}
+	resolution := strings.TrimSpace(in.Resolution)
+	if resolution == "" {
+		resolution = normRes
+	}
+	all, _, err := s.store.UpdateIssuesBatch(id, []model.IssueUpdateInput{{
+		IssueID:    issueID,
+		Status:     string(normStatus),
+		Resolution: resolution,
+	}})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 
-	if all, err := s.store.GetIssues(id); err == nil {
-		s.broker.Publish(events.Event{
-			Type:    "issues.updated",
-			AgentID: id,
-			Payload: all,
-		})
+	var updated model.ReviewIssue
+	for _, iss := range all {
+		if iss.ID == issueID {
+			updated = iss
+			break
+		}
 	}
+	s.broker.Publish(events.Event{
+		Type:    "issues.updated",
+		AgentID: id,
+		Payload: all,
+	})
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -704,16 +722,6 @@ func (s *Server) handleSendFeedback(w http.ResponseWriter, r *http.Request) {
 		"formattedPrompt": prompt,
 		"injected":        injected,
 	})
-}
-
-func (s *Server) handleGetPRs(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	prs, err := s.store.GetPRs(id)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, prs)
 }
 
 func (s *Server) handleSendPlanFeedback(w http.ResponseWriter, r *http.Request) {
@@ -788,6 +796,19 @@ func (s *Server) maybePublishFallbackPlan(agentID, markdown string) {
 	}
 }
 
+func (s *Server) promoteDraftPlanToExecuting(agentID string) (model.AgentPlan, bool) {
+	saved, promoted, err := s.store.PromoteDraftPlanToExecuting(agentID)
+	if err != nil || !promoted {
+		return model.AgentPlan{}, false
+	}
+	s.broker.Publish(events.Event{
+		Type:    "plan.updated",
+		AgentID: agentID,
+		Payload: saved,
+	})
+	return saved, true
+}
+
 func (s *Server) saveBashSnapshot(key string, entry bashSnapEntry) {
 	s.bashMu.Lock()
 	defer s.bashMu.Unlock()
@@ -829,24 +850,90 @@ var planApprovalPrefixes = []string{
 	"yes",
 }
 
+var planExecutionExtraPrefixes = []string{
+	"ok",
+	"okay",
+	"sure",
+	"build it",
+	"go for it",
+	"sounds good",
+	"continue",
+	"carry on",
+	"keep going",
+}
+
+func wantsPlanRevision(trimmed string) bool {
+	return strings.Contains(trimmed, "revise") ||
+		strings.Contains(trimmed, "re-plan") ||
+		strings.Contains(trimmed, "replan") ||
+		strings.Contains(trimmed, "update the plan") ||
+		strings.Contains(trimmed, "change the plan")
+}
+
+func hasPrefixPhrase(trimmed, prefix string) bool {
+	if trimmed == prefix {
+		return true
+	}
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	next := trimmed[len(prefix)]
+	return next == ' ' || next == ',' || next == '.' || next == '!' || next == ';'
+}
+
 func promptRequestsPlan(prompt string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(prompt))
 	if trimmed == "" {
 		return false
 	}
-	wantsRevision := strings.Contains(trimmed, "revise") ||
-		strings.Contains(trimmed, "re-plan") ||
-		strings.Contains(trimmed, "replan") ||
-		strings.Contains(trimmed, "update the plan") ||
-		strings.Contains(trimmed, "change the plan")
-	if !wantsRevision {
+	if !wantsPlanRevision(trimmed) {
 		for _, prefix := range planApprovalPrefixes {
-			if trimmed == prefix || strings.HasPrefix(trimmed, prefix+" ") || strings.HasPrefix(trimmed, prefix+",") || strings.HasPrefix(trimmed, prefix+".") {
+			if hasPrefixPhrase(trimmed, prefix) {
 				return false
 			}
 		}
 	}
 	return planIntentRe.MatchString(trimmed)
+}
+
+func promptApprovesExecution(prompt string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(prompt))
+	if trimmed == "" || wantsPlanRevision(trimmed) || promptRequestsPlan(prompt) || promptRequestsReview(prompt) {
+		return false
+	}
+	for _, prefix := range planApprovalPrefixes {
+		if hasPrefixPhrase(trimmed, prefix) {
+			return true
+		}
+	}
+	for _, prefix := range planExecutionExtraPrefixes {
+		if hasPrefixPhrase(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatPlanExecutionReminder(plan model.AgentPlan) string {
+	var remaining []string
+	for _, st := range plan.Steps {
+		if st.Status != "pending" && st.Status != "in_progress" {
+			continue
+		}
+		remaining = append(remaining, fmt.Sprintf("%s: %s", st.ID, st.Title))
+		if len(remaining) >= 15 {
+			break
+		}
+	}
+	if len(remaining) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"HARBOR EXECUTION REMINDER: Plan v%d (%s) is now executing. Call mcp__harbor__harbor_update_plan_step (via ToolSearch with query \"select:mcp__harbor__harbor_update_plan_step\" if deferred) with stepId and status (\"in_progress\", \"done\", or \"skipped\") as you progress. Remaining steps: %s.",
+		plan.Version,
+		plan.Title,
+		strings.Join(remaining, "; "),
+	)
 }
 
 func promptRequestsReview(prompt string) bool {
@@ -913,6 +1000,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	targetAdded := false
 	touchUpdated := false
 	refreshDiff := false
+	exitedPlanMode := false
+	planExecReminder := ""
 
 	switch eventName {
 	case "PreToolUse":
@@ -939,7 +1028,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 				editedPath = strings.TrimSpace(args.NotebookPath)
 			}
 			if editedPath != "" {
-				if strings.EqualFold(in.ToolName, "Write") && strings.Contains(filepath.ToSlash(editedPath), "/.claude/plans/") {
+				isClaudePlanFile := strings.Contains(filepath.ToSlash(editedPath), "/.claude/plans/")
+				if strings.EqualFold(in.ToolName, "Write") && isClaudePlanFile {
 					resolvedPlanPath := model.ExpandHome(editedPath)
 					if !filepath.IsAbs(resolvedPlanPath) && hookCwd != "" {
 						resolvedPlanPath = filepath.Join(hookCwd, resolvedPlanPath)
@@ -949,6 +1039,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if repoRoot, relPath, ok := git.ResolveRepoFile(editedPath, hookCwd); ok {
+					if !isClaudePlanFile {
+						s.promoteDraftPlanToExecuting(id)
+					}
 					if updated, added, changed, err := s.store.RecordSessionTouch(id, repoRoot, relPath, relPath == ""); err == nil {
 						curAgent = updated
 						if added {
@@ -963,6 +1056,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "ExitPlanMode":
+			hadPlan := false
+			if existing, err := s.store.GetPlan(id); err == nil && existing != nil {
+				hadPlan = true
+			}
 			var args struct {
 				Plan string `json:"plan"`
 			}
@@ -970,6 +1067,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(args.Plan) != "" {
 				s.maybePublishFallbackPlan(id, args.Plan)
 			}
+			if hadPlan {
+				s.promoteDraftPlanToExecuting(id)
+			}
+			exitedPlanMode = true
 
 		case "Bash":
 			snap, ok := s.popBashSnapshot(snapKey)
@@ -1005,6 +1106,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			refreshDiff = touchUpdated || targetAdded || len(curAgent.TouchedRepos) > 0
+			var bashArgs struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(in.ToolInput, &bashArgs)
+			cmdLower := strings.ToLower(bashArgs.Command)
+			if strings.Contains(cmdLower, "gh pr") || strings.Contains(cmdLower, "git push") {
+				s.invalidatePRCache(id)
+				go s.refreshAgentPRs(id)
+			}
 		}
 
 	case "Stop":
@@ -1067,6 +1177,18 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if refreshDiff {
 		go s.refreshAgentDiff(id)
 	}
+	if eventName == "UserPromptSubmit" && !promptRequestsReview(in.Prompt) && !promptRequestsPlan(in.Prompt) {
+		if plan, err := s.store.GetPlan(id); err == nil && plan != nil && promptApprovesExecution(in.Prompt) {
+			if plan.Status == model.PlanStatusDraft || plan.Status == model.PlanStatusApproved {
+				if promoted, ok := s.promoteDraftPlanToExecuting(id); ok {
+					plan = &promoted
+				}
+			}
+			if plan.Status == model.PlanStatusExecuting {
+				planExecReminder = formatPlanExecutionReminder(*plan)
+			}
+		}
+	}
 	if r.URL.Query().Get("claude") == "1" {
 		switch {
 		case eventName == "SessionStart":
@@ -1082,7 +1204,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"hookSpecificOutput": map[string]any{
 					"hookEventName":     "UserPromptSubmit",
-					"additionalContext": `HARBOR REVIEW REMINDER: The user is asking for a review. Before finishing your reply, load mcp__harbor__harbor_raise_issues (via ToolSearch with query "select:mcp__harbor__harbor_raise_issues" if deferred) and publish your findings ranked critical | high | medium | low. If reviewing a GitHub PR, set top-level pr: { repo, number, url, headSha } and repo-relative filePath + exact diff lineNumber (plus optional endLine and concise prComment) on each issue so Harbor can post them inline to GitHub. Keep your terminal reply brief pointing to Harbor's Issues tab.`,
+					"additionalContext": `HARBOR REVIEW REMINDER: The user is asking for a review. Before finishing your reply, load mcp__harbor__harbor_raise_issues (via ToolSearch with query "select:mcp__harbor__harbor_raise_issues" if deferred) and publish your findings ranked critical | high | medium | low. If reviewing a GitHub PR, set top-level pr: { repo, number, url, headSha } and repo-relative filePath + exact diff lineNumber (plus optional endLine and concise prComment) on each issue so Harbor can post them inline to GitHub. When previously raised findings are fixed or deferred/ignored/accepted, mark them fixed or dismissed with mcp__harbor__harbor_update_issue. Keep your terminal reply brief pointing to Harbor's Issues tab.`,
 				},
 			})
 			return
@@ -1094,6 +1216,29 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 					"additionalContext": `HARBOR PLAN MODE REMINDER: The user is asking for a plan. Before finishing your reply, load mcp__harbor__harbor_submit_plan (via ToolSearch with query "select:mcp__harbor__harbor_submit_plan" if deferred) and call it with concise, easy-to-scan pointer steps (short title, 1-2 sentence summary, crisp 1-sentence step details with file refs, open questions, and key risks). Then keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing the full plan in the terminal.`,
 				},
 			})
+			return
+		case eventName == "UserPromptSubmit" && planExecReminder != "":
+			log.Printf("hook agent=%s event=UserPromptSubmit injectedPlanExecHint=true", id)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"hookSpecificOutput": map[string]any{
+					"hookEventName":     "UserPromptSubmit",
+					"additionalContext": planExecReminder,
+				},
+			})
+			return
+		case eventName == "PostToolUse" && exitedPlanMode:
+			if plan, err := s.store.GetPlan(id); err == nil && plan != nil {
+				if rem := formatPlanExecutionReminder(*plan); rem != "" {
+					writeJSON(w, http.StatusOK, map[string]any{
+						"hookSpecificOutput": map[string]any{
+							"hookEventName":     "PostToolUse",
+							"additionalContext": rem,
+						},
+					})
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		default:
 			writeJSON(w, http.StatusOK, map[string]any{})

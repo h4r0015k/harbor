@@ -22,6 +22,7 @@ const (
 - Whenever the user asks you to plan, design, outline, or architect a task (or before exiting Plan Mode), summarize your plan into crisp, easy-to-scan pointers and call mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
 - After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
 - Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, load and call mcp__harbor__harbor_raise_issues with structured findings ranked critical | high | medium | low. For GitHub PR reviews, populate the top-level pr object (repo, number, url, headSha) and repo-relative filePath + exact diff lineNumber on each issue; keep your terminal reply brief pointing to Harbor's Issues tab.
+- When findings are fixed in code OR deferred, ignored, accepted, or require no change, update them via mcp__harbor__harbor_update_issue (status "fixed" or "dismissed", with resolution like "deferred" / "ignored" / "accepted") — NEVER re-raise resolved or deferred items as open with [FIXED] / [DEFERRED] title prefixes.
 - As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
 - Whenever you create a git worktree or modify files via Bash, call mcp__harbor__harbor_report_changes with the modified paths.`
 )
@@ -176,6 +177,8 @@ func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessa
 		return h.toolUpdatePlanStep(agent, rawArgs)
 	case "harbor_raise_issues":
 		return h.toolRaiseIssues(agent, rawArgs)
+	case "harbor_update_issue":
+		return h.toolUpdateIssue(agent, rawArgs)
 	case "harbor_set_status":
 		return h.toolSetStatus(agent, rawArgs)
 	default:
@@ -323,7 +326,74 @@ func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (s
 		AgentID: agent.ID,
 		Payload: saved,
 	})
-	return fmt.Sprintf("Recorded %d review issue(s)", len(saved)), false
+	openCount := 0
+	resolvedCount := 0
+	summaryParts := make([]string, 0, len(saved))
+	for _, iss := range saved {
+		if iss.Status == model.IssueStatusOpen {
+			openCount++
+		} else {
+			resolvedCount++
+		}
+		if len(summaryParts) < 20 {
+			summaryParts = append(summaryParts, fmt.Sprintf("%s (%s:%d [%s])", iss.ID, iss.FilePath, iss.LineNumber, iss.Status))
+		}
+	}
+	if len(saved) == 0 {
+		return "Recorded 0 review issues", false
+	}
+	return fmt.Sprintf("Recorded %d review issue(s) (%d open, %d resolved): %s", len(saved), openCount, resolvedCount, strings.Join(summaryParts, ", ")), false
+}
+
+func (h *Handler) toolUpdateIssue(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Updates    []model.IssueUpdateInput `json:"updates"`
+		IssueID    string                   `json:"issueId"`
+		FilePath   string                   `json:"filePath"`
+		LineNumber int                      `json:"lineNumber"`
+		Title      string                   `json:"title"`
+		Status     string                   `json:"status"`
+		Resolution string                   `json:"resolution"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid issue update arguments: %v", err), true
+	}
+
+	updates := args.Updates
+	if len(updates) == 0 && strings.TrimSpace(args.Status) != "" {
+		updates = []model.IssueUpdateInput{{
+			IssueID:    args.IssueID,
+			FilePath:   args.FilePath,
+			LineNumber: args.LineNumber,
+			Title:      args.Title,
+			Status:     args.Status,
+			Resolution: args.Resolution,
+		}}
+	}
+	if len(updates) == 0 {
+		return "provide either updates array or status with issueId/filePath/title", true
+	}
+
+	saved, matched, err := h.store.UpdateIssuesBatch(agent.ID, updates)
+	if err != nil {
+		return fmt.Sprintf("failed to update issues: %v", err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "issues.updated",
+		AgentID: agent.ID,
+		Payload: saved,
+	})
+
+	openCount, resolvedCount := 0, 0
+	for _, iss := range saved {
+		if iss.Status == model.IssueStatusOpen {
+			openCount++
+		} else {
+			resolvedCount++
+		}
+	}
+	return fmt.Sprintf("Updated %d issue(s); %d open, %d resolved", matched, openCount, resolvedCount), false
 }
 
 func (h *Handler) toolSetStatus(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
@@ -437,7 +507,7 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_raise_issues",
-			Description: "Publish structured review findings (critical/high/medium/low) to Harbor's Issues tab and inline diff view whenever asked to review code, changes, or a GitHub PR.",
+			Description: "Publish structured review findings (critical/high/medium/low) to Harbor's Issues tab and inline diff view whenever asked to review code, changes, or a GitHub PR. Keep titles clean (do not prefix [FIXED] or [DEFERRED]); pass status fixed/dismissed for already-resolved items or call harbor_update_issue.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -456,6 +526,7 @@ func toolDefinitions() []toolDefinition {
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
+								"id":         map[string]any{"type": "string", "description": "Optional existing issue ID to update in place."},
 								"targetName": map[string]any{"type": "string"},
 								"filePath":   map[string]any{"type": "string", "description": "Repo-relative file path (e.g. internal/auth/refresh.go)."},
 								"lineNumber": map[string]any{"type": "integer", "description": "Diff line number (or start line of a multi-line range)."},
@@ -463,8 +534,10 @@ func toolDefinitions() []toolDefinition {
 								"diffSide":   map[string]any{"type": "string", "enum": []string{"RIGHT", "LEFT"}, "description": "PR diff side (default RIGHT)."},
 								"severity":   map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low"}},
 								"category":   map[string]any{"type": "string", "enum": []string{"bug", "security", "race", "edge-case", "perf", "quality"}},
-								"title":      map[string]any{"type": "string"},
+								"title":      map[string]any{"type": "string", "description": "Concise issue title without status bracket prefixes."},
 								"detail":     map[string]any{"type": "string"},
+								"status":     map[string]any{"type": "string", "enum": []string{"open", "fixed", "dismissed"}, "description": "Defaults to open. Use fixed or dismissed for resolved/deferred/ignored findings."},
+								"resolution": map[string]any{"type": "string", "description": "Optional short resolution label (e.g. deferred, ignored, accepted, kept)."},
 								"suggestion": map[string]any{"type": "string", "description": "Optional replacement code snippet or concrete fix."},
 								"prComment":  map[string]any{"type": "string", "description": "Optional pre-drafted concise markdown comment ready to post on a GitHub PR."},
 								"prRepo":     map[string]any{"type": "string"},
@@ -477,6 +550,37 @@ func toolDefinitions() []toolDefinition {
 					},
 				},
 				"required": []string{"issues"},
+			},
+		},
+		{
+			Name:        "harbor_update_issue",
+			Description: "Mark one or more Harbor review issues as fixed, dismissed (for deferred, ignored, accepted, kept, or no-change-needed findings), or reopened (open).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"issueId":    map[string]any{"type": "string", "description": "Existing issue ID (for single update)."},
+					"filePath":   map[string]any{"type": "string", "description": "File path to match when issueId is omitted."},
+					"lineNumber": map[string]any{"type": "integer", "description": "Line number to match alongside filePath."},
+					"title":      map[string]any{"type": "string", "description": "Title substring/exact match fallback."},
+					"status":     map[string]any{"type": "string", "description": "Use fixed (code fixed), dismissed (deferred, ignored, accepted, kept, wontfix, no change needed), or open."},
+					"resolution": map[string]any{"type": "string", "description": "Optional short reason label shown in Resolved tab (e.g. deferred, ignored, accepted)."},
+					"updates": map[string]any{
+						"type":        "array",
+						"description": "Batch list of issue updates.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"issueId":    map[string]any{"type": "string"},
+								"filePath":   map[string]any{"type": "string"},
+								"lineNumber": map[string]any{"type": "integer"},
+								"title":      map[string]any{"type": "string"},
+								"status":     map[string]any{"type": "string"},
+								"resolution": map[string]any{"type": "string"},
+							},
+							"required": []string{"status"},
+						},
+					},
+				},
 			},
 		},
 		{

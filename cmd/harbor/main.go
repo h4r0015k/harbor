@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"harbor/internal/store"
 	"harbor/internal/terminal"
 	"harbor/internal/watcher"
+	"harbor/internal/webui"
 )
 
 func defaultDataPath() string {
@@ -49,11 +52,27 @@ func refreshAgentDiff(ctx context.Context, st *store.Store, broker *events.Broke
 	}
 }
 
+func resolveUIFS(uiDir string) (fs.FS, string) {
+	if trimmed := strings.TrimSpace(uiDir); trimmed != "" {
+		dir := model.ExpandHome(trimmed)
+		info, err := os.Stat(filepath.Join(dir, "index.html"))
+		if err != nil || info.IsDir() {
+			log.Fatalf("ui-dir %q must contain index.html", dir)
+		}
+		return os.DirFS(dir), dir
+	}
+	if embedded := webui.FS(); embedded != nil {
+		return embedded, "embedded"
+	}
+	return nil, "none"
+}
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7777", "listen address")
 	dataPath := flag.String("data", defaultDataPath(), "path to JSON state file (empty for in-memory)")
 	cmdName := flag.String("cmd", "claude", "command to spawn inside each agent PTY (e.g. claude or bash)")
 	demo := flag.Bool("demo", false, "seed sample agents, diffs, plans, and issues if state is empty")
+	uiDir := flag.String("ui-dir", "", "optional directory of built web UI assets (overrides embedded UI)")
 	flag.Parse()
 
 	st, err := store.New(model.ExpandHome(*dataPath))
@@ -109,6 +128,8 @@ func main() {
 	}(initialAgents)
 
 	srv := server.New(st, broker, termMgr, watchMgr)
+	uiFS, uiMode := resolveUIFS(*uiDir)
+	srv.SetUI(uiFS)
 
 	// No global WriteTimeout because SSE /api/events and WebSocket streams stay open indefinitely.
 	httpSrv := &http.Server{
@@ -121,7 +142,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("harbor listening on http://%s (cmd=%s, demo=%v)", *addr, *cmdName, *demo)
+		log.Printf("harbor listening on http://%s (ui=%s, cmd=%s, demo=%v)", *addr, uiMode, *cmdName, *demo)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("http server: %v", err)
 		}

@@ -107,7 +107,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("notification status=%d, want 202", rec.Code)
 	}
 
-	// 3. tools/list -> 5 tools
+	// 3. tools/list -> 6 tools
 	rec = postRPC(t, mux, agent.ID, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -123,8 +123,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 5 {
-		t.Fatalf("len(tools) = %d, want 5", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 6 {
+		t.Fatalf("len(tools) = %d, want 6", len(listResp.Result.Tools))
 	}
 
 	// 4. harbor_report_changes on external repo file
@@ -217,5 +217,75 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	issues, err := st.GetIssues(agent.ID)
 	if err != nil || len(issues) != 2 || issues[0].Severity != model.SeverityCritical || issues[0].PRRepo != "acme/repo" || issues[0].PRNumber != 412 || issues[0].CommitSHA != "abc1234" {
 		t.Fatalf("unexpected issues ordering/PR propagation: %+v err=%v", issues, err)
+	}
+
+	// 6. harbor_update_issue marks fixed + deferred/ignored as dismissed
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_update_issue",
+			"arguments": map[string]any{
+				"updates": []map[string]any{
+					{
+						"issueId": issues[0].ID,
+						"status":  "fixed",
+					},
+					{
+						"filePath":   "z_low.go",
+						"lineNumber": 9,
+						"status":     "deferred",
+					},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_update_issue status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	updatedIssues, err := st.GetIssues(agent.ID)
+	if err != nil {
+		t.Fatalf("GetIssues after update: %v", err)
+	}
+	if updatedIssues[0].Status != model.IssueStatusFixed {
+		t.Fatalf("expected critical issue fixed, got %+v", updatedIssues[0])
+	}
+	if updatedIssues[1].Status != model.IssueStatusDismissed || updatedIssues[1].Resolution != "deferred" {
+		t.Fatalf("expected low issue dismissed/deferred, got %+v", updatedIssues[1])
+	}
+
+	// 7. Defensive sanitization when harbor_raise_issues sends bracket-tagged resolved titles
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      8,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_raise_issues",
+			"arguments": map[string]any{
+				"issues": []map[string]any{
+					{"filePath": "a.js", "lineNumber": 1, "severity": "medium", "title": "[ACCEPTED] Same deletions", "detail": "kept"},
+					{"filePath": "b.js", "lineNumber": 2, "severity": "low", "title": "[DEFERRED] Fiat dashboard", "detail": "ignored for now"},
+					{"filePath": "c.js", "lineNumber": 3, "severity": "low", "title": "[RESOLVED - KEPT] Date order", "detail": "kept"},
+					{"filePath": "d.js", "lineNumber": 4, "severity": "low", "title": "[FIXED] Docs rows", "detail": "fixed"},
+					{"filePath": "e.js", "lineNumber": 5, "severity": "low", "title": "[NO CHANGE NEEDED] Test case", "detail": "informational"},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_raise_issues sanitized status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	sanitized, err := st.GetIssues(agent.ID)
+	if err != nil || len(sanitized) != 5 {
+		t.Fatalf("expected 5 sanitized issues, got %+v err=%v", sanitized, err)
+	}
+	for _, iss := range sanitized {
+		if iss.Status == model.IssueStatusOpen {
+			t.Fatalf("expected sanitized issue not open: %+v", iss)
+		}
+		if strings.HasPrefix(iss.Title, "[") {
+			t.Fatalf("expected bracket prefix stripped from title: %+v", iss)
+		}
 	}
 }

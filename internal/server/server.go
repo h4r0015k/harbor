@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"strings"
@@ -27,14 +28,20 @@ type bashSnapEntry struct {
 }
 
 type Server struct {
-	store      *store.Store
-	broker     *events.Broker
-	term       *terminal.Manager
-	watcher    *watcher.Manager
-	mcpHandler *mcp.Handler
-	bashMu     sync.Mutex
-	bashSnaps  map[string]bashSnapEntry
-	mux        *http.ServeMux
+	store       *store.Store
+	broker      *events.Broker
+	term        *terminal.Manager
+	watcher     *watcher.Manager
+	mcpHandler  *mcp.Handler
+	bashMu      sync.Mutex
+	bashSnaps   map[string]bashSnapEntry
+	deployMu    sync.Mutex
+	deployCache map[string]deployCacheEntry
+	prMu        sync.Mutex
+	prCache     map[string]prCacheEntry
+	deployAPI   deployClient
+	uiFS        fs.FS
+	mux         *http.ServeMux
 }
 
 func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *watcher.Manager) *Server {
@@ -42,12 +49,15 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 		term = terminal.NewManager(terminal.Options{})
 	}
 	s := &Server{
-		store:     st,
-		broker:    broker,
-		term:      term,
-		watcher:   watch,
-		bashSnaps: make(map[string]bashSnapEntry),
-		mux:       http.NewServeMux(),
+		store:       st,
+		broker:      broker,
+		term:        term,
+		watcher:     watch,
+		bashSnaps:   make(map[string]bashSnapEntry),
+		deployCache: make(map[string]deployCacheEntry),
+		prCache:     make(map[string]prCacheEntry),
+		deployAPI:   defaultDeployClient{},
+		mux:         http.NewServeMux(),
 	}
 	s.mcpHandler = mcp.NewHandler(st, broker, watch, s.refreshAgentDiff)
 	s.registerRoutes()
@@ -86,9 +96,16 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("POST /api/agents/{id}/feedback", s.handleSendFeedback)
 	s.mux.HandleFunc("GET /api/agents/{id}/prs", s.handleGetPRs)
+	s.mux.HandleFunc("GET /api/agents/{id}/deployments", s.handleGetDeployments)
+	s.mux.HandleFunc("POST /api/agents/{id}/deployments/dispatch", s.handleDispatchDeployment)
+	s.mux.HandleFunc("POST /api/agents/{id}/deployments/approvals", s.handleReviewDeploymentApproval)
+	s.mux.HandleFunc("POST /api/agents/{id}/deployments/runs/{runId}/rerun", s.handleRerunDeploymentRun)
+	s.mux.HandleFunc("POST /api/agents/{id}/deployments/runs/{runId}/cancel", s.handleCancelDeploymentRun)
+	s.mux.HandleFunc("POST /api/agents/{id}/deployments/runs/{runId}/send-logs", s.handleSendDeploymentFailureLogs)
 	s.mux.HandleFunc("POST /api/hooks/{id}", s.handleHook)
 
 	s.mux.Handle("/mcp/agents/{id}", s.mcpHandler)
+	s.mux.HandleFunc("/", s.handleUI)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +121,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mux.ServeHTTP(w, r)
-	if r.URL.Path != "/api/events" && r.URL.Path != "/api/health" && !strings.HasPrefix(r.URL.Path, "/ws/") {
+	if r.URL.Path != "/api/events" &&
+		r.URL.Path != "/api/health" &&
+		!strings.HasPrefix(r.URL.Path, "/ws/") &&
+		!strings.HasPrefix(r.URL.Path, "/assets/") {
 		log.Printf("%s %s (%s)", r.Method, r.URL.Path, time.Since(start).Round(time.Microsecond))
 	}
 }

@@ -84,6 +84,19 @@ func New(dataPath string) (*Store, error) {
 	}
 	if loaded.Issues != nil {
 		st.snap.Issues = loaded.Issues
+		cleaned := false
+		for agentID, list := range st.snap.Issues {
+			for i, iss := range list {
+				if norm, ok := model.SanitizeRaisedIssue(iss); ok {
+					list[i] = norm
+					cleaned = true
+				}
+			}
+			st.snap.Issues[agentID] = list
+		}
+		if cleaned {
+			_ = st.saveLocked()
+		}
 	}
 	if loaded.PRs != nil {
 		st.snap.PRs = loaded.PRs
@@ -638,12 +651,54 @@ func (s *Store) UpdatePlanStep(agentID, stepID, status string) (model.AgentPlan,
 		return model.AgentPlan{}, ErrNotFound
 	}
 	plan.Steps[sIdx].Status = status
+	if (status == "in_progress" || status == "done") &&
+		(plan.Status == model.PlanStatusDraft || plan.Status == model.PlanStatusApproved) {
+		plan.Status = model.PlanStatusExecuting
+	}
+	if len(plan.Steps) > 0 {
+		allFinished := true
+		anyDone := false
+		for _, st := range plan.Steps {
+			if st.Status == "done" {
+				anyDone = true
+			} else if st.Status != "skipped" {
+				allFinished = false
+				break
+			}
+		}
+		if allFinished && anyDone {
+			plan.Status = model.PlanStatusCompleted
+		} else if plan.Status == model.PlanStatusCompleted && (status == "pending" || status == "in_progress") {
+			plan.Status = model.PlanStatusExecuting
+		}
+	}
 	plan.UpdatedAt = "just now"
 
 	if err := s.saveLocked(); err != nil {
 		return model.AgentPlan{}, err
 	}
 	return clonePlan(*plan), nil
+}
+
+// PromoteDraftPlanToExecuting advances an agent's active draft/approved plan to executing.
+func (s *Store) PromoteDraftPlanToExecuting(agentID string) (model.AgentPlan, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return model.AgentPlan{}, false, ErrNotFound
+	}
+	plan := s.snap.Plans[agentID]
+	if plan == nil || (plan.Status != model.PlanStatusDraft && plan.Status != model.PlanStatusApproved) {
+		return model.AgentPlan{}, false, nil
+	}
+
+	plan.Status = model.PlanStatusExecuting
+	plan.UpdatedAt = "just now"
+	if err := s.saveLocked(); err != nil {
+		return model.AgentPlan{}, false, err
+	}
+	return clonePlan(*plan), true, nil
 }
 
 func (s *Store) GetIssues(agentID string) ([]model.ReviewIssue, error) {
@@ -668,26 +723,31 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 	agent := s.snap.Agents[idx]
 	type prevIssueState struct {
 		status     model.IssueStatus
+		resolution string
 		commentID  int64
 		commentURL string
 	}
 	existingByID := make(map[string]prevIssueState, len(s.snap.Issues[agentID]))
 	existingByKey := make(map[string]prevIssueState, len(s.snap.Issues[agentID]))
 	issueKey := func(iss model.ReviewIssue) string {
-		return fmt.Sprintf("%s|%d|%s|%d|%s", iss.PRRepo, iss.PRNumber, iss.FilePath, iss.LineNumber, strings.ToLower(strings.TrimSpace(iss.Title)))
+		cleanTitle := strings.ToLower(strings.TrimSpace(iss.Title))
+		return fmt.Sprintf("%s|%d|%s|%d|%s", iss.PRRepo, iss.PRNumber, iss.FilePath, iss.LineNumber, cleanTitle)
 	}
 	for _, old := range s.snap.Issues[agentID] {
+		normOld, _ := model.SanitizeRaisedIssue(old)
 		st := prevIssueState{
-			status:     old.Status,
-			commentID:  old.GitHubCommentID,
-			commentURL: old.GitHubCommentURL,
+			status:     normOld.Status,
+			resolution: normOld.Resolution,
+			commentID:  normOld.GitHubCommentID,
+			commentURL: normOld.GitHubCommentURL,
 		}
-		existingByID[old.ID] = st
-		existingByKey[issueKey(old)] = st
+		existingByID[normOld.ID] = st
+		existingByKey[issueKey(normOld)] = st
 	}
 
 	resolved := make([]model.ReviewIssue, 0, len(incoming))
 	for i, iss := range incoming {
+		iss, _ = model.SanitizeRaisedIssue(iss)
 		if strings.TrimSpace(iss.Title) == "" {
 			return nil, fmt.Errorf("%w: issue title is required", ErrInvalidInput)
 		}
@@ -736,10 +796,17 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 			prev, hasPrev = existingByKey[issueKey(iss)]
 		}
 		if hasPrev {
-			if prev.status != model.IssueStatusOpen {
+			if iss.Status == "" {
+				if prev.status != model.IssueStatusOpen && prev.status != "" {
+					iss.Status = prev.status
+				} else {
+					iss.Status = model.IssueStatusOpen
+				}
+			} else if iss.Status == model.IssueStatusOpen && prev.status != model.IssueStatusOpen && prev.status != "" {
 				iss.Status = prev.status
-			} else if iss.Status == "" {
-				iss.Status = model.IssueStatusOpen
+			}
+			if iss.Resolution == "" && iss.Status != model.IssueStatusOpen {
+				iss.Resolution = prev.resolution
 			}
 			if iss.GitHubCommentID == 0 && prev.commentID != 0 {
 				iss.GitHubCommentID = prev.commentID
@@ -802,31 +869,119 @@ func (s *Store) RecordIssuesGitHubComment(agentID string, issueIDs []string, com
 	return cloneIssues(issues), nil
 }
 
-func (s *Store) UpdateIssueStatus(agentID, issueID string, status model.IssueStatus) (model.ReviewIssue, error) {
-	if !model.ValidIssueStatus(status) {
-		return model.ReviewIssue{}, fmt.Errorf("%w: invalid issue status %q", ErrInvalidInput, status)
+func normalizeIssueMatchPath(p string) string {
+	s := strings.TrimSpace(filepath.ToSlash(p))
+	s = strings.TrimPrefix(s, "./")
+	s = strings.TrimPrefix(s, "/")
+	return s
+}
+
+func issuePathsMatch(a, b string) bool {
+	na, nb := normalizeIssueMatchPath(a), normalizeIssueMatchPath(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	return na == nb || strings.HasSuffix(na, "/"+nb) || strings.HasSuffix(nb, "/"+na)
+}
+
+func (s *Store) UpdateIssuesBatch(agentID string, updates []model.IssueUpdateInput) ([]model.ReviewIssue, int, error) {
+	if len(updates) == 0 {
+		return nil, 0, fmt.Errorf("%w: updates cannot be empty", ErrInvalidInput)
+	}
+
+	type parsedUpdate struct {
+		upd        model.IssueUpdateInput
+		status     model.IssueStatus
+		resolution string
+	}
+	parsed := make([]parsedUpdate, 0, len(updates))
+	for _, u := range updates {
+		status, label, ok := model.NormalizeIssueStatus(u.Status)
+		if !ok {
+			return nil, 0, fmt.Errorf("%w: invalid issue status %q", ErrInvalidInput, u.Status)
+		}
+		resLabel := strings.TrimSpace(u.Resolution)
+		if status == model.IssueStatusOpen {
+			resLabel = ""
+		} else if resLabel == "" {
+			resLabel = label
+		}
+		parsed = append(parsed, parsedUpdate{
+			upd:        u,
+			status:     status,
+			resolution: resLabel,
+		})
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.agentIndexLocked(agentID) == -1 {
-		return model.ReviewIssue{}, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
 
 	issues := s.snap.Issues[agentID]
-	iIdx := slices.IndexFunc(issues, func(iss model.ReviewIssue) bool {
-		return iss.ID == issueID
-	})
-	if iIdx == -1 {
-		return model.ReviewIssue{}, ErrNotFound
+	matchedCount := 0
+	for _, item := range parsed {
+		u := item.upd
+		matchIdx := -1
+
+		if id := strings.TrimSpace(u.IssueID); id != "" {
+			for i := range issues {
+				if issues[i].ID == id {
+					matchIdx = i
+					break
+				}
+			}
+		}
+
+		if matchIdx == -1 && strings.TrimSpace(u.FilePath) != "" && u.LineNumber > 0 {
+			for i := range issues {
+				if issuePathsMatch(issues[i].FilePath, u.FilePath) && issues[i].LineNumber == u.LineNumber {
+					matchIdx = i
+					break
+				}
+			}
+		}
+
+		cleanTitle := strings.ToLower(strings.TrimSpace(u.Title))
+		if matchIdx == -1 && strings.TrimSpace(u.FilePath) != "" && cleanTitle != "" {
+			for i := range issues {
+				t := strings.ToLower(strings.TrimSpace(issues[i].Title))
+				if issuePathsMatch(issues[i].FilePath, u.FilePath) && (t == cleanTitle || strings.Contains(t, cleanTitle) || strings.Contains(cleanTitle, t)) {
+					matchIdx = i
+					break
+				}
+			}
+		}
+
+		if matchIdx == -1 && cleanTitle != "" {
+			for i := range issues {
+				t := strings.ToLower(strings.TrimSpace(issues[i].Title))
+				if t == cleanTitle || strings.Contains(t, cleanTitle) || strings.Contains(cleanTitle, t) {
+					matchIdx = i
+					break
+				}
+			}
+		}
+
+		if matchIdx == -1 {
+			continue
+		}
+
+		issues[matchIdx].Status = item.status
+		issues[matchIdx].Resolution = item.resolution
+		matchedCount++
 	}
-	issues[iIdx].Status = status
+
+	if matchedCount == 0 {
+		return nil, 0, fmt.Errorf("%w: no matching issues found", ErrNotFound)
+	}
 
 	if err := s.saveLocked(); err != nil {
-		return model.ReviewIssue{}, err
+		return nil, 0, err
 	}
-	return issues[iIdx], nil
+	return cloneIssues(issues), matchedCount, nil
 }
 
 func (s *Store) GetPRs(agentID string) ([]model.PullRequest, error) {
