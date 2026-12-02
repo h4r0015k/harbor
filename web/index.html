@@ -6,7 +6,7 @@
     <title>Harbor — Local Workbench for Claude Code</title>
     <meta
       name="description"
-      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review findings, and post inline GitHub PR reviews from one daemon."
+      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve review findings, track live GitHub PRs, and manage deployments from one daemon."
     />
     <meta name="robots" content="index, follow" />
     <meta name="author" content="Nikhil Sahani" />
@@ -20,7 +20,7 @@
     <meta property="og:title" content="Harbor — Local Workbench for Claude Code" />
     <meta
       property="og:description"
-      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review findings, and post inline GitHub PR reviews from one daemon."
+      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve review findings, track live GitHub PRs, and manage deployments from one daemon."
     />
     <meta property="og:url" content="https://nikhilsahani.com/harbor/" />
     <meta property="og:image" content="https://nikhilsahani.com/harbor/og-image.png" />
@@ -36,7 +36,7 @@
     <meta name="twitter:title" content="Harbor — Local Workbench for Claude Code" />
     <meta
       name="twitter:description"
-      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review findings, and post inline GitHub PR reviews from one daemon."
+      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve review findings, track live GitHub PRs, and manage deployments from one daemon."
     />
     <meta name="twitter:image" content="https://nikhilsahani.com/harbor/og-image.png" />
 
@@ -53,7 +53,7 @@
         "name": "Harbor",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Linux",
-        "description": "Local workbench for Claude Code: review versioned plans with step diffs, catch off-plan edits in real time, triage severity-ranked findings, and post inline GitHub PR reviews.",
+        "description": "Local workbench for Claude Code: review versioned plans with step diffs, catch off-plan edits in real time, resolve ranked findings, track live GitHub PRs, and trigger deployments.",
         "url": "https://nikhilsahani.com/harbor/",
         "codeRepository": "https://github.com/h4r0015k/harbor",
         "author": {
@@ -133,14 +133,14 @@
       <main class="sr-only">
         <h1>Harbor — Local Workbench for Claude Code</h1>
         <p>
-          Local workbench for Claude Code. Inspect versioned plans, watch live diffs, triage review
-          findings, and post inline GitHub PR reviews from one daemon.
+          Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve
+          findings, track live GitHub PRs, and manage deployments from one daemon.
         </p>
         <ul>
           <li><strong>Versioned Plans &amp; Gates:</strong> Compare v1 → v2 plan diffs, edit or skip steps inline, and settle open decisions before execution.</li>
           <li><strong>Live Diff &amp; Scope Guard:</strong> Watch working and branch diffs via fsnotify, flag off-plan file edits, and queue line notes into Claude&apos;s PTY.</li>
-          <li><strong>Severity Triage &amp; PR Bridge:</strong> Review findings from CRITICAL to LOW and publish inline GitHub PR review comments via gh.</li>
-          <li><strong>Local-First Daemon:</strong> Single Go daemon (127.0.0.1:7777) paired with a SolidJS + xterm.js UI and ~/.harbor/state.json persistence.</li>
+          <li><strong>Issues &amp; Live GitHub PRs:</strong> Track resolved/deferred findings via harbor_update_issue, link pushed branch PRs automatically, and post inline comments via gh.</li>
+          <li><strong>GitHub Deployments &amp; Gates:</strong> Trigger workflows from an in-pane composer, approve protected environment gates, and send failed run logs to Claude.</li>
         </ul>
         <p>
           <a href="https://github.com/h4r0015k/harbor">github.com/h4r0015k/harbor</a>

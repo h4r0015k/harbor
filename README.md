@@ -2,7 +2,7 @@
 
 **Steer Claude Code without flying blind.**
 
-Local workbench for running multiple Claude Code sessions in parallel—review versioned plans with step diffs, track real-time working and branch diffs with off-plan alerts, triage security and correctness findings, and post inline GitHub PR reviews from one local Go daemon.
+Local workbench for running multiple Claude Code sessions in parallel—review versioned plans with step diffs, track real-time working and branch diffs with off-plan alerts, triage and resolve findings onto live GitHub PRs, and trigger or approve deployments from one local Go binary.
 
 **Live preview & hosted SPA:** [https://nikhilsahani.com/harbor/](https://nikhilsahani.com/harbor/)
 
@@ -33,10 +33,16 @@ Local workbench for running multiple Claude Code sessions in parallel—review v
 
 ### 3. Issues & GitHub PR Bridge
 - Findings raised via `harbor_raise_issues` are grouped by severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) with repo-relative locations, inline code suggestions, and per-issue instructions.
+- Agents update fixed, deferred, ignored, or accepted findings via `harbor_update_issue` so resolved items move cleanly to **Resolved** with a clear status pill.
 - Single `Fix` or batch `Fix Selected` opens an editable prompt preview before injecting work into the terminal.
-- Linked GitHub PRs surface CI check status and unresolved review threads; click `Send to Agent` on a teammate's comment or post inline/batch review comments directly via `gh`.
+- Linked GitHub PRs auto-refresh via `gh` when branches are pushed or PRs are opened, surfacing CI checks and unresolved review threads for `Send to Agent` or inline/batch comments.
 
-### 4. Multi-Session Workbench
+### 4. Deployments & Gates
+- View active GitHub environments, pending protection gates, and the latest workflow runs scoped to repositories touched by the session.
+- Approve or reject pending environment deployments directly from the Deploy tab, or trigger workflows/deployments from an in-pane composer with ref comparison and input schemas.
+- Re-run, cancel, or send failed deployment log excerpts straight to Claude for root-cause investigation.
+
+### 5. Multi-Session Workbench
 - Browse local directories in the **New Session** modal with git repo, worktree, branch, and protected-branch detection plus selectable Start Mode (`Ask`, `Plan`, `Auto-edit`).
 - Switch between active sessions without killing running terminals (per-agent PTY scrollback + Claude `--resume` session ID persistence).
 - Toggle **Multi** view to keep one primary session on top with up to 3 docked agent terminals side by side.
@@ -49,9 +55,23 @@ Local workbench for running multiple Claude Code sessions in parallel—review v
 - **Go** (`go` 1.24+ / module targets `go 1.27`)
 - **Claude Code CLI** (`claude` in `PATH`)
 - **Optional:** **GitHub CLI** (`gh`, authenticated) for PR checks, threads, and posting inline review comments
-- **Optional:** **Node.js & npm** (only required if running the frontend dev server locally instead of connecting the hosted SPA)
+- **Optional:** **Node.js & npm** (only required if building the embedded UI binary or running the local frontend dev server)
 
-### Option A — Hosted UI + Local Daemon (fastest)
+### Option A — Single Binary (Go serves embedded UI)
+
+Build the SolidJS bundle and embed it directly into the `./harbor` binary:
+
+```bash
+git clone https://github.com/h4r0015k/harbor.git
+cd harbor
+cd web && npm install && cd ..
+make build
+./harbor
+```
+
+Then open **`http://127.0.0.1:7777`**.
+
+### Option B — Hosted UI + Local Daemon (no npm install)
 
 No frontend build or `npm install` required:
 
@@ -63,7 +83,7 @@ go run ./cmd/harbor
 
 Then open **[https://nikhilsahani.com/harbor/](https://nikhilsahani.com/harbor/)** and click **Connect local** (`127.0.0.1:7777` + Private Network Access CORS is already allowed by default).
 
-### Option B — Full Local Dev (`:7777` + `:5173`)
+### Option C — Full Local Dev (`:7777` + `:5173`)
 
 Terminal 1 (Go backend):
 
@@ -90,7 +110,7 @@ Open `http://127.0.0.1:5173`.
 ```mermaid
 flowchart LR
   Claude["Claude Code CLI<br/>PTY + Hooks + MCP"] <-->|"WebSocket I/O · HTTP Hooks · /mcp/agents/:id"| Daemon["Harbor Go Daemon<br/>127.0.0.1:7777 · fsnotify · ~/.harbor/state.json"]
-  Daemon <-->|"REST · SSE /api/events · WS /ws/agents/:id/terminal"| UI["SolidJS + xterm.js UI<br/>localhost:5173 or nikhilsahani.com/harbor"]
+  Daemon <-->|"REST · SSE /api/events · WS /ws/agents/:id/terminal"| UI["SolidJS + xterm.js UI<br/>embedded on 127.0.0.1:7777 or nikhilsahani.com/harbor"]
 ```
 
 Harbor writes session-scoped MCP/hook configuration for each spawned agent automatically (no manual edits to your global Claude config):
@@ -100,6 +120,7 @@ Harbor writes session-scoped MCP/hook configuration for each spawned agent autom
 | `harbor_submit_plan` | Publish or revise a versioned plan (`questions`, `risks`, `steps`, `files`). |
 | `harbor_update_plan_step` | Report step execution status (`pending`, `in_progress`, `done`, `skipped`). |
 | `harbor_raise_issues` | Post severity-ranked findings (`critical`–`low`) and optional PR metadata. |
+| `harbor_update_issue` | Mark findings as `fixed`, `dismissed` (`deferred` / `ignored` / `accepted`), or `open`. |
 | `harbor_report_changes` | Register worktrees or files modified outside standard Edit/Write hooks (e.g. Bash). |
 | `harbor_set_status` | Update the agent's live sidebar status (`working`, `needs_attention`, `idle`). |
 
@@ -115,6 +136,7 @@ Harbor writes session-scoped MCP/hook configuration for each spawned agent autom
 | `-data` | `~/.harbor/state.json` | JSON persistence path (pass `""` for in-memory only). |
 | `-cmd` | `claude` | Command spawned inside each agent PTY (`claude`, `bash`, etc.). |
 | `-demo` | `false` | Seed sample sessions, plans, diffs, and issues when state is empty. |
+| `-ui-dir` | `""` | Optional directory of built web UI assets (overrides embedded UI). |
 
 Environment variables:
 
@@ -136,6 +158,7 @@ Press `?` anywhere outside an input to open **Shortcuts & Appearance** (theme + 
 | Global | `[` / `Alt+[` | Toggle sessions sidebar |
 | Global | `]` / `Alt+]` | Toggle review panel |
 | Global | `Ctrl+\` | Cycle review panel width (`Std` / `Wide` / `Full`) |
+| Global | `Alt+1–5` | Switch review tab (`Plan`, `Changes`, `Issues`, `PR`, `Deploy`) |
 | Global | `Alt+M` | Toggle multi-agent terminal dock |
 | Global | `Alt+T` | Cycle color theme (`Obsidian` / `Paper`) |
 | Global | `?` | Open Shortcuts & Appearance modal |
@@ -145,6 +168,8 @@ Press `?` anywhere outside an input to open **Shortcuts & Appearance** (theme + 
 | Changes tab | `v` / `n` / `\` | Toggle viewed / jump next unreviewed / toggle file rail |
 | Issues tab | `j` / `k` / `x` | Navigate findings / toggle selection |
 | Issues tab | `n` / `d` / `p` | Add instruction / dismiss / compose inline PR comment |
+| PR tab | `r` | Refresh live GitHub pull requests |
+| Deploy tab | `j` / `k` / `d` / `r` | Navigate recent runs / new deployment / refresh GitHub deployments |
 
 ---
 
@@ -172,7 +197,6 @@ VITE_HOSTED=1 VITE_BASE=/harbor/ npm run build
 ```
 
 ### Roadmap
-- Single-binary distribution (`//go:embed web/dist`) so `harbor` serves the UI directly on `127.0.0.1:7777`
 - Automatic `git worktree add` creation on session spawn and cleanup on archive
 - Dedicated one-click code review endpoint (`POST /api/agents/:id/review`)
 - Command palette (`Ctrl+K`) and teammate PR checkout for co-review

@@ -30,7 +30,7 @@ import {
 } from './Icons';
 import { type MobileWorkbenchPane, Workbench } from './Workbench';
 
-type ScenarioId = 'plan' | 'changes' | 'issues' | 'spawn';
+type ScenarioId = 'plan' | 'changes' | 'issues' | 'deploy' | 'spawn';
 
 const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
   {
@@ -46,7 +46,12 @@ const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
   {
     id: 'issues',
     label: 'Issues & PR',
-    hint: 'Triage ranked findings with inline instructions, dispatch fixes, or switch to PR to review checks and comment threads.',
+    hint: 'Triage ranked findings, inspect fixed/deferred statuses, or switch to PR for live CI checks and inline review threads.',
+  },
+  {
+    id: 'deploy',
+    label: 'Deploy & Gates',
+    hint: 'Approve a pending production gate, open the in-pane deploy composer, or send failed run logs straight to Claude.',
   },
   {
     id: 'spawn',
@@ -62,18 +67,19 @@ const MOBILE_PANES: { id: MobileWorkbenchPane; label: string }[] = [
 ];
 
 const ARCH_NODES = [
-  { title: 'Claude Code (PTY + MCP)', meta: 'harbor_submit_plan · review hooks' },
-  { title: 'Harbor Go Daemon', meta: '127.0.0.1:7777 · fsnotify · state.json' },
+  { title: 'Claude Code (PTY + MCP)', meta: 'harbor_submit_plan · harbor_update_issue' },
+  { title: 'Harbor Go Binary', meta: '127.0.0.1:7777 · embedded UI · fsnotify · gh' },
   { title: 'Browser Workbench', meta: 'SolidJS · xterm.js · ws stream' },
 ];
 
-const DAEMON_QUICKSTART = `git clone https://github.com/h4r0015k/harbor.git
+const SINGLE_BINARY_QUICKSTART = `git clone https://github.com/h4r0015k/harbor.git
+cd harbor
+(cd web && npm install) && make build
+./harbor`;
+
+const DAEMON_ONLY_QUICKSTART = `git clone https://github.com/h4r0015k/harbor.git
 cd harbor
 go run ./cmd/harbor`;
-
-const WEB_QUICKSTART = `cd harbor/web
-npm install
-npm run dev`;
 
 function Code(props: { children: string }) {
   return (
@@ -106,6 +112,7 @@ export function HostedLanding() {
     const tab = reviewTab();
     if (tab === 'local') return 'changes';
     if (tab === 'issues' || tab === 'pr') return 'issues';
+    if (tab === 'deploy') return 'deploy';
     return 'plan';
   });
 
@@ -146,6 +153,11 @@ export function HostedLanding() {
       setMobilePane('review');
     } else if (id === 'issues') {
       setReviewTab('issues');
+      setTerminalLayout('single');
+      setNewAgentModalOpen(false);
+      setMobilePane('review');
+    } else if (id === 'deploy') {
+      setReviewTab('deploy');
       setTerminalLayout('single');
       setNewAgentModalOpen(false);
       setMobilePane('review');
@@ -292,7 +304,8 @@ export function HostedLanding() {
                     <Show when={connectError()}>
                       {(err) => (
                         <div class="text-2xs text-warn">
-                          {err()} Start it with <Code>go run ./cmd/harbor</Code>.
+                          {err()} Start it with <Code>./harbor</Code> or{' '}
+                          <Code>go run ./cmd/harbor</Code>.
                         </div>
                       )}
                     </Show>
@@ -329,8 +342,8 @@ export function HostedLanding() {
             </h1>
             <p class="mt-1.5 max-w-[62ch] text-md text-fg-muted">
               Inspect versioned plans before edits land, catch off-plan diffs in
-              real time, triage findings, and post inline GitHub PR reviews —
-              all from one local daemon.
+              real time, resolve findings onto live GitHub PRs, and ship or
+              approve deployments — all from one local daemon.
             </p>
           </div>
 
@@ -520,30 +533,31 @@ export function HostedLanding() {
 
             <div class="border-b md:border-b-0 md:border-r border-border p-5">
               <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                03 · Severity Triage → GitHub PR
+                03 · Issues &amp; Live GitHub PRs
               </div>
               <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                From findings to fixes or inline PR comments
+                Triage findings, track resolutions &amp; PR threads
               </h3>
               <p class="text-sm leading-relaxed text-fg-muted">
-                Findings from <Code>CRITICAL</Code> to <Code>LOW</Code> support
-                per-issue instructions, batch fix dispatch, or publishing inline
-                review comments onto an open GitHub PR via <Code>gh</Code>.
+                Rank findings from <Code>CRITICAL</Code> to <Code>LOW</Code>,
+                mark fixed or deferred items resolved via{' '}
+                <Code>harbor_update_issue</Code>, auto-link pushed branch PRs,
+                and post inline comments via <Code>gh</Code>.
               </p>
             </div>
 
             <div class="p-5">
               <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                04 · Local-First Daemon
+                04 · GitHub Deployments &amp; Gates
               </div>
               <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Single Go binary, zero database
+                Dispatch workflows, approve gates &amp; debug runs
               </h3>
               <p class="text-sm leading-relaxed text-fg-muted">
-                Powered by <Code>coder/websocket</Code>, <Code>creack/pty</Code>
-                , and <Code>fsnotify</Code> on <Code>127.0.0.1:7777</Code> with
-                a SolidJS + xterm.js UI. Session state persists in{' '}
-                <Code>~/.harbor/state.json</Code>.
+                Inspect active environments for touched repos, approve or reject
+                pending protection gates, trigger workflows from an in-pane
+                composer, and send failed run logs to Claude on{' '}
+                <Code>127.0.0.1:7777</Code>.
               </p>
             </div>
           </div>
@@ -586,54 +600,67 @@ export function HostedLanding() {
               Quick Start
             </h2>
             <span class="text-xs text-fg-subtle">
-              Connect this hosted page or run the UI locally
+              One Go binary with embedded UI, or connect this hosted page to a
+              local daemon
             </span>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div class="overflow-hidden rounded-lg border border-border bg-canvas">
               <div class="flex items-center justify-between border-b border-border bg-surface px-3.5 py-2 text-xs font-semibold text-fg">
-                <span>1. Start the local daemon</span>
+                <span>1. Single binary (API + embedded UI)</span>
                 <button
                   type="button"
-                  onClick={() => copyText('qs-daemon', DAEMON_QUICKSTART)}
+                  onClick={() =>
+                    copyText('qs-single', SINGLE_BINARY_QUICKSTART)
+                  }
+                  class="rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-normal text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+                >
+                  {copiedKey() === 'qs-single' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <div class="p-3.5">
+                <pre class="m-0 overflow-x-auto font-mono-code text-xs leading-relaxed text-fg-muted">
+                  {SINGLE_BINARY_QUICKSTART}
+                </pre>
+                <p class="mt-2.5 text-xs text-fg-muted">
+                  Serves both API and UI on <Code>http://127.0.0.1:7777</Code> —
+                  no separate frontend server.
+                </p>
+              </div>
+            </div>
+
+            <div class="overflow-hidden rounded-lg border border-border bg-canvas">
+              <div class="flex items-center justify-between border-b border-border bg-surface px-3.5 py-2 text-xs font-semibold text-fg">
+                <span>2. Or daemon only + hosted UI (no Node.js)</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText('qs-daemon', DAEMON_ONLY_QUICKSTART)
+                  }
                   class="rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-normal text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
                 >
                   {copiedKey() === 'qs-daemon' ? 'Copied' : 'Copy'}
                 </button>
               </div>
-              <pre class="m-0 overflow-x-auto p-3.5 font-mono-code text-xs leading-relaxed text-fg-muted">
-                {DAEMON_QUICKSTART}
-              </pre>
-            </div>
-
-            <div class="overflow-hidden rounded-lg border border-border bg-canvas">
-              <div class="flex items-center justify-between border-b border-border bg-surface px-3.5 py-2 text-xs font-semibold text-fg">
-                <span>2. Connect from this page — or run locally</span>
-                <button
-                  type="button"
-                  onClick={() => copyText('qs-web', WEB_QUICKSTART)}
-                  class="rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-normal text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
-                >
-                  {copiedKey() === 'qs-web' ? 'Copied' : 'Copy'}
-                </button>
-              </div>
               <div class="p-3.5">
-                <p class="mb-2 text-xs text-fg-muted">
-                  Click <strong class="text-fg">Connect local</strong> in the
-                  top bar to attach directly to <Code>127.0.0.1:7777</Code>, or
-                  launch the dev server:
-                </p>
                 <pre class="m-0 overflow-x-auto font-mono-code text-xs leading-relaxed text-fg-muted">
-                  {WEB_QUICKSTART}
+                  {DAEMON_ONLY_QUICKSTART}
                 </pre>
+                <p class="mt-2.5 text-xs text-fg-muted">
+                  Click <strong class="text-fg">Connect local</strong> in the
+                  top bar to attach this hosted UI to{' '}
+                  <Code>127.0.0.1:7777</Code>.
+                </p>
               </div>
             </div>
           </div>
 
           <p class="mt-2.5 text-xs text-fg-subtle">
-            Requires Go, Node.js, Claude Code CLI (<Code>claude</Code>), and
-            optionally GitHub CLI (<Code>gh</Code>) for PR review comments.
+            Requires Go, Claude Code CLI (<Code>claude</Code>), Node.js (only
+            when building the embedded UI binary), and optionally GitHub CLI (
+            <Code>gh</Code>) for live PRs, inline review comments, and
+            deployments.
           </p>
         </section>
 
