@@ -19,7 +19,6 @@ import (
 	"harbor/internal/git"
 	"harbor/internal/github"
 	"harbor/internal/model"
-	"harbor/internal/terminal"
 )
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +57,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
+			if ev.ID > 0 {
+				_, _ = fmt.Fprintf(w, "event: %s\nid: %d\ndata: %s\n\n", ev.Type, ev.ID, data)
+			} else {
+				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
+			}
 			if err := rc.Flush(); err != nil {
 				return
 			}
@@ -307,6 +310,35 @@ func (s *Server) handleGetSingleFileDiff(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	writeError(w, http.StatusNotFound, "diff file not found")
+}
+
+func (s *Server) handleDiscardDiffFile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in struct {
+		TargetID string `json:"targetId"`
+		FilePath string `json:"filePath"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(in.FilePath) == "" {
+		writeError(w, http.StatusBadRequest, "filePath is required")
+		return
+	}
+
+	agent, ok := s.store.GetAgent(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found")
+		return
+	}
+
+	if err := git.DiscardAgentFileChange(r.Context(), agent, in.TargetID, in.FilePath); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.refreshAgentDiff(id)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleGetIssues(w http.ResponseWriter, r *http.Request) {
@@ -970,6 +1002,141 @@ func promptRequestsReview(prompt string) bool {
 	return false
 }
 
+func readTranscriptContextUsage(path string) (tokens int, percent int, ok bool) {
+	p := model.ExpandHome(path)
+	if strings.TrimSpace(p) == "" {
+		return 0, 0, false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer func() { _ = f.Close() }()
+
+	const tailBytes = 64 * 1024
+	if info, statErr := f.Stat(); statErr == nil && info.Size() > tailBytes {
+		_, _ = f.Seek(info.Size()-tailBytes, io.SeekStart)
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil || len(raw) == 0 {
+		return 0, 0, false
+	}
+
+	type tokenUsage struct {
+		InputTokens              int `json:"input_tokens"`
+		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	}
+	lines := bytes.Split(raw, []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := bytes.TrimSpace(lines[i])
+		if len(line) == 0 || !bytes.Contains(line, []byte("input_tokens")) {
+			continue
+		}
+		var entry struct {
+			Usage   *tokenUsage `json:"usage"`
+			Message *struct {
+				Usage *tokenUsage `json:"usage"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
+		}
+		u := entry.Usage
+		if u == nil && entry.Message != nil {
+			u = entry.Message.Usage
+		}
+		if u == nil {
+			continue
+		}
+		total := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+		if total <= 0 {
+			continue
+		}
+		pct := (total * 100) / 200000
+		if pct > 100 {
+			pct = 100
+		}
+		if pct < 1 {
+			pct = 1
+		}
+		return total, pct, true
+	}
+	return 0, 0, false
+}
+
+func formatPreCompactReminder(plan *model.AgentPlan, issues []model.ReviewIssue) string {
+	var parts []string
+	if plan != nil {
+		var rem []string
+		for _, st := range plan.Steps {
+			if st.Status == "pending" || st.Status == "in_progress" {
+				rem = append(rem, st.ID+":"+st.Title)
+				if len(rem) >= 10 {
+					break
+				}
+			}
+		}
+		if len(rem) > 0 {
+			parts = append(parts, fmt.Sprintf("Plan v%d remaining steps [%s] (update with harbor_update_plan_step)", plan.Version, strings.Join(rem, ", ")))
+		}
+	}
+	var openIDs []string
+	for _, iss := range issues {
+		if iss.Status == model.IssueStatusOpen {
+			openIDs = append(openIDs, iss.ID)
+			if len(openIDs) >= 10 {
+				break
+			}
+		}
+	}
+	if len(openIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("Open Harbor issue IDs: %s (mark resolved via harbor_update_issue)", strings.Join(openIDs, ", ")))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "HARBOR STATE PRESERVED ACROSS COMPACTION: " + strings.Join(parts, ". ")
+}
+
+func isReadOnlyBashCommand(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if strings.ContainsAny(trimmed, ";|&><`\n") || strings.Contains(trimmed, "$(") {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{
+		"git status",
+		"git diff",
+		"git log",
+		"git branch",
+		"git show",
+		"git rev-parse",
+		"gh pr view",
+		"gh pr diff",
+		"gh pr list",
+		"gh run view",
+		"gh run list",
+		"ls ",
+		"cat ",
+		"head ",
+		"tail ",
+		"pwd",
+		"rg ",
+		"grep ",
+		"find ",
+		"wc ",
+	} {
+		if lower == strings.TrimSpace(prefix) || strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in model.HookEventInput
@@ -1018,13 +1185,19 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	switch eventName {
 	case "PreToolUse":
 		if strings.EqualFold(in.ToolName, "Bash") {
-			snaps := git.SnapshotWorkspaceDirty(r.Context(), hookCwd, extraRoots)
-			s.saveBashSnapshot(snapKey, bashSnapEntry{
-				rootDir:    hookCwd,
-				extraRoots: extraRoots,
-				repos:      snaps,
-				at:         time.Now(),
-			})
+			var bashArgs struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(in.ToolInput, &bashArgs)
+			if !isReadOnlyBashCommand(bashArgs.Command) {
+				snaps := git.SnapshotWorkspaceDirty(r.Context(), hookCwd, extraRoots)
+				s.saveBashSnapshot(snapKey, bashSnapEntry{
+					rootDir:    hookCwd,
+					extraRoots: extraRoots,
+					repos:      snaps,
+					at:         time.Now(),
+				})
+			}
 		}
 
 	case "PostToolUse":
@@ -1176,6 +1349,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if sid := strings.TrimSpace(in.SessionID); sid != "" && eventName != "SessionStart" && sid != prevSessionID {
 		update.ClaudeSessionID = &sid
 	}
+	if in.TranscriptPath != "" && (eventName == "Stop" || eventName == "PostToolUse" || eventName == "PreCompact") {
+		if totalTok, pct, ok := readTranscriptContextUsage(in.TranscriptPath); ok {
+			update.ContextTokens = &totalTok
+			update.ContextPercent = &pct
+		}
+	}
 
 	agent, err := s.store.UpdateAgent(id, update)
 	if err != nil {
@@ -1183,7 +1362,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	statusChanged := agent.Status != prevStatus || agent.StatusDetail != prevDetail || agent.ClaudeSessionID != prevSessionID
+	statusChanged := agent.Status != prevStatus || agent.StatusDetail != prevDetail || agent.ClaudeSessionID != prevSessionID || agent.ContextPercent != curAgent.ContextPercent
 	if touchUpdated || targetAdded || statusChanged {
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",
@@ -1209,12 +1388,21 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("claude") == "1" {
 		switch {
 		case eventName == "SessionStart":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"hookSpecificOutput": map[string]any{
-					"hookEventName":     "SessionStart",
-					"additionalContext": terminal.HarborSystemPrompt,
-				},
-			})
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		case eventName == "PreCompact":
+			plan, _ := s.store.GetPlan(id)
+			issues, _ := s.store.GetIssues(id)
+			if rem := formatPreCompactReminder(plan, issues); rem != "" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"hookSpecificOutput": map[string]any{
+						"hookEventName":     "PreCompact",
+						"additionalContext": rem,
+					},
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		case eventName == "UserPromptSubmit" && promptRequestsReview(in.Prompt):
 			log.Printf("hook agent=%s event=UserPromptSubmit injectedReviewHint=true", id)

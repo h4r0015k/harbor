@@ -32,6 +32,7 @@ type Options struct {
 type Session struct {
 	mu               sync.Mutex
 	agentID          string
+	isClaude         bool
 	cmd              *exec.Cmd
 	ptmx             *os.File
 	ring             *ringBuffer
@@ -248,8 +249,13 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidCwd, agent.Cwd)
 	}
 
-	args := buildCommandArgs(m.opts.Command, m.opts.HarborURL, agent, includeInitialPrompt)
-	cmd := exec.Command(m.opts.Command, args...)
+	cmdName := strings.TrimSpace(agent.Command)
+	if cmdName == "" {
+		cmdName = m.opts.Command
+	}
+
+	args := buildCommandArgs(cmdName, m.opts.HarborURL, agent, includeInitialPrompt)
+	cmd := exec.Command(cmdName, args...)
 	cmd.Dir = cwd
 	cmd.Env = append(
 		os.Environ(),
@@ -262,13 +268,14 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 120})
 	if err != nil {
 		releaseGate()
-		return nil, fmt.Errorf("start pty %q: %w", m.opts.Command, err)
+		return nil, fmt.Errorf("start pty %q: %w", cmdName, err)
 	}
 
 	sess := &Session{
-		agentID: agent.ID,
-		cmd:     cmd,
-		ptmx:    ptmx,
+		agentID:  agent.ID,
+		isClaude: filepath.Base(cmdName) == "claude",
+		cmd:      cmd,
+		ptmx:     ptmx,
 		ring:    newRingBuffer(defaultScrollbackBytes),
 		subs:    make(map[chan []byte]struct{}),
 		done:    make(chan struct{}),
@@ -338,11 +345,12 @@ func (m *Manager) SubmitPrompt(agentID, prompt string) error {
 
 	m.mu.Lock()
 	sess := m.sessions[agentID]
-	isClaude := filepath.Base(m.opts.Command) == "claude"
+	defaultClaude := filepath.Base(m.opts.Command) == "claude"
 	m.mu.Unlock()
 	if sess == nil {
 		return ErrSessionNotRunning
 	}
+	isClaude := sess.isClaude || defaultClaude
 
 	payload := []byte(body)
 	if isClaude {
@@ -358,6 +366,14 @@ func (m *Manager) SubmitPrompt(agentID, prompt string) error {
 
 func (m *Manager) Restart(agent model.Agent) (*Session, error) {
 	m.CloseSession(agent.ID)
+	return m.Ensure(agent)
+}
+
+func (m *Manager) RestartWithPrompt(agent model.Agent) (*Session, error) {
+	m.CloseSession(agent.ID)
+	m.mu.Lock()
+	m.initialPromptSent[agent.ID] = false
+	m.mu.Unlock()
 	return m.Ensure(agent)
 }
 
@@ -416,6 +432,9 @@ func buildCommandArgs(cmdName, harborURL string, agent model.Agent, includeIniti
 		if mcpPath != "" || settingsPath != "" {
 			args = append(args, "--append-system-prompt", HarborSystemPrompt)
 		}
+	}
+	if modelName := strings.TrimSpace(agent.Model); modelName != "" {
+		args = append(args, "--model", modelName)
 	}
 	if sid := strings.TrimSpace(agent.ClaudeSessionID); sid != "" {
 		args = append(args, "--resume", sid)

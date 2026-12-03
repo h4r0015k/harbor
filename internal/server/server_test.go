@@ -774,7 +774,7 @@ func TestValidationAndClaudeHookPayloads(t *testing.T) {
 		t.Fatalf("unexpected hook result: %+v", updated)
 	}
 
-	// ?claude=1 SessionStart returns Harbor system context.
+	// ?claude=1 SessionStart returns empty JSON (system prompt is already passed via --append-system-prompt).
 	ssRec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agent.ID+"?claude=1", map[string]string{
 		"hook_event_name": "SessionStart",
 	})
@@ -790,8 +790,8 @@ func TestValidationAndClaudeHookPayloads(t *testing.T) {
 	if err := json.Unmarshal(ssRec.Body.Bytes(), &ssBody); err != nil {
 		t.Fatalf("unmarshal SessionStart: %v", err)
 	}
-	if ssBody.HookSpecificOutput.HookEventName != "SessionStart" || !strings.Contains(ssBody.HookSpecificOutput.AdditionalContext, "mcp__harbor__harbor_submit_plan") {
-		t.Fatalf("unexpected SessionStart hookSpecificOutput: %+v", ssBody)
+	if ssBody.HookSpecificOutput.AdditionalContext != "" {
+		t.Fatalf("expected empty additionalContext on SessionStart, got %+v", ssBody)
 	}
 
 	// ?claude=1 UserPromptSubmit requesting a plan returns plan reminder context.
@@ -1318,5 +1318,54 @@ func TestCORSAndPrivateNetworkAccess(t *testing.T) {
 	}
 	if !foundWS {
 		t.Fatalf("expected preview.example.dev in wsOriginPatterns(), got %v", patterns)
+	}
+}
+
+func TestServerAuthTokenGate(t *testing.T) {
+	st, err := store.New("")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	srv := New(st, events.NewBroker(), nil, nil)
+	srv.SetAuthToken("secret-token-123")
+
+	// /api/health remains open
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected /api/health 200 without token, got %d", rec.Code)
+	}
+
+	// /api/agents requires bearer or query token
+	req = httptest.NewRequest(http.MethodGet, "/api/agents", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected /api/agents 401 without token, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/agents", nil)
+	req.Header.Set("Authorization", "Bearer secret-token-123")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected /api/agents 200 with bearer token, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/agents?token=secret-token-123", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected /api/agents 200 with query token, got %d", rec.Code)
+	}
+
+	// /api/hooks allows loopback without bearer token
+	req = httptest.NewRequest(http.MethodPost, "/api/hooks/missing-agent", strings.NewReader(`{}`))
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized {
+		t.Fatalf("expected loopback hook request not to return 401")
 	}
 }

@@ -1420,3 +1420,92 @@ func parseHunkRange(part string) (int, int) {
 	start, _ := strconv.Atoi(part)
 	return start, 1
 }
+
+func DiscardFileChange(ctx context.Context, repoRoot, relPath string) error {
+	cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
+	relSlash := filepath.ToSlash(strings.TrimSpace(relPath))
+	if relSlash == "" || filepath.IsAbs(relPath) || strings.HasPrefix(relSlash, "/") {
+		return fmt.Errorf("invalid relative path %q", relPath)
+	}
+	cleanRel := filepath.Clean(filepath.FromSlash(relSlash))
+	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path escapes repository: %q", relPath)
+	}
+	absPath := filepath.Join(cleanRoot, cleanRel)
+	relCheck, err := filepath.Rel(cleanRoot, absPath)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path escapes repository: %q", relPath)
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
+	defer cancel()
+
+	gitPath := filepath.ToSlash(cleanRel)
+	if _, err := execGit(cmdCtx, cleanRoot, "ls-files", "--error-unmatch", "--", gitPath); err != nil {
+		// Not tracked in index -> check untracked working file
+		if out, uErr := execGit(cmdCtx, cleanRoot, "ls-files", "--others", "--exclude-standard", "--", gitPath); uErr != nil || strings.TrimSpace(out) == "" {
+			return fmt.Errorf("file has no tracked or untracked changes to discard")
+		}
+		if rmErr := os.Remove(absPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			return rmErr
+		}
+		return nil
+	}
+
+	if _, err := execGit(cmdCtx, cleanRoot, "checkout", "HEAD", "--", gitPath); err != nil {
+		if _, fbErr := execGit(cmdCtx, cleanRoot, "checkout", "--", gitPath); fbErr != nil {
+			return fbErr
+		}
+	}
+	return nil
+}
+
+func DiscardAgentFileChange(ctx context.Context, agent model.Agent, targetID, reqPath string) error {
+	cleanReq := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(reqPath), "./"))
+	if cleanReq == "" {
+		return fmt.Errorf("path is required")
+	}
+
+	var candidateRoots []RepoInfo
+	for _, tgt := range agent.Targets {
+		if targetID != "" && tgt.ID != targetID {
+			continue
+		}
+		if repos, ok := DiscoverRepos(tgt.Path); ok {
+			candidateRoots = append(candidateRoots, repos...)
+		}
+	}
+	if len(candidateRoots) == 0 {
+		for rawRoot := range agent.TouchedRepos {
+			cleanRoot := filepath.Clean(model.ExpandHome(rawRoot))
+			if isExistingDir(cleanRoot) {
+				candidateRoots = append(candidateRoots, RepoInfo{Root: cleanRoot})
+			}
+		}
+	}
+	if len(candidateRoots) == 0 && agent.Cwd != "" {
+		if repos, ok := DiscoverRepos(agent.Cwd); ok {
+			candidateRoots = append(candidateRoots, repos...)
+		}
+	}
+
+	var lastErr error
+	for _, repo := range candidateRoots {
+		relPath := cleanReq
+		if repo.Prefix != "" {
+			if !strings.HasPrefix(cleanReq, repo.Prefix) {
+				continue
+			}
+			relPath = strings.TrimPrefix(cleanReq, repo.Prefix)
+		}
+		if err := DiscardFileChange(ctx, repo.Root, relPath); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("matching repository not found for %q", reqPath)
+}

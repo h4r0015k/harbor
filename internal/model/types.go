@@ -74,6 +74,11 @@ type Agent struct {
 	ID              string                      `json:"id"`
 	Name            string                      `json:"name"`
 	Cwd             string                      `json:"cwd"`
+	Command         string                      `json:"command,omitempty"`
+	Model           string                      `json:"model,omitempty"`
+	Archived        bool                        `json:"archived,omitempty"`
+	ContextPercent  int                         `json:"contextPercent,omitempty"`
+	ContextTokens   int                         `json:"contextTokens,omitempty"`
 	Targets         []WorkspaceTarget           `json:"targets"`
 	TouchedRepos    map[string]SessionRepoTouch `json:"touchedRepos,omitempty"`
 	ClaudeSessionID string                      `json:"claudeSessionId,omitempty"`
@@ -689,6 +694,8 @@ type CreateTargetInput struct {
 type CreateAgentInput struct {
 	Name           string              `json:"name"`
 	Cwd            string              `json:"cwd"`
+	Command        string              `json:"command,omitempty"`
+	Model          string              `json:"model,omitempty"`
 	Targets        []CreateTargetInput `json:"targets"`
 	PermissionMode string              `json:"permissionMode,omitempty"`
 	InitialPrompt  string              `json:"initialPrompt,omitempty"`
@@ -696,6 +703,10 @@ type CreateAgentInput struct {
 
 type UpdateAgentInput struct {
 	Name            *string      `json:"name,omitempty"`
+	Model           *string      `json:"model,omitempty"`
+	Archived        *bool        `json:"archived,omitempty"`
+	ContextPercent  *int         `json:"contextPercent,omitempty"`
+	ContextTokens   *int         `json:"contextTokens,omitempty"`
 	Status          *AgentStatus `json:"status,omitempty"`
 	StatusDetail    *string      `json:"statusDetail,omitempty"`
 	ClaudeSessionID *string      `json:"claudeSessionId,omitempty"`
@@ -721,9 +732,10 @@ type HookEventInput struct {
 	Event         string          `json:"event,omitempty"`
 	HookEventName string          `json:"hook_event_name,omitempty"`
 	ToolName      string          `json:"tool_name,omitempty"`
-	ToolInput     json.RawMessage `json:"tool_input,omitempty"`
-	ToolUseID     string          `json:"tool_use_id,omitempty"`
-	Cwd           string          `json:"cwd,omitempty"`
+	ToolInput      json.RawMessage `json:"tool_input,omitempty"`
+	ToolUseID      string          `json:"tool_use_id,omitempty"`
+	Cwd            string          `json:"cwd,omitempty"`
+	TranscriptPath string          `json:"transcript_path,omitempty"`
 }
 
 type UpdateStepStatusInput struct {

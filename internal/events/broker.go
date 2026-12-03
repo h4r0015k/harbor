@@ -1,8 +1,12 @@
 package events
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 type Event struct {
+	ID      uint64 `json:"id,omitempty"`
 	Type    string `json:"type"`
 	AgentID string `json:"agentId,omitempty"`
 	Payload any    `json:"payload,omitempty"`
@@ -11,6 +15,7 @@ type Event struct {
 type Broker struct {
 	mu   sync.RWMutex
 	subs map[chan Event]struct{}
+	seq  atomic.Uint64
 }
 
 func NewBroker() *Broker {
@@ -40,6 +45,9 @@ func (b *Broker) Subscribe() (<-chan Event, func()) {
 }
 
 func (b *Broker) Publish(ev Event) {
+	if ev.ID == 0 {
+		ev.ID = b.seq.Add(1)
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 

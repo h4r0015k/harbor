@@ -24,12 +24,21 @@ var (
 )
 
 type snapshot struct {
-	Agents      []model.Agent                                 `json:"agents"`
+	Agents      []model.Agent                                  `json:"agents"`
 	Diffs       map[string]map[model.DiffMode][]model.DiffFile `json:"diffs"`
-	Plans       map[string]*model.AgentPlan                   `json:"plans"`
-	PlanHistory map[string][]model.AgentPlan                  `json:"planHistory,omitempty"`
-	Issues      map[string][]model.ReviewIssue                `json:"issues"`
-	PRs         map[string][]model.PullRequest                `json:"prs"`
+	Plans       map[string]*model.AgentPlan                    `json:"plans"`
+	PlanHistory map[string][]model.AgentPlan                   `json:"-"`
+	Issues      map[string][]model.ReviewIssue                 `json:"issues"`
+	PRs         map[string][]model.PullRequest                 `json:"prs"`
+}
+
+type diskSnapshot struct {
+	Agents      []model.Agent                                  `json:"agents"`
+	Diffs       map[string]map[model.DiffMode][]model.DiffFile `json:"diffs"`
+	Plans       map[string]*model.AgentPlan                    `json:"plans"`
+	PlanHistory map[string][]model.AgentPlan                   `json:"planHistory,omitempty"`
+	Issues      map[string][]model.ReviewIssue                 `json:"issues"`
+	PRs         map[string][]model.PullRequest                 `json:"prs"`
 }
 
 type Store struct {
@@ -67,7 +76,7 @@ func New(dataPath string) (*Store, error) {
 		return st, nil
 	}
 
-	var loaded snapshot
+	var loaded diskSnapshot
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		return nil, fmt.Errorf("decode store file: %w", err)
 	}
@@ -80,12 +89,20 @@ func New(dataPath string) (*Store, error) {
 	if loaded.Plans != nil {
 		st.snap.Plans = loaded.Plans
 	}
-	if loaded.PlanHistory != nil {
-		st.snap.PlanHistory = loaded.PlanHistory
+	st.loadPlanHistories()
+	migratedHistory := false
+	if len(loaded.PlanHistory) > 0 {
+		for agentID, hist := range loaded.PlanHistory {
+			if _, exists := st.snap.PlanHistory[agentID]; !exists && len(hist) > 0 {
+				st.snap.PlanHistory[agentID] = hist
+				_ = st.savePlanHistoryLocked(agentID)
+			}
+		}
+		migratedHistory = true
 	}
+	cleaned := false
 	if loaded.Issues != nil {
 		st.snap.Issues = loaded.Issues
-		cleaned := false
 		for agentID, list := range st.snap.Issues {
 			for i, iss := range list {
 				if norm, ok := model.SanitizeRaisedIssue(iss); ok {
@@ -95,9 +112,9 @@ func New(dataPath string) (*Store, error) {
 			}
 			st.snap.Issues[agentID] = list
 		}
-		if cleaned {
-			_ = st.saveLocked()
-		}
+	}
+	if cleaned || migratedHistory {
+		_ = st.saveLocked()
 	}
 	if loaded.PRs != nil {
 		st.snap.PRs = loaded.PRs
@@ -106,25 +123,62 @@ func New(dataPath string) (*Store, error) {
 	return st, nil
 }
 
-func (s *Store) saveLocked() error {
+func (s *Store) planHistoryDir() string {
 	if s.dataPath == "" {
-		return nil
+		return ""
 	}
+	return filepath.Join(filepath.Dir(s.dataPath), "history")
+}
 
-	dir := filepath.Dir(s.dataPath)
+func (s *Store) planHistoryPath(agentID string) string {
+	dir := s.planHistoryDir()
+	if dir == "" {
+		return ""
+	}
+	safeID := strings.ReplaceAll(strings.TrimSpace(agentID), string(filepath.Separator), "_")
+	return filepath.Join(dir, safeID+".json")
+}
+
+func (s *Store) loadPlanHistories() {
+	dir := s.planHistoryDir()
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		agentID := strings.TrimSuffix(entry.Name(), ".json")
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		var hist []model.AgentPlan
+		if err := json.Unmarshal(raw, &hist); err == nil && len(hist) > 0 {
+			s.snap.PlanHistory[agentID] = hist
+		}
+	}
+}
+
+func writeAtomicJSON(targetPath, tmpPrefix string, v any) error {
+	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create store dir: %w", err)
 	}
 
-	data, err := json.MarshalIndent(s.snap, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal store snapshot: %w", err)
+		return fmt.Errorf("marshal snapshot: %w", err)
 	}
 	data = append(data, '\n')
 
-	tmp, err := os.CreateTemp(dir, "state-*.tmp")
+	tmp, err := os.CreateTemp(dir, tmpPrefix)
 	if err != nil {
-		return fmt.Errorf("create temp state file: %w", err)
+		return fmt.Errorf("create temp file: %w", err)
 	}
 	tmpName := tmp.Name()
 	cleanup := true
@@ -136,20 +190,35 @@ func (s *Store) saveLocked() error {
 
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write temp state file: %w", err)
+		return fmt.Errorf("write temp file: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("sync temp state file: %w", err)
+		return fmt.Errorf("sync temp file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp state file: %w", err)
+		return fmt.Errorf("close temp file: %w", err)
 	}
-	if err := os.Rename(tmpName, s.dataPath); err != nil {
-		return fmt.Errorf("rename temp state file: %w", err)
+	if err := os.Rename(tmpName, targetPath); err != nil {
+		return fmt.Errorf("rename temp file: %w", err)
 	}
 	cleanup = false
 	return nil
+}
+
+func (s *Store) savePlanHistoryLocked(agentID string) error {
+	path := s.planHistoryPath(agentID)
+	if path == "" {
+		return nil
+	}
+	return writeAtomicJSON(path, "history-*.tmp", s.snap.PlanHistory[agentID])
+}
+
+func (s *Store) saveLocked() error {
+	if s.dataPath == "" {
+		return nil
+	}
+	return writeAtomicJSON(s.dataPath, "state-*.tmp", s.snap)
 }
 
 func (s *Store) agentIndexLocked(id string) int {
@@ -253,6 +322,8 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 		ID:             fmt.Sprintf("agent-%s-%s", slug, shortRand()),
 		Name:           name,
 		Cwd:            cwd,
+		Command:        strings.TrimSpace(in.Command),
+		Model:          strings.TrimSpace(in.Model),
 		Targets:        targets,
 		PermissionMode: strings.TrimSpace(in.PermissionMode),
 		InitialPrompt:  strings.TrimSpace(in.InitialPrompt),
@@ -300,6 +371,28 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		}
 		agent.Name = trimmed
 	}
+	if in.Model != nil {
+		agent.Model = strings.TrimSpace(*in.Model)
+	}
+	if in.Archived != nil {
+		agent.Archived = *in.Archived
+	}
+	if in.ContextPercent != nil {
+		pct := *in.ContextPercent
+		if pct < 0 {
+			pct = 0
+		} else if pct > 100 {
+			pct = 100
+		}
+		agent.ContextPercent = pct
+	}
+	if in.ContextTokens != nil {
+		tok := *in.ContextTokens
+		if tok < 0 {
+			tok = 0
+		}
+		agent.ContextTokens = tok
+	}
 	if in.Status != nil {
 		if !model.ValidAgentStatus(*in.Status) {
 			return model.Agent{}, fmt.Errorf("%w: invalid agent status %q", ErrInvalidInput, *in.Status)
@@ -313,6 +406,10 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		agent.ClaudeSessionID = strings.TrimSpace(*in.ClaudeSessionID)
 	}
 	if agent.Name == prev.Name &&
+		agent.Model == prev.Model &&
+		agent.Archived == prev.Archived &&
+		agent.ContextPercent == prev.ContextPercent &&
+		agent.ContextTokens == prev.ContextTokens &&
 		agent.Status == prev.Status &&
 		agent.StatusDetail == prev.StatusDetail &&
 		agent.ClaudeSessionID == prev.ClaudeSessionID {
@@ -342,6 +439,10 @@ func (s *Store) DeleteAgent(id string) error {
 	delete(s.snap.PlanHistory, id)
 	delete(s.snap.Issues, id)
 	delete(s.snap.PRs, id)
+
+	if hp := s.planHistoryPath(id); hp != "" {
+		_ = os.Remove(hp)
+	}
 
 	return s.saveLocked()
 }
@@ -665,6 +766,9 @@ func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPla
 				hist = hist[len(hist)-10:]
 			}
 			s.snap.PlanHistory[agentID] = hist
+			if err := s.savePlanHistoryLocked(agentID); err != nil {
+				return model.AgentPlan{}, err
+			}
 		}
 	}
 

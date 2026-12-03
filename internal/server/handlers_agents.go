@@ -86,6 +86,49 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) setAgentArchived(w http.ResponseWriter, id string, archived bool) {
+	if archived {
+		if s.watcher != nil {
+			s.watcher.RemoveAgent(id)
+		}
+		s.term.CleanupAgent(id)
+	}
+	status := model.AgentStatusIdle
+	detail := "Restored"
+	if archived {
+		detail = "Archived"
+	}
+	agent, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
+		Archived:     &archived,
+		Status:       &status,
+		StatusDetail: &detail,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if !archived {
+		if s.watcher != nil {
+			s.watcher.SyncAgent(agent)
+		}
+		go s.refreshAgentDiff(id)
+	}
+	s.broker.Publish(events.Event{
+		Type:    "agent.updated",
+		AgentID: id,
+		Payload: agent,
+	})
+	writeJSON(w, http.StatusOK, agent)
+}
+
+func (s *Server) handleArchiveAgent(w http.ResponseWriter, r *http.Request) {
+	s.setAgentArchived(w, r.PathValue("id"), true)
+}
+
+func (s *Server) handleRestoreAgent(w http.ResponseWriter, r *http.Request) {
+	s.setAgentArchived(w, r.PathValue("id"), false)
+}
+
 func (s *Server) handleAddTarget(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in model.CreateTargetInput

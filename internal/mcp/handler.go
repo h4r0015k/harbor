@@ -20,15 +20,7 @@ import (
 const (
 	protocolVersionDefault = "2025-03-26"
 	maxMCPBodyBytes        = 2 << 20
-	harborMCPInstructions  = `You are running inside Harbor. Harbor's MCP tools may be deferred — use ToolSearch (e.g. "select:mcp__harbor__harbor_submit_plan" or "select:mcp__harbor__harbor_raise_issues") to load them before calling:
-- Whenever the user asks you to plan, design, outline, or architect a task (or before exiting Plan Mode), summarize your plan into crisp, easy-to-scan pointers and call mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions with optional quick-pick options, key risks, and verification checks).
-- After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
-- Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, load and call mcp__harbor__harbor_raise_issues with structured findings ranked critical | high | medium | low. For GitHub PR reviews, populate the top-level pr object (repo, number, url, headSha) and repo-relative filePath + exact diff lineNumber on each issue; keep your terminal reply brief pointing to Harbor's Issues tab.
-- When findings are fixed in code OR deferred, ignored, accepted, or require no change, update them via mcp__harbor__harbor_update_issue (status "fixed" or "dismissed", with resolution like "deferred" / "ignored" / "accepted") — NEVER re-raise resolved or deferred items as open with [FIXED] / [DEFERRED] title prefixes.
-- As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
-- Whenever you run or verify checks from the plan (especially when asked to test a flow), update verification items via mcp__harbor__harbor_update_verification (status "passed" | "failed" | "pending" with a short note).
-- Before inspecting what branch, commit, or run is currently live in staging/dev environments (e.g. dev1/dev2/dev3), call mcp__harbor__harbor_get_deployments first instead of running slow sequential gh commands.
-- Whenever you create a git worktree or modify files via Bash, call mcp__harbor__harbor_report_changes with the modified paths.`
+	harborMCPInstructions  = `Harbor session MCP server. Harbor system instructions are already provided via --append-system-prompt; if any Harbor MCP tool is deferred, load it via ToolSearch first (e.g. "select:mcp__harbor__harbor_submit_plan").`
 )
 
 type DeploymentsFetcher func(ctx context.Context, agentID string, refresh bool) ([]model.RepoDeployments, error)
@@ -377,8 +369,10 @@ func (h *Handler) toolGetDeployments(agent model.Agent, rawArgs json.RawMessage)
 	}
 
 	var args struct {
-		Refresh     bool   `json:"refresh"`
-		Environment string `json:"environment"`
+		Refresh          bool   `json:"refresh"`
+		Environment      string `json:"environment"`
+		IncludeWorkflows bool   `json:"includeWorkflows"`
+		IncludeLogs      bool   `json:"includeLogs"`
 	}
 	if len(rawArgs) > 0 && string(rawArgs) != "null" {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -395,9 +389,10 @@ func (h *Handler) toolGetDeployments(agent model.Agent, rawArgs json.RawMessage)
 	}
 
 	envFilter := strings.ToLower(strings.TrimSpace(args.Environment))
-	if envFilter != "" {
-		filtered := make([]model.RepoDeployments, 0, len(repos))
-		for _, repo := range repos {
+	trimmed := make([]model.RepoDeployments, 0, len(repos))
+	for _, repo := range repos {
+		repoCopy := repo
+		if envFilter != "" {
 			matchedEnvs := make([]model.DeploymentEnvironment, 0, len(repo.Environments))
 			for _, env := range repo.Environments {
 				if strings.EqualFold(env.Name, envFilter) || strings.Contains(strings.ToLower(env.Name), envFilter) {
@@ -418,14 +413,24 @@ func (h *Handler) toolGetDeployments(agent model.Agent, rawArgs json.RawMessage)
 					matchedRuns = append(matchedRuns, run)
 				}
 			}
-			repoCopy := repo
 			repoCopy.Environments = matchedEnvs
 			repoCopy.PendingApprovals = matchedApprovals
 			repoCopy.Runs = matchedRuns
-			filtered = append(filtered, repoCopy)
 		}
-		repos = filtered
+		if !args.IncludeWorkflows {
+			repoCopy.Workflows = nil
+		}
+		if !args.IncludeLogs && len(repoCopy.Runs) > 0 {
+			runsCopy := make([]model.DeploymentRun, len(repoCopy.Runs))
+			copy(runsCopy, repoCopy.Runs)
+			for i := range runsCopy {
+				runsCopy[i].FailedLogSnippet = ""
+			}
+			repoCopy.Runs = runsCopy
+		}
+		trimmed = append(trimmed, repoCopy)
 	}
+	repos = trimmed
 
 	encoded, err := json.Marshal(repos)
 	if err != nil {
@@ -676,8 +681,10 @@ func toolDefinitions() []toolDefinition {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"environment": map[string]any{"type": "string", "description": "Optional environment name filter (e.g. dev1, dev2, dev3)."},
-					"refresh":     map[string]any{"type": "boolean", "description": "Set true to bypass Harbor's 30s deployment cache."},
+					"environment":      map[string]any{"type": "string", "description": "Optional environment name filter (e.g. dev1, dev2, dev3)."},
+					"refresh":          map[string]any{"type": "boolean", "description": "Set true to bypass Harbor's 30s deployment cache."},
+					"includeWorkflows": map[string]any{"type": "boolean", "description": "Set true to include dispatchable workflow specs (omitted by default to keep responses compact)."},
+					"includeLogs":      map[string]any{"type": "boolean", "description": "Set true to include failed run log snippets (omitted by default to keep responses compact)."},
 				},
 			},
 		},

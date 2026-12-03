@@ -140,6 +140,9 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 			"Stop": {
 				{Hooks: entry},
 			},
+			"PreCompact": {
+				{Hooks: contextEntry},
+			},
 		},
 	}
 	settingsBytes, err := encodeCleanJSON(settings)

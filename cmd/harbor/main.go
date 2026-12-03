@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -67,13 +70,38 @@ func resolveUIFS(uiDir string) (fs.FS, string) {
 	return nil, "none"
 }
 
+func isLoopbackAddr(addr string) bool {
+	host := strings.TrimSpace(addr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	return host == "" || host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+func randomHexToken(numBytes int) string {
+	b := make([]byte, numBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "harbor-fallback-token"
+	}
+	return hex.EncodeToString(b)
+}
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7777", "listen address")
 	dataPath := flag.String("data", defaultDataPath(), "path to JSON state file (empty for in-memory)")
 	cmdName := flag.String("cmd", "claude", "command to spawn inside each agent PTY (e.g. claude or bash)")
 	demo := flag.Bool("demo", false, "seed sample agents, diffs, plans, and issues if state is empty")
 	uiDir := flag.String("ui-dir", "", "optional directory of built web UI assets (overrides embedded UI)")
+	token := flag.String("token", os.Getenv("HARBOR_TOKEN"), "optional bearer token required for API and WebSocket access")
 	flag.Parse()
+
+	authToken := strings.TrimSpace(*token)
+	if !isLoopbackAddr(*addr) && authToken == "" {
+		authToken = randomHexToken(24)
+		log.Printf("warning: non-loopback listen address %s without HARBOR_TOKEN — generated session token: %s", *addr, authToken)
+	}
 
 	st, err := store.New(model.ExpandHome(*dataPath))
 	if err != nil {
@@ -128,6 +156,9 @@ func main() {
 	}(initialAgents)
 
 	srv := server.New(st, broker, termMgr, watchMgr)
+	if authToken != "" {
+		srv.SetAuthToken(authToken)
+	}
 	uiFS, uiMode := resolveUIFS(*uiDir)
 	srv.SetUI(uiFS)
 

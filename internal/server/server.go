@@ -1,11 +1,13 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -41,6 +43,7 @@ type Server struct {
 	prCache     map[string]prCacheEntry
 	deployAPI   deployClient
 	uiFS        fs.FS
+	authToken   string
 	mux         *http.ServeMux
 }
 
@@ -65,6 +68,10 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 	return s
 }
 
+func (s *Server) SetAuthToken(token string) {
+	s.authToken = strings.TrimSpace(token)
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
@@ -75,6 +82,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/agents", s.handleCreateAgent)
 	s.mux.HandleFunc("PATCH /api/agents/{id}", s.handleUpdateAgent)
 	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleDeleteAgent)
+	s.mux.HandleFunc("POST /api/agents/{id}/archive", s.handleArchiveAgent)
+	s.mux.HandleFunc("POST /api/agents/{id}/restore", s.handleRestoreAgent)
 	s.mux.HandleFunc("POST /api/agents/{id}/restart", s.handleRestartAgent)
 
 	s.mux.HandleFunc("POST /api/agents/{id}/targets", s.handleAddTarget)
@@ -88,6 +97,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/agents/{id}/diff", s.handleGetDiff)
 	s.mux.HandleFunc("GET /api/agents/{id}/diff/file", s.handleGetSingleFileDiff)
+	s.mux.HandleFunc("POST /api/agents/{id}/diff/discard", s.handleDiscardDiffFile)
 
 	s.mux.HandleFunc("GET /api/agents/{id}/issues", s.handleGetIssues)
 	s.mux.HandleFunc("POST /api/agents/{id}/issues", s.handleRaiseIssues)
@@ -109,6 +119,51 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/", s.handleUI)
 }
 
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) isAuthorized(r *http.Request) bool {
+	if s.authToken == "" {
+		return true
+	}
+	path := r.URL.Path
+	if path == "/api/health" {
+		return true
+	}
+	isProtected := strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/ws/") || strings.HasPrefix(path, "/mcp/")
+	if !isProtected {
+		return true
+	}
+	if (strings.HasPrefix(path, "/api/hooks/") || strings.HasPrefix(path, "/mcp/")) && isLoopbackRemoteAddr(r.RemoteAddr) {
+		return true
+	}
+	cand := ""
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+			cand = strings.TrimSpace(auth[7:])
+		}
+	}
+	if cand == "" {
+		cand = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if cand == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(cand), []byte(s.authToken)) == 1
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -119,6 +174,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	if applyCORS(w, r) {
+		return
+	}
+	if !s.isAuthorized(r) {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	s.mux.ServeHTTP(w, r)

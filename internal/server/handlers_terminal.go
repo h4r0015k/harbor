@@ -122,6 +122,65 @@ readLoop:
 	wg.Wait()
 }
 
+func buildSessionHandoffPrompt(agent model.Agent, plan *model.AgentPlan, issues []model.ReviewIssue) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Continuing session %q cleanly in a fresh context window.\n", agent.Name)
+	if plan != nil {
+		fmt.Fprintf(&b, "\nActive Plan v%d (%s): %s\n", plan.Version, plan.Status, plan.Title)
+		if plan.Summary != "" {
+			fmt.Fprintf(&b, "Summary: %s\n", plan.Summary)
+		}
+		var remSteps []string
+		for _, st := range plan.Steps {
+			if st.Status == "pending" || st.Status == "in_progress" {
+				remSteps = append(remSteps, fmt.Sprintf("- %s [%s]: %s", st.ID, st.Status, st.Title))
+				if len(remSteps) >= 12 {
+					break
+				}
+			}
+		}
+		if len(remSteps) > 0 {
+			b.WriteString("Remaining steps:\n")
+			b.WriteString(strings.Join(remSteps, "\n"))
+			b.WriteByte('\n')
+		}
+		var pendingVerify []string
+		for _, v := range plan.Verification {
+			if v.Status != "passed" {
+				pendingVerify = append(pendingVerify, fmt.Sprintf("- %s [%s]: %s", v.ID, v.Status, v.Label))
+				if len(pendingVerify) >= 6 {
+					break
+				}
+			}
+		}
+		if len(pendingVerify) > 0 {
+			b.WriteString("Unpassed checks:\n")
+			b.WriteString(strings.Join(pendingVerify, "\n"))
+			b.WriteByte('\n')
+		}
+	}
+	var openIssues []string
+	for _, iss := range issues {
+		if iss.Status == model.IssueStatusOpen {
+			openIssues = append(openIssues, fmt.Sprintf("- [%s] %s (%s:%d): %s", iss.Severity, iss.ID, iss.FilePath, iss.LineNumber, iss.Title))
+			if len(openIssues) >= 10 {
+				break
+			}
+		}
+	}
+	if len(openIssues) > 0 {
+		b.WriteString("\nOpen Harbor issues:\n")
+		b.WriteString(strings.Join(openIssues, "\n"))
+		b.WriteByte('\n')
+	}
+	b.WriteString("\nPick up directly from here using Harbor MCP tools rather than re-reading unrelated files.")
+	out := strings.TrimSpace(b.String())
+	if len(out) > 1500 {
+		out = out[:1497] + "..."
+	}
+	return out
+}
+
 func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	agent, ok := s.store.GetAgent(id)
@@ -130,28 +189,43 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fresh := r.URL.Query().Get("fresh") == "1" || strings.EqualFold(r.URL.Query().Get("fresh"), "true")
-	if fresh && agent.ClaudeSessionID != "" {
+	handoff := r.URL.Query().Get("handoff") == "1" || strings.EqualFold(r.URL.Query().Get("handoff"), "true")
+	fresh := handoff || r.URL.Query().Get("fresh") == "1" || strings.EqualFold(r.URL.Query().Get("fresh"), "true")
+	if fresh {
 		empty := ""
+		zero := 0
 		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
 			ClaudeSessionID: &empty,
+			ContextPercent:  &zero,
+			ContextTokens:   &zero,
 		}); err == nil {
 			agent = updated
 		}
 	}
 
-	if _, err := s.term.Restart(agent); err != nil {
-		if errors.Is(err, terminal.ErrInvalidCwd) {
-			writeError(w, http.StatusBadRequest, err.Error())
+	var restartErr error
+	if handoff {
+		plan, _ := s.store.GetPlan(id)
+		issues, _ := s.store.GetIssues(id)
+		agent.InitialPrompt = buildSessionHandoffPrompt(agent, plan, issues)
+		_, restartErr = s.term.RestartWithPrompt(agent)
+	} else {
+		_, restartErr = s.term.Restart(agent)
+	}
+	if restartErr != nil {
+		if errors.Is(restartErr, terminal.ErrInvalidCwd) {
+			writeError(w, http.StatusBadRequest, restartErr.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusInternalServerError, restartErr.Error())
 		return
 	}
 
 	status := model.AgentStatusIdle
 	detail := "Session restarted"
-	if fresh {
+	if handoff {
+		detail = "Continued in fresh session (handoff)"
+	} else if fresh {
 		detail = "Fresh session started"
 	} else if agent.ClaudeSessionID != "" {
 		detail = "Session resumed"
