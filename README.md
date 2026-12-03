@@ -159,7 +159,7 @@ Press `?` anywhere outside an input to open **Shortcuts & Appearance** (theme + 
 | Global | `]` / `Alt+]` | Toggle review panel |
 | Global | `Ctrl+\` | Cycle review panel width (`Std` / `Wide` / `Full`) |
 | Global | `Alt+1–5` | Switch review tab (`Plan`, `Changes`, `Issues`, `PR`, `Deploy`) |
-| Global | `Alt+M` | Toggle multi-agent terminal dock |
+| Global | `Alt+M` | Toggle split terminal pane |
 | Global | `Alt+T` | Cycle color theme (`Obsidian` / `Paper`) |
 | Global | `?` | Open Shortcuts & Appearance modal |
 | Plan tab | `j` / `k` | Navigate execution steps |

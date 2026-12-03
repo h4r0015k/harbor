@@ -892,6 +892,14 @@ export const INITIAL_PLANS: Record<string, AgentPlan> = {
     questions: [
       'When refresh reuse is detected, should we revoke only the active device family or all active sessions for the user?',
     ],
+    decisionOptions: [
+      {
+        question:
+          'When refresh reuse is detected, should we revoke only the active device family or all active sessions for the user?',
+        options: ['Active device family only', 'All active user sessions'],
+        recommended: 'Active device family only',
+      },
+    ],
     risks: [
       'Without a per-user mutex in RefreshHandler, two concurrent requests can trigger false-positive reuse revocation.',
       'Replaying queued 401 requests in web-app must bypass the interceptor to avoid infinite retry loops.',
@@ -949,6 +957,19 @@ export const INITIAL_PLANS: Record<string, AgentPlan> = {
         title: 'Run race tests across concurrent refresh callers',
         detail:
           'Execute go test -race ./internal/auth/... and verify multi-tab replay behavior in unit tests.',
+        status: 'pending',
+      },
+    ],
+    verification: [
+      {
+        id: 'verify-1',
+        label: 'Run race tests across concurrent refresh callers',
+        command: 'go test -race ./internal/auth/...',
+        status: 'pending',
+      },
+      {
+        id: 'verify-2',
+        label: 'Confirm parallel 401 responses trigger one refresh call in Network tab',
         status: 'pending',
       },
     ],

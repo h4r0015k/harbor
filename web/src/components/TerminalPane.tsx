@@ -1,32 +1,44 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from 'solid-js';
 import { useDismissible } from '../lib/useDismissible';
 import type { WorkspaceTarget } from '../types';
 import {
   activeAgent,
   activeAgentId,
   activeTerminalBanner,
+  closeWorkspacePane,
+  collapseToSinglePane,
   dismissTerminalBanner,
+  draggingAgentId,
+  type DropZone,
   getPrimaryDisplayTargets,
   isProtectedBranch,
-  mainSplitPercent,
+  openAgentInSplit,
   renameAgent,
   restartAgentSession,
   reviewOpen,
   selectAgent,
-  setMainSplitPercent,
+  setDraggingAgentId,
   setReviewOpen,
   setReviewTab,
   setSidebarOpen,
+  setSplitDirection,
   sidebarOpen,
+  splitDirection,
   state,
-  terminalLayout,
-  toggleTerminalLayout,
+  workspacePanes,
 } from '../store/harborStore';
-import { TargetKindIcon } from './AgentMeta';
+import { AGENT_STATUS_META, TargetKindIcon } from './AgentMeta';
 import {
   IconCheck,
   IconChevronDown,
-  IconMultiPane,
+  IconColumns,
   IconPanelRight,
   IconPencil,
   IconRotate,
@@ -34,7 +46,6 @@ import {
   IconX,
 } from './Icons';
 import { InlineRenameInput } from './InlineRenameInput';
-import { MultiAgentDock } from './MultiAgentDock';
 import { SessionPicker } from './SessionPicker';
 import { XtermCanvas } from './XtermCanvas';
 
@@ -46,13 +57,88 @@ export function TerminalPane() {
   const [mainPickerOpen, setMainPickerOpen] = createSignal(false);
   const [targetsOpen, setTargetsOpen] = createSignal(false);
   const [restartMenuOpen, setRestartMenuOpen] = createSignal(false);
+  const [dropZone, setDropZone] = createSignal<DropZone | null>(null);
+
+  const visiblePanes = createMemo(() => {
+    const valid = workspacePanes().filter((id) =>
+      state.agents.some((a) => a.id === id),
+    );
+    if (valid.length > 0) return valid;
+    const id = activeAgentId();
+    return id ? [id] : [];
+  });
+
+  const isSplit = () => visiblePanes().length > 1;
+
+  const gridClass = createMemo(() => {
+    const count = visiblePanes().length;
+    if (count <= 1) return 'grid-cols-1 grid-rows-1';
+    if (count === 2) {
+      return splitDirection() === 'vertical'
+        ? 'grid-cols-1 grid-rows-2 gap-px bg-border'
+        : 'grid-cols-2 grid-rows-1 gap-px bg-border';
+    }
+    return 'grid-cols-2 grid-rows-2 gap-px bg-border';
+  });
+
+  createEffect(() => {
+    if (!draggingAgentId()) {
+      setDropZone(null);
+    }
+  });
+
+  const resolveDropZone = (e: DragEvent): DropZone => {
+    if (!stageRef) return 'right';
+    const rect = stageRef.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / (rect.width || 1);
+    const ny = (e.clientY - rect.top) / (rect.height || 1);
+    if (nx < 0.28) return 'left';
+    if (nx > 0.72) return 'right';
+    if (ny < 0.28) return 'top';
+    if (ny > 0.72) return 'bottom';
+    return 'center';
+  };
+
+  const handleStageDragOver = (e: DragEvent) => {
+    const hasCustomType = e.dataTransfer?.types.includes(
+      'application/x-harbor-agent',
+    );
+    if (!draggingAgentId() && !hasCustomType) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'move';
+    }
+    setDropZone(resolveDropZone(e));
+  };
+
+  const handleStageDragLeave = (e: DragEvent) => {
+    const current = e.currentTarget as HTMLElement;
+    const related = e.relatedTarget as Node | null;
+    if (related && current.contains(related)) return;
+    setDropZone(null);
+  };
+
+  const handleStageDrop = (e: DragEvent) => {
+    const droppedId =
+      e.dataTransfer?.getData('application/x-harbor-agent') || draggingAgentId();
+    const zone = dropZone() ?? resolveDropZone(e);
+    setDropZone(null);
+    setDraggingAgentId(null);
+    if (!droppedId) return;
+    e.preventDefault();
+    openAgentInSplit(droppedId, zone);
+  };
+
+  let copyTimer: number | undefined;
+  onCleanup(() => window.clearTimeout(copyTimer));
 
   const handleCopyTarget = async (target: WorkspaceTarget) => {
     const value = target.branch ?? target.path;
     try {
       await navigator.clipboard.writeText(value);
       setCopiedTargetId(target.id);
-      setTimeout(() => {
+      window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => {
         if (copiedTargetId() === target.id) setCopiedTargetId(null);
       }, 1200);
     } catch {
@@ -79,28 +165,6 @@ export function TerminalPane() {
     () => '[data-restart-menu]',
     () => setRestartMenuOpen(false),
   );
-
-  const startVerticalResize = (startEvent: PointerEvent) => {
-    if (!stageRef) return;
-    startEvent.preventDefault();
-    const startY = startEvent.clientY;
-    const stageHeight = stageRef.clientHeight || 1;
-    const initialPercent = mainSplitPercent();
-
-    const onMove = (moveEvent: PointerEvent) => {
-      const deltaPercent = ((moveEvent.clientY - startY) / stageHeight) * 100;
-      const clamped = Math.min(75, Math.max(35, initialPercent + deltaPercent));
-      setMainSplitPercent(Math.round(clamped * 10) / 10);
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  };
 
   return (
     <section
@@ -185,7 +249,7 @@ export function TerminalPane() {
                         </button>
 
                         <SessionPicker
-                          title="Main session"
+                          title="Switch session"
                           open={mainPickerOpen()}
                           selectedId={activeAgentId()}
                           anchorSelector="[data-main-picker]"
@@ -422,25 +486,36 @@ export function TerminalPane() {
             )}
           </Show>
 
-          <button
-            type="button"
-            disabled={state.agents.length <= 1 && terminalLayout() !== 'multi'}
-            aria-pressed={terminalLayout() === 'multi'}
-            onClick={toggleTerminalLayout}
-            title={
-              state.agents.length <= 1 && terminalLayout() !== 'multi'
-                ? 'Start another session to use Multi (Alt+M)'
-                : 'Toggle multi-agent view: 1 main top + bottom dock (Alt+M)'
-            }
-            class={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-              terminalLayout() === 'multi'
-                ? 'bg-surface-2 text-fg font-medium'
-                : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
-            }`}
-          >
-            <IconMultiPane class="h-3.5 w-3.5" />
-            <span>Multi</span>
-          </button>
+          <Show when={isSplit()}>
+            <div class="inline-flex items-center gap-1 rounded-md border border-border bg-canvas px-1 py-0.5 text-2xs text-fg-muted">
+              <Show when={visiblePanes().length === 2}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSplitDirection((d) =>
+                      d === 'horizontal' ? 'vertical' : 'horizontal',
+                    )
+                  }
+                  title="Toggle horizontal / vertical split"
+                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                >
+                  <IconColumns class="h-3 w-3" />
+                  <span>
+                    {splitDirection() === 'horizontal' ? 'Side' : 'Stack'}
+                  </span>
+                </button>
+              </Show>
+              <button
+                type="button"
+                onClick={() => collapseToSinglePane()}
+                title="Collapse split back to focused session (Alt+M)"
+                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              >
+                <IconX class="h-3 w-3" />
+                <span>Single</span>
+              </button>
+            </div>
+          </Show>
 
           <button
             type="button"
@@ -459,9 +534,12 @@ export function TerminalPane() {
         </div>
       </header>
 
-      {/* Terminal stage (Single or 1 Main Top + 3 Bottom Dock) */}
+      {/* Auto-tiling middle terminal stage with drag-to-split drop zones */}
       <div
         ref={stageRef}
+        onDragOver={handleStageDragOver}
+        onDragLeave={handleStageDragLeave}
+        onDrop={handleStageDrop}
         class="relative flex flex-1 flex-col min-h-0 min-w-0 bg-canvas"
       >
         <Show
@@ -503,38 +581,131 @@ export function TerminalPane() {
                 )}
               </Show>
 
-              <div
-                class={
-                  terminalLayout() === 'multi'
-                    ? 'min-h-[160px] min-w-0 shrink-0 overflow-hidden'
-                    : 'flex-1 min-h-0 min-w-0 overflow-hidden'
-                }
-                style={
-                  terminalLayout() === 'multi'
-                    ? { height: `${mainSplitPercent()}%` }
-                    : undefined
-                }
-              >
-                <XtermCanvas agentId={agent().id} />
+              <div class={`grid flex-1 min-h-0 min-w-0 ${gridClass()}`}>
+                <For each={visiblePanes()}>
+                  {(paneId, idx) => {
+                    const paneAgent = () =>
+                      state.agents.find((a) => a.id === paneId);
+                    const isFocused = () => activeAgentId() === paneId;
+                    const spanThird = () =>
+                      visiblePanes().length === 3 && idx() === 2;
+
+                    return (
+                      <div
+                        onMouseDown={() => selectAgent(paneId)}
+                        onFocusIn={() => selectAgent(paneId)}
+                        class={`relative flex flex-col min-h-0 min-w-0 overflow-hidden bg-canvas ${
+                          spanThird() ? 'col-span-2' : ''
+                        }`}
+                      >
+                        <Show when={isSplit() && paneAgent()}>
+                          {(pa) => {
+                            const meta = () => AGENT_STATUS_META[pa().status];
+                            return (
+                              <div
+                                class={`flex h-7 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-2xs transition-colors ${
+                                  isFocused()
+                                    ? 'border-accent/60 bg-surface-2 text-fg'
+                                    : 'border-border bg-surface text-fg-muted hover:text-fg'
+                                }`}
+                              >
+                                <div class="flex items-center gap-1.5 min-w-0">
+                                  <span class="rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-subtle">
+                                    {idx() + 1}
+                                  </span>
+                                  <span
+                                    class={`h-1.5 w-1.5 shrink-0 rounded-full ${meta().dotClass}`}
+                                  />
+                                  <span class="truncate font-medium">
+                                    {pa().name}
+                                  </span>
+                                </div>
+                                <div class="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      collapseToSinglePane(paneId);
+                                    }}
+                                    title="Focus only this terminal"
+                                    class="rounded px-1.5 py-0.5 text-fg-subtle hover:bg-surface-3 hover:text-fg transition cursor-pointer"
+                                  >
+                                    Focus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Close ${pa().name} pane`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      closeWorkspacePane(paneId);
+                                    }}
+                                    title="Close split pane"
+                                    class="rounded p-0.5 text-fg-subtle hover:bg-surface-3 hover:text-fg transition cursor-pointer"
+                                  >
+                                    <IconX class="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          }}
+                        </Show>
+                        <div class="flex-1 min-h-0 min-w-0 overflow-hidden">
+                          <XtermCanvas agentId={paneId} />
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
               </div>
-
-              <Show when={terminalLayout() === 'multi'}>
-                <div
-                  role="separator"
-                  aria-orientation="horizontal"
-                  aria-label="Resize main terminal split"
-                  onPointerDown={startVerticalResize}
-                  class="group relative h-px shrink-0 bg-border cursor-row-resize"
-                >
-                  <div class="absolute inset-x-0 -top-0.5 h-1.5 hover:bg-border-strong active:bg-accent transition-colors z-20" />
-                </div>
-
-                <div class="flex-1 min-h-0 min-w-0 overflow-hidden">
-                  <MultiAgentDock />
-                </div>
-              </Show>
             </>
           )}
+        </Show>
+
+        {/* Drop-zone visual preview overlay while dragging a session from sidebar */}
+        <Show when={draggingAgentId()}>
+          <div class="pointer-events-none absolute inset-0 z-30">
+            <Show when={dropZone()}>
+              {(zone) => {
+                const zoneClass = () => {
+                  switch (zone()) {
+                    case 'left':
+                      return 'inset-y-2 left-2 right-1/2';
+                    case 'right':
+                      return 'inset-y-2 left-1/2 right-2';
+                    case 'top':
+                      return 'inset-x-2 top-2 bottom-1/2';
+                    case 'bottom':
+                      return 'inset-x-2 top-1/2 bottom-2';
+                    default:
+                      return 'inset-4';
+                  }
+                };
+                const zoneLabel = () => {
+                  switch (zone()) {
+                    case 'left':
+                      return 'Split Left';
+                    case 'right':
+                      return 'Split Right';
+                    case 'top':
+                      return 'Split Top';
+                    case 'bottom':
+                      return 'Split Bottom';
+                    default:
+                      return 'Switch Active Pane';
+                  }
+                };
+                return (
+                  <div
+                    class={`absolute flex items-center justify-center rounded-lg border-2 border-dashed border-accent bg-accent/15 backdrop-blur-[1px] transition-all duration-100 ${zoneClass()}`}
+                  >
+                    <span class="rounded-md border border-accent/50 bg-surface/95 px-2.5 py-1 text-xs font-medium text-fg shadow-md">
+                      {zoneLabel()}
+                    </span>
+                  </div>
+                );
+              }}
+            </Show>
+          </div>
         </Show>
       </div>
     </section>

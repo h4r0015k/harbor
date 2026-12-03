@@ -14,13 +14,23 @@ import {
   activeAgentId,
   activePlan,
   activePRs,
+  activePRsError,
   activePRsLoading,
   getAgentReviewSummary,
   loadAgentPRs,
   sendPRThreadsToAgent,
   setReviewTab,
 } from '../store/harborStore';
-import { IconCheck, IconExternal, IconRotate, IconSend, IconX } from './Icons';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconExternal,
+  IconRotate,
+  IconSend,
+  IconX,
+} from './Icons';
+import { RichInlineText } from './RichInlineText';
 
 const CHECK_TEXT: Record<CICheck['status'], string> = {
   pass: 'text-ok',
@@ -35,12 +45,16 @@ function prKey(pr: PullRequest): string {
 export function PRReviewView() {
   const [selectedPRKey, setSelectedPRKey] = createSignal<'all' | string>('all');
   const [selectedIds, setSelectedIds] = createSignal<string[]>([]);
+  const [collapsedIds, setCollapsedIds] = createSignal<Record<string, boolean>>(
+    {},
+  );
   const [sending, setSending] = createSignal(false);
 
   createEffect(() => {
     activeAgentId();
     setSelectedPRKey('all');
     setSelectedIds([]);
+    setCollapsedIds({});
   });
 
   onMount(() => {
@@ -74,10 +88,52 @@ export function PRReviewView() {
     ),
   );
 
+  const repliedUnresolvedCount = createMemo(() =>
+    visiblePRs().reduce(
+      (sum, pr) =>
+        sum +
+        pr.threads.filter(
+          (t) => !t.resolved && (t.replyCount ?? t.replies?.length ?? 0) > 0,
+        ).length,
+      0,
+    ),
+  );
+
   const toggleThread = (id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
+  };
+
+  const toggleCollapsed = (id: string) => {
+    setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const allUnresolvedCollapsed = createMemo(() => {
+    const map = collapsedIds();
+    let count = 0;
+    for (const pr of visiblePRs()) {
+      for (const t of pr.threads) {
+        if (t.resolved) continue;
+        count++;
+        if (!map[t.id]) return false;
+      }
+    }
+    return count > 0;
+  });
+
+  const toggleCollapseAll = () => {
+    if (allUnresolvedCollapsed()) {
+      setCollapsedIds({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const pr of visiblePRs()) {
+      for (const t of pr.threads) {
+        if (!t.resolved) next[t.id] = true;
+      }
+    }
+    setCollapsedIds(next);
   };
 
   const selectAllUnresolved = () => {
@@ -172,6 +228,24 @@ export function PRReviewView() {
         >
           <div class="deploy-beam h-full" />
         </div>
+      </Show>
+
+      <Show when={activePRsError()}>
+        {(err) => (
+          <div class="flex items-start justify-between gap-2 border-b border-border border-l-2 border-l-warn bg-warn-bg/35 px-3 py-2 text-xs">
+            <span class="text-warn break-words">{err()}</span>
+            <button
+              type="button"
+              onClick={() => {
+                const id = activeAgentId();
+                if (id) void loadAgentPRs(id, { refresh: true });
+              }}
+              class="shrink-0 rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
       </Show>
 
       <div class="flex-1 overflow-y-auto divide-y divide-border select-text">
@@ -370,6 +444,49 @@ export function PRReviewView() {
                       </div>
                     </div>
 
+                    {/* Review approvals / status */}
+                    <Show
+                      when={
+                        (pr.approvedBy?.length ?? 0) > 0 ||
+                        (pr.changesRequestedBy?.length ?? 0) > 0 ||
+                        (pr.state === 'open' &&
+                          pr.reviewDecision === 'review_required')
+                      }
+                    >
+                      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                        <Show when={(pr.approvedBy?.length ?? 0) > 0}>
+                          <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-2xs font-medium text-ok">
+                            <IconCheck class="h-2.5 w-2.5 shrink-0" />
+                            <span>
+                              Approved by{' '}
+                              {pr.approvedBy!.map((u) => `@${u}`).join(', ')}
+                            </span>
+                          </span>
+                        </Show>
+                        <Show when={(pr.changesRequestedBy?.length ?? 0) > 0}>
+                          <span class="inline-flex items-center gap-1 rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-2xs font-medium text-warn">
+                            <span>
+                              Changes requested by{' '}
+                              {pr
+                                .changesRequestedBy!.map((u) => `@${u}`)
+                                .join(', ')}
+                            </span>
+                          </span>
+                        </Show>
+                        <Show
+                          when={
+                            (pr.approvedBy?.length ?? 0) === 0 &&
+                            (pr.changesRequestedBy?.length ?? 0) === 0 &&
+                            pr.reviewDecision === 'review_required'
+                          }
+                        >
+                          <span class="inline-flex items-center rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs text-fg-subtle">
+                            Review required
+                          </span>
+                        </Show>
+                      </div>
+                    </Show>
+
                     {/* Quiet inline CI checks */}
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                       <For each={pr.checks}>
@@ -417,10 +534,18 @@ export function PRReviewView() {
                         {(thread) => {
                           const isChecked = () =>
                             selectedIds().includes(thread.id);
+                          const isCollapsed = () =>
+                            Boolean(collapsedIds()[thread.id]);
                           const tokens = tokenizeCodeLine(thread.codeSnippet);
+                          const replies = () => thread.replies ?? [];
+                          const replyCount = () =>
+                            Math.max(
+                              thread.replyCount ?? 0,
+                              replies().length,
+                            );
                           return (
-                            <label
-                              class={`block px-3.5 py-2.5 transition cursor-pointer ${
+                            <div
+                              class={`px-3.5 py-2.5 transition ${
                                 isChecked()
                                   ? 'bg-surface-2'
                                   : 'hover:bg-surface/60'
@@ -429,41 +554,161 @@ export function PRReviewView() {
                               <div class="flex items-start gap-2.5">
                                 <input
                                   type="checkbox"
+                                  aria-label={`Select comment on ${thread.filePath}:${thread.lineNumber}`}
                                   checked={isChecked()}
                                   onChange={() => toggleThread(thread.id)}
-                                  class="mt-0.5 rounded border-border-strong bg-canvas accent-accent"
+                                  class="mt-0.5 rounded border-border-strong bg-canvas accent-accent cursor-pointer shrink-0"
                                 />
                                 <div class="min-w-0 flex-1 space-y-1.5">
                                   <div class="flex items-center justify-between gap-2 text-xs">
-                                    <div class="flex items-center gap-2 min-w-0">
-                                      <span class="font-medium text-fg">
+                                    <button
+                                      type="button"
+                                      aria-expanded={!isCollapsed()}
+                                      title={
+                                        isCollapsed()
+                                          ? 'Expand comment'
+                                          : 'Minimize comment'
+                                      }
+                                      onClick={() => toggleCollapsed(thread.id)}
+                                      class="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer group"
+                                    >
+                                      <Show
+                                        when={isCollapsed()}
+                                        fallback={
+                                          <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle group-hover:text-fg transition" />
+                                        }
+                                      >
+                                        <IconChevronRight class="h-3 w-3 shrink-0 text-fg-subtle group-hover:text-fg transition" />
+                                      </Show>
+                                      <span class="font-medium text-fg shrink-0">
                                         @{thread.author}
                                       </span>
                                       <span class="truncate font-mono-code text-fg-subtle">
                                         {thread.filePath}:{thread.lineNumber}
                                       </span>
+                                      <Show when={replyCount() > 0}>
+                                        <span class="inline-flex shrink-0 items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-2xs font-medium text-ok">
+                                          <IconCheck class="h-2.5 w-2.5" />
+                                          <span>
+                                            {replyCount() === 1
+                                              ? 'Replied'
+                                              : `${replyCount()} replies`}
+                                          </span>
+                                        </span>
+                                      </Show>
+                                    </button>
+                                    <div class="flex items-center gap-1.5 shrink-0">
+                                      <span class="text-fg-subtle">
+                                        {thread.createdAt}
+                                      </span>
+                                      <Show when={thread.url}>
+                                        <a
+                                          href={thread.url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          title="Open review comment on GitHub"
+                                          onClick={(e) => e.stopPropagation()}
+                                          class="inline-flex items-center text-fg-subtle hover:text-fg transition"
+                                        >
+                                          <IconExternal class="h-3 w-3" />
+                                        </a>
+                                      </Show>
                                     </div>
-                                    <span class="shrink-0 text-fg-subtle">
-                                      {thread.createdAt}
-                                    </span>
                                   </div>
 
-                                  <pre class="border-l-2 border-border-strong bg-surface px-2.5 py-1 font-mono-code text-xs overflow-x-auto whitespace-pre">
-                                    <For each={tokens}>
-                                      {(tok) => (
-                                        <span class={TOKEN_CLASS[tok.kind]}>
-                                          {tok.text}
-                                        </span>
-                                      )}
-                                    </For>
-                                  </pre>
+                                  <Show
+                                    when={!isCollapsed()}
+                                    fallback={
+                                      <p
+                                        onClick={() =>
+                                          toggleCollapsed(thread.id)
+                                        }
+                                        class="truncate pl-4 text-xs text-fg-subtle cursor-pointer hover:text-fg-muted"
+                                      >
+                                        {thread.body}
+                                      </p>
+                                    }
+                                  >
+                                    <Show when={thread.codeSnippet}>
+                                      <pre class="border-l-2 border-border-strong bg-surface px-2.5 py-1 font-mono-code text-xs overflow-x-auto whitespace-pre">
+                                        <For each={tokens}>
+                                          {(tok) => (
+                                            <span class={TOKEN_CLASS[tok.kind]}>
+                                              {tok.text}
+                                            </span>
+                                          )}
+                                        </For>
+                                      </pre>
+                                    </Show>
 
-                                  <p class="text-sm leading-relaxed text-fg-muted">
-                                    {thread.body}
-                                  </p>
+                                    <p class="text-sm leading-relaxed text-fg-muted whitespace-pre-wrap break-words">
+                                      <RichInlineText text={thread.body} />
+                                    </p>
+
+                                    <Show when={replies().length > 0}>
+                                      <div class="mt-2 space-y-2 border-l-2 border-ok-border/70 pl-2.5">
+                                        <For each={replies()}>
+                                          {(reply) => (
+                                            <div class="space-y-0.5 text-xs">
+                                              <div class="flex items-center justify-between gap-2">
+                                                <span class="font-medium text-fg">
+                                                  @{reply.author}
+                                                </span>
+                                                <div class="flex items-center gap-1.5 shrink-0">
+                                                  <span class="text-fg-subtle">
+                                                    {reply.createdAt}
+                                                  </span>
+                                                  <Show when={reply.url}>
+                                                    <a
+                                                      href={reply.url}
+                                                      target="_blank"
+                                                      rel="noreferrer"
+                                                      title="Open reply on GitHub"
+                                                      onClick={(e) =>
+                                                        e.stopPropagation()
+                                                      }
+                                                      class="inline-flex items-center text-fg-subtle hover:text-fg transition"
+                                                    >
+                                                      <IconExternal class="h-2.5 w-2.5" />
+                                                    </a>
+                                                  </Show>
+                                                </div>
+                                              </div>
+                                              <p class="text-xs leading-relaxed text-fg-muted whitespace-pre-wrap break-words">
+                                                <RichInlineText text={reply.body} />
+                                              </p>
+                                            </div>
+                                          )}
+                                        </For>
+                                        <Show
+                                          when={replyCount() > replies().length}
+                                        >
+                                          <a
+                                            href={thread.url || pr.url}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            onClick={(e) => e.stopPropagation()}
+                                            class="inline-flex items-center gap-1 text-2xs text-fg-subtle hover:text-fg transition"
+                                          >
+                                            <span>
+                                              +
+                                              {replyCount() - replies().length}{' '}
+                                              more{' '}
+                                              {replyCount() -
+                                                replies().length ===
+                                              1
+                                                ? 'reply'
+                                                : 'replies'}
+                                            </span>
+                                            <IconExternal class="h-2.5 w-2.5" />
+                                          </a>
+                                        </Show>
+                                      </div>
+                                    </Show>
+                                  </Show>
                                 </div>
                               </div>
-                            </label>
+                            </div>
                           );
                         }}
                       </For>
@@ -479,18 +724,34 @@ export function PRReviewView() {
                       </summary>
                       <div class="mt-2 space-y-1.5 pl-2 border-l border-border">
                         <For each={resolved()}>
-                          {(thread) => (
-                            <div>
-                              <span class="text-fg-muted">
-                                @{thread.author}
-                              </span>{' '}
-                              ·{' '}
-                              <span class="font-mono-code text-fg-subtle">
-                                {thread.filePath}:{thread.lineNumber}
-                              </span>
-                              <p class="mt-0.5 text-fg-subtle">{thread.body}</p>
-                            </div>
-                          )}
+                          {(thread) => {
+                            const count = () =>
+                              Math.max(
+                                thread.replyCount ?? 0,
+                                thread.replies?.length ?? 0,
+                              );
+                            return (
+                              <div>
+                                <span class="text-fg-muted">
+                                  @{thread.author}
+                                </span>{' '}
+                                ·{' '}
+                                <span class="font-mono-code text-fg-subtle">
+                                  {thread.filePath}:{thread.lineNumber}
+                                </span>
+                                <Show when={count() > 0}>
+                                  <span class="text-fg-subtle">
+                                    {' '}
+                                    · {count()}{' '}
+                                    {count() === 1 ? 'reply' : 'replies'}
+                                  </span>
+                                </Show>
+                                <p class="mt-0.5 text-fg-subtle whitespace-pre-wrap break-words">
+                                  {thread.body}
+                                </p>
+                              </div>
+                            );
+                          }}
                         </For>
                       </div>
                     </details>
@@ -508,6 +769,12 @@ export function PRReviewView() {
           <div class="flex items-center gap-3 text-xs">
             <span class="text-fg-subtle tabular-nums">
               {totalUnresolvedCount()} unresolved
+              <Show when={repliedUnresolvedCount() > 0}>
+                <span class="text-ok">
+                  {' '}
+                  · {repliedUnresolvedCount()} replied
+                </span>
+              </Show>
             </span>
             <button
               type="button"
@@ -515,6 +782,13 @@ export function PRReviewView() {
               class="text-fg-muted hover:text-fg cursor-pointer"
             >
               Select all
+            </button>
+            <button
+              type="button"
+              onClick={toggleCollapseAll}
+              class="text-fg-muted hover:text-fg cursor-pointer"
+            >
+              {allUnresolvedCollapsed() ? 'Expand all' : 'Minimize all'}
             </button>
           </div>
 

@@ -21,7 +21,7 @@ import { formatFeedbackPrompt, slugify } from './format';
 
 export const IS_HOSTED_BUILD = import.meta.env.VITE_HOSTED === '1';
 export const DAEMON_URL_STORAGE_KEY = 'harbor:daemonUrl';
-export const DEFAULT_LOCAL_DAEMON_URL = 'http://127.0.0.1:7777';
+const DEFAULT_LOCAL_DAEMON_URL = 'http://127.0.0.1:7777';
 
 export function normalizeDaemonUrl(raw: string): string | null {
   const trimmed = raw.trim();

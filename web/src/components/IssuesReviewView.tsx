@@ -24,6 +24,7 @@ import {
   postIssuesReviewToGitHub,
   postIssueToGitHub,
   queueIssueAsComment,
+  reopenIssue,
   reviewOpen,
   reviewTab,
 } from '../store/harborStore';
@@ -53,6 +54,7 @@ const SEVERITY_ORDER: IssueSeverity[] = ['critical', 'high', 'medium', 'low'];
 
 export function IssuesReviewView() {
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('open');
+  const [selectedPRKey, setSelectedPRKey] = createSignal<'all' | string>('all');
   const [compactMode, setCompactMode] = createSignal(false);
   const [expandedIds, setExpandedIds] = createSignal<Record<string, boolean>>(
     {},
@@ -113,6 +115,7 @@ export function IssuesReviewView() {
     rowRefs.clear();
     setSelectedIds([]);
     setStatusFilter('open');
+    setSelectedPRKey('all');
     setExpandedIds({});
     setCollapsedSeverities({
       critical: false,
@@ -148,13 +151,87 @@ export function IssuesReviewView() {
     });
   });
 
+  const prGroups = createMemo(() => {
+    const byKey = new Map<
+      string,
+      {
+        key: string;
+        repo: string;
+        shortRepo: string;
+        number: number;
+        url: string;
+        openCount: number;
+        total: number;
+        posted: number;
+      }
+    >();
+    const repos = new Set<string>();
+    for (const iss of sortedAllIssues()) {
+      if (!iss.prRepo || !iss.prNumber || iss.prNumber <= 0) continue;
+      const key = `${iss.prRepo}#${iss.prNumber}`;
+      repos.add(iss.prRepo);
+      let entry = byKey.get(key);
+      if (!entry) {
+        const parts = iss.prRepo.split('/');
+        entry = {
+          key,
+          repo: iss.prRepo,
+          shortRepo: parts[parts.length - 1] || iss.prRepo,
+          number: iss.prNumber,
+          url: iss.prUrl || `https://github.com/${iss.prRepo}/pull/${iss.prNumber}`,
+          openCount: 0,
+          total: 0,
+          posted: 0,
+        };
+        byKey.set(key, entry);
+      }
+      entry.total++;
+      if (iss.status === 'open') entry.openCount++;
+      if (iss.githubCommentId) entry.posted++;
+    }
+    const multiRepo = repos.size > 1;
+    return Array.from(byKey.values()).map((g) => ({ ...g, multiRepo }));
+  });
+
+  createEffect(() => {
+    const key = selectedPRKey();
+    if (key !== 'all' && !prGroups().some((g) => g.key === key)) {
+      setSelectedPRKey('all');
+    }
+  });
+
+  const activePRGroup = createMemo(() => {
+    const groups = prGroups();
+    if (groups.length === 0) return null;
+    const key = selectedPRKey();
+    if (key !== 'all') {
+      return groups.find((g) => g.key === key) ?? null;
+    }
+    if (groups.length === 1) return groups[0];
+    return null;
+  });
+
+  const prBannerTotals = createMemo(() => {
+    const groups = prGroups();
+    const total = groups.reduce((acc, g) => acc + g.total, 0);
+    const posted = groups.reduce((acc, g) => acc + g.posted, 0);
+    return { total, posted };
+  });
+
+  const scopedIssues = createMemo<ReviewIssue[]>(() => {
+    const key = selectedPRKey();
+    const list = sortedAllIssues();
+    if (key === 'all') return list;
+    return list.filter((i) => `${i.prRepo}#${i.prNumber}` === key);
+  });
+
   const openIssues = createMemo(() =>
-    sortedAllIssues().filter((i) => i.status === 'open'),
+    scopedIssues().filter((i) => i.status === 'open'),
   );
 
   const visibleIssues = createMemo<ReviewIssue[]>(() => {
     const f = statusFilter();
-    const list = sortedAllIssues();
+    const list = scopedIssues();
     if (f === 'open') return list.filter((i) => i.status === 'open');
     if (f === 'resolved') return list.filter((i) => i.status !== 'open');
     return list;
@@ -177,26 +254,6 @@ export function IssuesReviewView() {
       severity: sev,
       items: list.filter((i) => i.severity === sev),
     })).filter((g) => g.items.length > 0);
-  });
-
-  const prBannerInfo = createMemo(() => {
-    const prIssues = sortedAllIssues().filter(
-      (i) => i.prRepo && i.prNumber && i.prNumber > 0,
-    );
-    if (prIssues.length === 0) return null;
-    const first = prIssues[0];
-    const uniquePRs = new Set(prIssues.map((i) => `${i.prRepo}#${i.prNumber}`));
-    const posted = prIssues.filter((i) => Boolean(i.githubCommentId)).length;
-    return {
-      repo: first.prRepo!,
-      number: first.prNumber!,
-      url:
-        first.prUrl ||
-        `https://github.com/${first.prRepo}/pull/${first.prNumber}`,
-      multiPR: uniquePRs.size > 1,
-      posted,
-      total: prIssues.length,
-    };
   });
 
   const hasDiffFile = (issue: ReviewIssue) =>
@@ -325,17 +382,11 @@ export function IssuesReviewView() {
     selectedIssues().filter((i) => i.status === 'open'),
   );
 
-  const selectedPostablePRIssues = createMemo(() => {
-    const list = selectedIssues().filter(
-      (i) => i.prRepo && i.prNumber && !i.githubCommentId,
-    );
-    if (list.length === 0) return [];
-    const key = `${list[0].prRepo}#${list[0].prNumber}`;
-    if (list.some((i) => `${i.prRepo}#${i.prNumber}` !== key)) {
-      return [];
-    }
-    return list;
-  });
+  const selectedPostablePRIssues = createMemo(() =>
+    selectedIssues().filter(
+      (i) => Boolean(i.prRepo && i.prNumber && !i.githubCommentId),
+    ),
+  );
 
   const openNoteEditor = (issue: ReviewIssue) => {
     if (editingNoteId() === issue.id) {
@@ -485,18 +536,36 @@ export function IssuesReviewView() {
           );
         }
       }
-      const res = await postIssuesReviewToGitHub(agentId, {
-        issueIds: list.map((i) => i.id),
-        event: batchEvent(),
-        commentBodies,
-      });
+      const groups = new Map<string, ReviewIssue[]>();
+      for (const iss of list) {
+        const key = `${iss.prRepo}#${iss.prNumber}`;
+        const arr = groups.get(key) ?? [];
+        arr.push(iss);
+        groups.set(key, arr);
+      }
+
+      let totalPosted = 0;
+      let lastRes: { reviewUrl: string; state: string; count: number } | null =
+        null;
+      for (const groupIssues of groups.values()) {
+        const res = await postIssuesReviewToGitHub(agentId, {
+          issueIds: groupIssues.map((i) => i.id),
+          event: batchEvent(),
+          commentBodies,
+        });
+        totalPosted += res.count;
+        lastRes = res;
+      }
+
       setSelectedIds([]);
       setComposer(null);
-      setLastBatchReview({
-        url: res.reviewUrl,
-        state: res.state,
-        count: res.count,
-      });
+      if (lastRes) {
+        setLastBatchReview({
+          url: lastRes.reviewUrl,
+          state: lastRes.state,
+          count: totalPosted,
+        });
+      }
     } catch (err) {
       setBatchError(
         err instanceof Error ? err.message : 'Failed to submit PR review',
@@ -516,12 +585,28 @@ export function IssuesReviewView() {
       isMultiTarget() && validTargetNames().has(issue.targetName)
         ? issue.targetName
         : undefined;
+    const prBadge = () => {
+      const groups = prGroups();
+      if (
+        selectedPRKey() !== 'all' ||
+        groups.length <= 1 ||
+        !issue.prRepo ||
+        !issue.prNumber
+      ) {
+        return undefined;
+      }
+      const multiRepo = groups[0]?.multiRepo ?? false;
+      const parts = issue.prRepo.split('/');
+      const shortRepo = parts[parts.length - 1] || issue.prRepo;
+      return multiRepo ? `${shortRepo}#${issue.prNumber}` : `#${issue.prNumber}`;
+    };
     const displayPath = () => formatDisplayPath(issue.filePath, targets());
     return (
       <IssueCard
         issue={issue}
         grouped
         targetPrefix={targetPrefix()}
+        prBadge={prBadge()}
         displayPath={displayPath()}
         compact={compactMode()}
         expanded={Boolean(expandedIds()[issue.id])}
@@ -543,6 +628,7 @@ export function IssuesReviewView() {
         onToggleSelect={() => toggleSelected(issue.id)}
         onToggleExpand={() => toggleExpanded(issue.id)}
         onDismiss={() => dismissIssue(issue.agentId, issue.id)}
+        onReopen={() => reopenIssue(issue.agentId, issue.id)}
         onOpenNote={() => openNoteEditor(issue)}
         onUpdateNoteDraft={(val) => setNoteDraft(val)}
         onSaveNote={() => saveIssueNote(issue.id)}
@@ -578,31 +664,93 @@ export function IssuesReviewView() {
 
   return (
     <div class="flex h-full flex-col min-h-0 bg-canvas">
-      {/* PR Context Strip (shown only when PR-linked issues exist) */}
-      <Show when={prBannerInfo()}>
-        {(pr) => (
-          <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3.5 py-1.5 text-xs">
-            <a
-              href={pr().url}
-              target="_blank"
-              rel="noreferrer"
-              class="inline-flex items-center gap-1.5 font-mono-code text-fg hover:text-accent transition min-w-0"
-              title="Open Pull Request on GitHub"
-            >
-              <IconGitBranch class="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
-              <span class="truncate">
-                {pr().repo} #{pr().number}
-              </span>
-              <Show when={pr().multiPR}>
-                <span class="text-fg-subtle">(+more)</span>
+      {/* PR Context / Selector Strip (shown only when PR-linked issues exist) */}
+      <Show when={prGroups().length > 0}>
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 py-1.5 text-xs">
+          <Show
+            when={prGroups().length > 1}
+            fallback={
+              <Show when={activePRGroup()}>
+                {(pr) => (
+                  <a
+                    href={pr().url}
+                    target="_blank"
+                    rel="noreferrer"
+                    class="inline-flex items-center gap-1.5 font-mono-code text-fg hover:text-accent transition min-w-0"
+                    title="Open Pull Request on GitHub"
+                  >
+                    <IconGitBranch class="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
+                    <span class="truncate">
+                      {pr().repo} #{pr().number}
+                    </span>
+                    <IconExternal class="h-3 w-3 shrink-0 text-fg-subtle" />
+                  </a>
+                )}
               </Show>
-              <IconExternal class="h-3 w-3 shrink-0 text-fg-subtle" />
-            </a>
-            <span class="font-mono-code text-2xs text-fg-subtle tabular-nums shrink-0">
-              {pr().posted}/{pr().total} posted
+            }
+          >
+            <div class="no-scrollbar flex items-center gap-1 overflow-x-auto min-w-0">
+              <button
+                type="button"
+                onClick={() => setSelectedPRKey('all')}
+                class={`shrink-0 rounded px-2 py-0.5 transition cursor-pointer ${
+                  selectedPRKey() === 'all'
+                    ? 'bg-surface-2 text-fg font-medium'
+                    : 'text-fg-subtle hover:text-fg-muted'
+                }`}
+              >
+                All ({prBannerTotals().total})
+              </button>
+              <For each={prGroups()}>
+                {(grp) => {
+                  const isSelected = () => selectedPRKey() === grp.key;
+                  const label = () =>
+                    grp.multiRepo
+                      ? `${grp.shortRepo}#${grp.number}`
+                      : `#${grp.number}`;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPRKey(grp.key)}
+                      title={`${grp.repo} #${grp.number}`}
+                      class={`inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 font-mono-code transition cursor-pointer ${
+                        isSelected()
+                          ? 'bg-surface-2 text-fg font-medium'
+                          : 'text-fg-subtle hover:text-fg-muted'
+                      }`}
+                    >
+                      <span>{label()}</span>
+                      <span class="text-fg-subtle tabular-nums">
+                        ({grp.openCount})
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <Show when={prGroups().length > 1 && activePRGroup()}>
+              {(pr) => (
+                <a
+                  href={pr().url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`Open ${pr().repo} #${pr().number} on GitHub`}
+                  class="inline-flex items-center gap-1 text-2xs text-fg-muted hover:text-fg transition"
+                >
+                  <span>GitHub</span>
+                  <IconExternal class="h-3 w-3" />
+                </a>
+              )}
+            </Show>
+            <span class="font-mono-code text-2xs text-fg-subtle tabular-nums">
+              {activePRGroup()?.posted ?? prBannerTotals().posted}/
+              {activePRGroup()?.total ?? prBannerTotals().total} posted
             </span>
           </div>
-        )}
+        </div>
       </Show>
 
       {/* Clean Single Status & View Filter Bar */}

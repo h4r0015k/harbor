@@ -1,8 +1,8 @@
 import type { AgentPlan, PlanStep } from '../types';
 
-export type StepDiffKind = 'added' | 'updated' | 'unchanged';
+type StepDiffKind = 'added' | 'updated' | 'unchanged';
 
-export interface StepDiffEntry {
+interface StepDiffEntry {
   kind: StepDiffKind;
   prevStep?: PlanStep;
   titleChanged?: boolean;
@@ -10,7 +10,7 @@ export interface StepDiffEntry {
   filesChanged?: boolean;
 }
 
-export interface PlanDiff {
+interface PlanDiff {
   prevVersion: number;
   summaryChanged: boolean;
   prevSummary?: string;

@@ -50,9 +50,8 @@ import type {
 } from '../types';
 
 export type ReviewTab = 'plan' | 'local' | 'issues' | 'pr' | 'deploy';
-type TerminalLayout = 'single' | 'multi';
-export type DockSlotIndex = 0 | 1 | 2;
-type DockSlots = [string | null, string | null, string | null];
+export type SplitDirection = 'horizontal' | 'vertical';
+export type DropZone = 'left' | 'right' | 'top' | 'bottom' | 'center';
 
 interface DiffJumpTarget {
   targetId: string;
@@ -76,6 +75,7 @@ interface HarborState {
   planLocalEditedByAgent: Record<string, boolean>;
   prsByAgent: Record<string, PullRequest[]>;
   prsLoadingByAgent: Record<string, boolean>;
+  prsErrorByAgent: Record<string, string | null>;
   issuesByAgent: Record<string, ReviewIssue[]>;
   planPendingByAgent: Record<string, boolean>;
   lastDiffUpdateByAgent: Record<string, string>;
@@ -102,6 +102,7 @@ const [state, setState] = createStore<HarborState>({
   planLocalEditedByAgent: {},
   prsByAgent: {},
   prsLoadingByAgent: {},
+  prsErrorByAgent: {},
   issuesByAgent: {},
   planPendingByAgent: {},
   lastDiffUpdateByAgent: {},
@@ -166,10 +167,10 @@ const [sidebarOpen, setSidebarOpen] = createSignal(true);
 const [sidebarCompact, setSidebarCompact] = createSignal(false);
 const [reviewOpen, setReviewOpen] = createSignal(true);
 const [reviewSize, setReviewSize] = createSignal<ReviewSize>('wide');
-const [terminalLayout, setTerminalLayout] =
-  createSignal<TerminalLayout>('single');
-const [mainSplitPercent, setMainSplitPercent] = createSignal(58);
-const [dockSlots, setDockSlots] = createSignal<DockSlots>([null, null, null]);
+const [workspacePanes, setWorkspacePanes] = createSignal<string[]>([]);
+const [splitDirection, setSplitDirection] =
+  createSignal<SplitDirection>('horizontal');
+const [draggingAgentId, setDraggingAgentId] = createSignal<string | null>(null);
 const [sidebarWidth, setSidebarWidth] = createSignal(248);
 const [reviewWidth, setReviewWidth] = createSignal(540);
 const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
@@ -340,6 +341,10 @@ const activePRsLoading = createMemo<boolean>(() =>
   Boolean(state.prsLoadingByAgent[activeAgentId() ?? '']),
 );
 
+const activePRsError = createMemo<string | null>(
+  () => state.prsErrorByAgent[activeAgentId() ?? ''] ?? null,
+);
+
 const activeDeploymentsError = createMemo<string | null>(
   () => state.deploymentsErrorByAgent[activeAgentId() ?? ''] ?? null,
 );
@@ -371,10 +376,20 @@ export function hasAgent(agentId: string): boolean {
   return state.agents.some((a) => a.id === agentId);
 }
 
+export function getAgentPaneNumber(agentId: string): number | null {
+  const panes = workspacePanes();
+  if (panes.length <= 1) return null;
+  const idx = panes.indexOf(agentId);
+  return idx !== -1 ? idx + 1 : null;
+}
+
 export function getAgentPlacement(agentId: string): string | null {
-  if (activeAgentId() === agentId) return 'main';
-  const idx = dockSlots().indexOf(agentId);
-  return idx !== -1 ? `slot ${idx + 1}` : null;
+  const panes = workspacePanes();
+  if (panes.length > 1) {
+    const idx = panes.indexOf(agentId);
+    return idx !== -1 ? `pane ${idx + 1}` : null;
+  }
+  return activeAgentId() === agentId ? 'active' : null;
 }
 
 export function getAgentStats(agent: Agent): {
@@ -690,26 +705,63 @@ function syncTargetStatsFromDiff(agentId: string): void {
 }
 
 async function hydrateAgentReviewData(agentId: string): Promise<void> {
-  const [workingDiff, branchDiff, prs, plan, planHistory, issues, deployments] =
-    await Promise.all([
-      api.getDiff(agentId, 'working'),
-      api.getDiff(agentId, 'branch'),
-      api.getPRs(agentId),
-      api.getPlan(agentId),
-      api.getPlanHistory(agentId),
-      api.getIssues(agentId),
-      isMockMode() ? api.getDeployments(agentId) : Promise.resolve(undefined),
-    ]);
-  setState('diffsByAgent', agentId, {
-    working: workingDiff,
-    branch: branchDiff,
-  });
-  setState('prsByAgent', agentId, prs);
-  setState('plansByAgent', agentId, plan);
-  setState('planHistoryByAgent', agentId, planHistory);
-  setState('issuesByAgent', agentId, issues);
-  if (deployments !== undefined) {
-    setState('deploymentsByAgent', agentId, deployments);
+  const [
+    workingDiffRes,
+    branchDiffRes,
+    prsRes,
+    planRes,
+    planHistoryRes,
+    issuesRes,
+    deploymentsRes,
+  ] = await Promise.allSettled([
+    api.getDiff(agentId, 'working'),
+    api.getDiff(agentId, 'branch'),
+    api.getPRs(agentId),
+    api.getPlan(agentId),
+    api.getPlanHistory(agentId),
+    api.getIssues(agentId),
+    isMockMode() ? api.getDeployments(agentId) : Promise.resolve(undefined),
+  ]);
+
+  if (
+    workingDiffRes.status === 'fulfilled' ||
+    branchDiffRes.status === 'fulfilled'
+  ) {
+    const prev = state.diffsByAgent[agentId];
+    setState('diffsByAgent', agentId, {
+      working:
+        workingDiffRes.status === 'fulfilled'
+          ? workingDiffRes.value
+          : (prev?.working ?? []),
+      branch:
+        branchDiffRes.status === 'fulfilled'
+          ? branchDiffRes.value
+          : (prev?.branch ?? []),
+    });
+  }
+  if (prsRes.status === 'fulfilled') {
+    setState('prsByAgent', agentId, prsRes.value);
+    setState('prsErrorByAgent', agentId, null);
+  } else {
+    setState(
+      'prsErrorByAgent',
+      agentId,
+      prsRes.reason instanceof Error
+        ? prsRes.reason.message
+        : 'Unable to load GitHub pull requests',
+    );
+  }
+  if (planRes.status === 'fulfilled') {
+    setState('plansByAgent', agentId, planRes.value);
+  }
+  if (planHistoryRes.status === 'fulfilled') {
+    setState('planHistoryByAgent', agentId, planHistoryRes.value);
+  }
+  if (issuesRes.status === 'fulfilled') {
+    setState('issuesByAgent', agentId, issuesRes.value);
+  }
+  if (deploymentsRes.status === 'fulfilled' && deploymentsRes.value !== undefined) {
+    setState('deploymentsByAgent', agentId, deploymentsRes.value);
   }
 }
 
@@ -757,7 +809,7 @@ async function resyncAfterReconnect(): Promise<void> {
     if (agents.length > 0 && (!cur || !agents.some((a) => a.id === cur))) {
       setActiveAgentId(agents[0].id);
     }
-    await Promise.all(agents.map((a) => hydrateAgentReviewData(a.id)));
+    await Promise.allSettled(agents.map((a) => hydrateAgentReviewData(a.id)));
   } catch {
     // Retry on next reconnect or user action
   }
@@ -922,6 +974,7 @@ function connectEventStream(): void {
     const ev = parseSSE<{ agentId?: string; payload?: PullRequest[] }>(e);
     if (!ev?.agentId || !ev.payload) return;
     setState('prsByAgent', ev.agentId, ev.payload);
+    setState('prsErrorByAgent', ev.agentId, null);
     if (ev.payload.length > 0) {
       announce(
         `Linked ${ev.payload.length} pull request${ev.payload.length === 1 ? '' : 's'}`,
@@ -996,78 +1049,145 @@ export async function loadInitialData(): Promise<void> {
     }
 
     const currentMain = activeAgentId();
-    const others = agents.filter((a) => a.id !== currentMain);
-    setDockSlots([
-      others[0]?.id ?? null,
-      others[1]?.id ?? null,
-      others[2]?.id ?? null,
-    ]);
+    if (currentMain && workspacePanes().length === 0) {
+      setWorkspacePanes([currentMain]);
+    }
 
-    await Promise.all(agents.map((a) => hydrateAgentReviewData(a.id)));
+    await Promise.allSettled(agents.map((a) => hydrateAgentReviewData(a.id)));
   } catch (err) {
     console.warn('Unable to reach Harbor API:', err);
   }
   connectEventStream();
 }
 
-export function assignDockSlot(
-  slotIndex: DockSlotIndex,
-  agentId: string | null,
-): void {
-  const slots: DockSlots = [...dockSlots()];
-
-  if (agentId === null) {
-    slots[slotIndex] = null;
-    setDockSlots(slots);
-    return;
-  }
-
-  const currentMain = activeAgentId();
-  if (agentId === currentMain) {
-    const previousInSlot = slots[slotIndex];
-    if (!previousInSlot) return;
-    slots[slotIndex] = currentMain;
-    setDockSlots(slots);
-    setActiveAgentId(previousInSlot);
-    return;
-  }
-
-  const existingSlotIdx = slots.findIndex((id) => id === agentId);
-  if (existingSlotIdx !== -1) {
-    if (existingSlotIdx === slotIndex) return;
-    const displaced = slots[slotIndex];
-    slots[slotIndex] = agentId;
-    slots[existingSlotIdx] = displaced;
-    setDockSlots(slots);
-    return;
-  }
-
-  slots[slotIndex] = agentId;
-  setDockSlots(slots);
+function normalizedWorkspacePanes(): string[] {
+  const cur = workspacePanes().filter((id) => hasAgent(id));
+  if (cur.length > 0) return cur;
+  const current = activeAgentId();
+  return current && hasAgent(current) ? [current] : [];
 }
 
-export function promoteDockSlot(slotIndex: DockSlotIndex): void {
-  const slots: DockSlots = [...dockSlots()];
-  const targetId = slots[slotIndex];
-  if (!targetId) return;
+export function openAgentInSplit(
+  agentId: string,
+  zone: DropZone = 'right',
+): void {
+  if (!hasAgent(agentId)) return;
+  const cur = normalizedWorkspacePanes();
 
-  const previousMain = activeAgentId();
-  slots[slotIndex] =
-    previousMain && previousMain !== targetId ? previousMain : null;
-  setDockSlots(slots);
-  setActiveAgentId(targetId);
+  if (zone === 'center') {
+    if (cur.includes(agentId)) {
+      selectAgent(agentId);
+      return;
+    }
+    if (cur.length <= 1) {
+      setWorkspacePanes([agentId]);
+    } else {
+      const target = activeAgentId();
+      const idx = target ? cur.indexOf(target) : -1;
+      const replaceIdx = idx !== -1 ? idx : 0;
+      const next = [...cur];
+      next[replaceIdx] = agentId;
+      setWorkspacePanes(next);
+    }
+    selectAgent(agentId);
+    return;
+  }
+
+  const nextDir: SplitDirection =
+    zone === 'top' || zone === 'bottom' ? 'vertical' : 'horizontal';
+  setSplitDirection(nextDir);
+
+  const insertBefore = zone === 'left' || zone === 'top';
+  if (cur.includes(agentId)) {
+    if (cur.length >= 2) {
+      const rest = cur.filter((id) => id !== agentId);
+      setWorkspacePanes(insertBefore ? [agentId, ...rest] : [...rest, agentId]);
+    }
+    selectAgent(agentId);
+    return;
+  }
+
+  let next = [...cur];
+  if (next.length >= 4) {
+    const active = activeAgentId();
+    let dropIdx = -1;
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (next[i] !== active) {
+        dropIdx = i;
+        break;
+      }
+    }
+    if (dropIdx === -1) dropIdx = next.length - 1;
+    next.splice(dropIdx, 1);
+    announce('Max 4 split panes — replaced oldest pane');
+  }
+
+  next = insertBefore ? [agentId, ...next] : [...next, agentId];
+  const wasSingle = cur.length <= 1;
+  setWorkspacePanes(next);
+
+  if (wasSingle && next.length > 1) {
+    if (reviewSize() === 'full') {
+      setReviewSize('normal');
+    }
+    if (reviewWidth() > 440) {
+      setReviewWidth(440);
+    }
+  }
+
+  selectAgent(agentId);
+}
+
+export function closeWorkspacePane(agentId: string): void {
+  const cur = normalizedWorkspacePanes();
+  const next = cur.filter((id) => id !== agentId);
+  if (next.length === 0) {
+    setWorkspacePanes(cur.includes(agentId) ? [agentId] : []);
+    return;
+  }
+  setWorkspacePanes(next);
+  if (activeAgentId() === agentId) {
+    selectAgent(next[0]);
+  }
+}
+
+export function collapseToSinglePane(keepAgentId?: string): void {
+  const target =
+    keepAgentId && hasAgent(keepAgentId) ? keepAgentId : activeAgentId();
+  setWorkspacePanes(target && hasAgent(target) ? [target] : []);
+  if (target && hasAgent(target) && activeAgentId() !== target) {
+    selectAgent(target);
+  }
+}
+
+export function toggleSplitNextAgent(): void {
+  const cur = normalizedWorkspacePanes();
+  if (cur.length > 1) {
+    collapseToSinglePane();
+    return;
+  }
+  const active = activeAgentId();
+  const other = state.agents.find((a) => a.id !== active);
+  if (other) {
+    openAgentInSplit(other.id, 'right');
+  }
 }
 
 export function selectAgent(id: string): void {
   const previousMain = activeAgentId();
-  if (previousMain === id) return;
-
-  const slots: DockSlots = [...dockSlots()];
-  const dockedIdx = slots.findIndex((slotId) => slotId === id);
-  if (dockedIdx !== -1) {
-    slots[dockedIdx] = previousMain ?? null;
-    setDockSlots(slots);
+  const cur = workspacePanes().filter((paneId) => hasAgent(paneId));
+  if (!cur.includes(id)) {
+    if (cur.length <= 1) {
+      setWorkspacePanes([id]);
+    } else {
+      const replaceIdx = previousMain ? cur.indexOf(previousMain) : -1;
+      const next = [...cur];
+      next[replaceIdx !== -1 ? replaceIdx : 0] = id;
+      setWorkspacePanes(next);
+    }
   }
+
+  if (previousMain === id) return;
 
   setActiveAgentId(id);
   if (
@@ -1083,7 +1203,6 @@ export function selectAgent(id: string): void {
 }
 
 export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
-  const previousMain = activeAgentId();
   const created = await api.createAgent(input);
   if (!state.agents.some((a) => a.id === created.id)) {
     setState('agents', (prev) => [created, ...prev]);
@@ -1130,16 +1249,7 @@ export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
     setState('issuesByAgent', created.id, []);
   }
 
-  if (previousMain) {
-    const slots: DockSlots = [...dockSlots()];
-    const emptyIdx = slots.findIndex((slotId) => slotId === null);
-    if (emptyIdx !== -1 && !slots.includes(previousMain)) {
-      slots[emptyIdx] = previousMain;
-      setDockSlots(slots);
-    }
-  }
-
-  setActiveAgentId(created.id);
+  selectAgent(created.id);
   return created;
 }
 
@@ -1178,6 +1288,7 @@ function removeAgentLocalState(id: string): void {
   setState('planLocalEditedByAgent', produce((m) => { delete m[id]; }));
   setState('prsByAgent', produce((m) => { delete m[id]; }));
   setState('prsLoadingByAgent', produce((m) => { delete m[id]; }));
+  setState('prsErrorByAgent', produce((m) => { delete m[id]; }));
   setState('issuesByAgent', produce((m) => { delete m[id]; }));
   setState('planPendingByAgent', produce((m) => { delete m[id]; }));
   setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
@@ -1190,29 +1301,22 @@ function removeAgentLocalState(id: string): void {
   setState('deploymentsLoadingByAgent', produce((m) => { delete m[id]; }));
   setState('deploymentsErrorByAgent', produce((m) => { delete m[id]; }));
 
-  const nextSlots: DockSlots = [
-    dockSlots()[0] === id ? null : dockSlots()[0],
-    dockSlots()[1] === id ? null : dockSlots()[1],
-    dockSlots()[2] === id ? null : dockSlots()[2],
-  ];
+  const nextPanes = workspacePanes().filter((paneId) => paneId !== id && hasAgent(paneId));
 
   if (activeAgentId() === id) {
     const remaining = state.agents;
     if (remaining.length === 0) {
       setActiveAgentId(null);
-      setDockSlots([null, null, null]);
+      setWorkspacePanes([]);
     } else {
       const nextIndex = Math.min(idx, remaining.length - 1);
-      const promotedId = remaining[Math.max(0, nextIndex)].id;
+      const promotedId =
+        nextPanes[0] ?? remaining[Math.max(0, nextIndex)].id;
       setActiveAgentId(promotedId);
-      setDockSlots([
-        nextSlots[0] === promotedId ? null : nextSlots[0],
-        nextSlots[1] === promotedId ? null : nextSlots[1],
-        nextSlots[2] === promotedId ? null : nextSlots[2],
-      ]);
+      setWorkspacePanes(nextPanes.length > 0 ? nextPanes : [promotedId]);
     }
   } else {
-    setDockSlots(nextSlots);
+    setWorkspacePanes(nextPanes);
   }
 }
 
@@ -1226,6 +1330,22 @@ export function dismissIssue(agentId: string, issueId: string): void {
     }),
   );
   void api.updateIssueStatus(agentId, issueId, 'dismissed').catch(() => {});
+}
+
+export function reopenIssue(agentId: string, issueId: string): void {
+  setState(
+    'issuesByAgent',
+    agentId,
+    (issue) => issue.id === issueId,
+    produce((issue) => {
+      issue.status = 'open';
+      issue.resolution = undefined;
+    }),
+  );
+  void api
+    .updateIssueStatus(agentId, issueId, 'open')
+    .then(() => announce('Issue reopened'))
+    .catch(() => {});
 }
 
 export async function postIssueToGitHub(
@@ -1546,23 +1666,6 @@ export async function sendPRThreadsToAgent(threadIds: string[]): Promise<void> {
   await dispatchFeedbackToAgent(id, items);
 }
 
-let reviewSizeBeforeMulti: ReviewSize = 'wide';
-
-export function toggleTerminalLayout(): void {
-  if (terminalLayout() === 'single') {
-    reviewSizeBeforeMulti = reviewSize();
-    setReviewSize('normal');
-    if (reviewWidth() > 440) {
-      setReviewWidth(420);
-    }
-    setTerminalLayout('multi');
-    return;
-  }
-
-  setTerminalLayout('single');
-  setReviewSize(reviewSizeBeforeMulti);
-}
-
 export function addPlanNote(input: {
   agentId: string;
   stepId?: string;
@@ -1593,6 +1696,295 @@ export function addPlanNote(input: {
 
 export function removePlanNote(id: string): void {
   setState('planNotes', (prev) => prev.filter((n) => n.id !== id));
+}
+
+export function setQuestionDecisionNote(
+  questionIndex: number,
+  questionText: string,
+  answer: string,
+): void {
+  const id = activeAgentId();
+  const body = answer.trim();
+  if (!id || !body) return;
+
+  const existing = state.planNotes.find(
+    (n) => n.agentId === id && n.questionIndex === questionIndex,
+  );
+  if (existing && existing.body.trim() === body) {
+    setState('planNotes', (prev) => prev.filter((n) => n.id !== existing.id));
+    return;
+  }
+
+  const nextNote: PlanNote = {
+    id:
+      existing?.id ??
+      `pnote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    agentId: id,
+    questionIndex,
+    targetLabel: questionText,
+    kind: 'question',
+    body,
+    createdAt: 'just now',
+  };
+  setState('planNotes', (prev) => [
+    ...prev.filter(
+      (n) => !(n.agentId === id && n.questionIndex === questionIndex),
+    ),
+    nextNote,
+  ]);
+}
+
+function parseStepFilesInput(
+  raw: string,
+  targets: WorkspaceTarget[],
+): PlanStep['files'] | undefined {
+  const tokens = raw
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return undefined;
+
+  const defaultTarget = targets.find((t) => t.kind !== 'folder')?.name ?? targets[0]?.name ?? 'workspace';
+  const targetNames = new Set(targets.map((t) => t.name.toLowerCase()));
+
+  return tokens.map((token) => {
+    let targetName = defaultTarget;
+    let rest = token;
+    const colonIdx = token.indexOf(':');
+    if (colonIdx > 1) {
+      const maybeTarget = token.slice(0, colonIdx).trim();
+      if (targetNames.has(maybeTarget.toLowerCase())) {
+        targetName =
+          targets.find((t) => t.name.toLowerCase() === maybeTarget.toLowerCase())
+            ?.name ?? maybeTarget;
+        rest = token.slice(colonIdx + 1).trim();
+      }
+    }
+    let lineNumber: number | undefined;
+    const lineMatch = rest.match(/^(.*):(\d+)$/);
+    if (lineMatch && lineMatch[1].trim()) {
+      rest = lineMatch[1].trim();
+      lineNumber = Number(lineMatch[2]);
+    }
+    return {
+      targetName,
+      filePath: rest,
+      ...(lineNumber !== undefined ? { lineNumber } : {}),
+    };
+  });
+}
+
+export async function addActivePlanStep(
+  title: string,
+  detail: string,
+  filesRaw = '',
+): Promise<void> {
+  const id = activeAgentId();
+  const plan = activePlan();
+  const nextTitle = title.trim();
+  if (
+    !id ||
+    !plan ||
+    plan.status !== 'draft' ||
+    state.planPendingByAgent[id] ||
+    !nextTitle
+  ) {
+    return;
+  }
+
+  let nextNum = plan.steps.length + 1;
+  const existingIds = new Set(plan.steps.map((s) => s.id));
+  while (existingIds.has(`step-${nextNum}`)) {
+    nextNum++;
+  }
+  const files = parseStepFilesInput(filesRaw, activeAgent()?.targets ?? []);
+  const newStep: PlanStep = {
+    id: `step-${nextNum}`,
+    title: nextTitle,
+    detail: detail.trim() || nextTitle,
+    ...(files ? { files } : {}),
+    status: 'pending',
+  };
+
+  const nextPlan: AgentPlan = {
+    ...plan,
+    steps: [...plan.steps, newStep],
+    updatedAt: 'just now',
+  };
+
+  setState('plansByAgent', id, nextPlan);
+  setState('planLocalEditedByAgent', id, true);
+
+  try {
+    const saved = await api.submitPlan(id, nextPlan);
+    setState('plansByAgent', id, saved);
+    announce(`Added step "${nextTitle}"`);
+  } catch {
+    setState('plansByAgent', id, plan);
+    announce('Failed to add step');
+  }
+}
+
+export async function moveActivePlanStep(
+  stepId: string,
+  direction: 'up' | 'down',
+): Promise<void> {
+  const id = activeAgentId();
+  const plan = activePlan();
+  if (!id || !plan || plan.status !== 'draft' || state.planPendingByAgent[id]) {
+    return;
+  }
+  const index = plan.steps.findIndex((s) => s.id === stepId);
+  const swapIndex = direction === 'up' ? index - 1 : index + 1;
+  if (index === -1 || swapIndex < 0 || swapIndex >= plan.steps.length) {
+    return;
+  }
+
+  const nextSteps = [...plan.steps];
+  const [item] = nextSteps.splice(index, 1);
+  nextSteps.splice(swapIndex, 0, item);
+
+  const nextPlan: AgentPlan = {
+    ...plan,
+    steps: nextSteps,
+    updatedAt: 'just now',
+  };
+
+  setState('plansByAgent', id, nextPlan);
+  setState('planLocalEditedByAgent', id, true);
+
+  try {
+    const saved = await api.submitPlan(id, nextPlan);
+    setState('plansByAgent', id, saved);
+    announce(`Moved "${item.title}" ${direction}`);
+  } catch {
+    setState('plansByAgent', id, plan);
+    announce('Failed to reorder step');
+  }
+}
+
+export async function togglePlanVerificationItem(
+  verifyId: string,
+): Promise<void> {
+  const id = activeAgentId();
+  const plan = activePlan();
+  if (!id || !plan || !plan.verification || state.planPendingByAgent[id]) {
+    return;
+  }
+  const target = plan.verification.find((v) => v.id === verifyId);
+  if (!target) return;
+
+  const nextStatus = target.status === 'passed' ? 'pending' : 'passed';
+  const nextPlan: AgentPlan = {
+    ...plan,
+    verification: plan.verification.map((v) =>
+      v.id === verifyId ? { ...v, status: nextStatus } : v,
+    ),
+    updatedAt: 'just now',
+  };
+
+  setState('plansByAgent', id, nextPlan);
+  try {
+    const saved = await api.submitPlan(id, nextPlan);
+    setState('plansByAgent', id, saved);
+  } catch {
+    setState('plansByAgent', id, plan);
+    announce('Failed to update verification check');
+  }
+}
+
+export async function reviseRemainingPlan(instruction: string): Promise<void> {
+  const id = activeAgentId();
+  const plan = activePlan();
+  const trimmed = instruction.trim();
+  if (!id || !plan || !trimmed || !hasAgent(id) || state.planPendingByAgent[id]) {
+    return;
+  }
+
+  const doneTitles = plan.steps
+    .filter((s) => s.status === 'done')
+    .map((s) => s.title);
+  const remainingLines = plan.steps
+    .filter((s) => s.status === 'pending' || s.status === 'in_progress')
+    .map((s) => `- ${s.title} (${s.id})`);
+
+  const lines = [
+    `Pause current execution of Plan v${plan.version} ("${plan.title}") and revise the remaining work:`,
+    `Revision request: ${trimmed}`,
+  ];
+  if (doneTitles.length > 0) {
+    lines.push(
+      `Already completed steps (preserve as "done"): ${doneTitles.join(', ')}`,
+    );
+  }
+  if (remainingLines.length > 0) {
+    lines.push('Remaining steps to revise:', ...remainingLines);
+  }
+  lines.push(
+    `Publish the updated plan as v${plan.version + 1} (status "draft") via mcp__harbor__harbor_submit_plan and wait for approval before continuing.`,
+  );
+
+  const prompt = lines.join('\n');
+  setState('planPendingByAgent', id, true);
+  setAgentStatus(id, 'working', `Revising Plan v${plan.version}`);
+
+  if (!isMockMode()) {
+    try {
+      const res = await api.sendPlanFeedback(id, prompt);
+      if (!res.injected) {
+        setState('planPendingByAgent', id, false);
+        announce('Unable to deliver revision request to terminal');
+      } else {
+        announce(`Requested revision for Plan v${plan.version}`);
+      }
+    } catch {
+      setState('planPendingByAgent', id, false);
+      announce('Failed to send plan revision request');
+    }
+    return;
+  }
+
+  const note: PlanNote = {
+    id: `pnote-${Date.now()}`,
+    agentId: id,
+    kind: 'suggestion',
+    body: trimmed,
+    createdAt: 'just now',
+  };
+  appendTerminalOutput(
+    id,
+    `\r\n\x1b[34m❯ [harbor plan revision]\x1b[0m\r\n${prompt.replace(/\n/g, '\r\n')}\r\n\r\n\x1b[32m✻ Revising remaining steps via harbor_submit_plan...\x1b[0m\r\n`,
+  );
+
+  setTimeout(() => {
+    void import('../lib/mockData').then(({ reviseMockPlan }) => {
+      if (!hasAgent(id)) return;
+      const current = state.plansByAgent[id] ?? plan;
+      const revised = {
+        ...reviseMockPlan(current, [note]),
+        status: 'draft' as const,
+      };
+      if (revised.version > current.version) {
+        setState('planHistoryByAgent', id, (hist = []) => {
+          if (hist.some((h) => h.version === current.version)) return hist;
+          return [...hist, current].slice(-10);
+        });
+      }
+      setState('plansByAgent', id, revised);
+      setState('planPendingByAgent', id, false);
+      void api.submitPlan(id, revised).catch(() => {});
+      appendTerminalOutput(
+        id,
+        `\x1b[32m✓ Published revised Plan v${revised.version} in Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
+      );
+      setAgentStatus(
+        id,
+        'needs_attention',
+        `Plan v${revised.version} ready for review`,
+      );
+      announce(`Plan updated to v${revised.version}`);
+    });
+  }, 850);
 }
 
 export function clearActivePlanNotes(): void {
@@ -1895,7 +2287,9 @@ function clearStoreSlices(): void {
     nextEpochs[ag.id] = (state.terminalEpochByAgent[ag.id] ?? 0) + 1;
   }
   setActiveAgentId(null);
-  setDockSlots([null, null, null]);
+  setWorkspacePanes([]);
+  setSplitDirection('horizontal');
+  setDraggingAgentId(null);
   setState({
     agents: [],
     diffsByAgent: {},
@@ -1905,6 +2299,7 @@ function clearStoreSlices(): void {
     planLocalEditedByAgent: {},
     prsByAgent: {},
     prsLoadingByAgent: {},
+    prsErrorByAgent: {},
     issuesByAgent: {},
     planPendingByAgent: {},
     lastDiffUpdateByAgent: {},
@@ -2008,12 +2403,20 @@ export async function loadAgentPRs(
   }
 
   setState('prsLoadingByAgent', agentId, true);
+  setState('prsErrorByAgent', agentId, null);
   try {
     const prs = await api.getPRs(agentId, opts);
     if (!hasAgent(agentId)) return;
     setState('prsByAgent', agentId, prs);
-  } catch {
-    // Preserve any existing PR list on transient error
+  } catch (err) {
+    if (!hasAgent(agentId)) return;
+    setState(
+      'prsErrorByAgent',
+      agentId,
+      err instanceof Error
+        ? err.message
+        : 'Unable to load GitHub pull requests',
+    );
   } finally {
     if (hasAgent(agentId)) {
       setState('prsLoadingByAgent', agentId, false);
@@ -2297,7 +2700,9 @@ export async function resetPreviewState(): Promise<void> {
   resetMockState();
   clearStoreSlices();
   setReviewTab('plan');
-  setTerminalLayout('single');
+  setWorkspacePanes([]);
+  setSplitDirection('horizontal');
+  setDraggingAgentId(null);
   setNewAgentModalOpen(false);
   await loadInitialData();
   announce('Workspace reset');
@@ -2322,11 +2727,11 @@ export {
   setReviewOpen,
   reviewSize,
   setReviewSize,
-  terminalLayout,
-  setTerminalLayout,
-  mainSplitPercent,
-  setMainSplitPercent,
-  dockSlots,
+  workspacePanes,
+  splitDirection,
+  setSplitDirection,
+  draggingAgentId,
+  setDraggingAgentId,
   sidebarWidth,
   setSidebarWidth,
   reviewWidth,
@@ -2349,6 +2754,7 @@ export {
   isActivePlanPending,
   activePRs,
   activePRsLoading,
+  activePRsError,
   activeIssues,
   openIssueCount,
   activeDiffUpdatedLabel,

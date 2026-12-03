@@ -19,23 +19,32 @@ import {
   activePlanHistory,
   activePlanNotes,
   activeSettledDecisions,
+  addActivePlanStep,
   addPlanNote,
   approveActivePlan,
   clearActivePlanNotes,
+  countOffPlanFiles,
   editActivePlanStep,
+  getFileReviewState,
   isActivePlanPending,
   isPlanRiskAcknowledged,
   jumpToDiffLocation,
+  moveActivePlanStep,
   removePlanNote,
   restorePlanVersion,
   reviewOpen,
   reviewTab,
+  reviseRemainingPlan,
   sendPlanNotesToAgent,
+  setQuestionDecisionNote,
+  setReviewTab,
   toggleActivePlanStepSkipped,
   togglePlanRiskAcknowledged,
+  togglePlanVerificationItem,
 } from '../store/harborStore';
 import type {
   AgentPlan,
+  DiffFile,
   PlanNote,
   PlanNoteKind,
   PlanStatus,
@@ -43,11 +52,14 @@ import type {
 } from '../types';
 import {
   IconAlertCircle,
+  IconArrowUp,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconCopy,
   IconMessage,
   IconPencil,
+  IconPlus,
   IconRotate,
   IconSend,
   IconX,
@@ -316,12 +328,27 @@ export function PlanReviewView() {
   const [showDiff, setShowDiff] = createSignal(true);
   const [removedOpen, setRemovedOpen] = createSignal(false);
   const [settledOpen, setSettledOpen] = createSignal(false);
+  const [compactSteps, setCompactSteps] = createSignal(false);
+  const [expandedStepIds, setExpandedStepIds] = createSignal<
+    Record<string, boolean>
+  >({});
+  const [addingStep, setAddingStep] = createSignal<{
+    title: string;
+    detail: string;
+    files: string;
+  } | null>(null);
+  const [reviseOpen, setReviseOpen] = createSignal(false);
+  const [reviseText, setReviseText] = createSignal('');
+  const [copiedVerifyId, setCopiedVerifyId] = createSignal<string | null>(null);
 
   const [globalKind, setGlobalKind] = createSignal<PlanNoteKind>('suggestion');
   const [globalBody, setGlobalBody] = createSignal('');
 
   let scrollContainerRef: HTMLDivElement | undefined;
+  let verifyCopyTimer: number | undefined;
   const stepElementMap = new Map<string, HTMLDivElement>();
+
+  onCleanup(() => window.clearTimeout(verifyCopyTimer));
 
   const targets = createMemo(() => activeAgent()?.targets ?? []);
   const targetNameSet = createMemo(
@@ -348,6 +375,10 @@ export function PlanReviewView() {
     setVersionMenuOpen(false);
     setShowDiff(true);
     setRemovedOpen(false);
+    setExpandedStepIds({});
+    setAddingStep(null);
+    setReviseOpen(false);
+    setReviseText('');
   });
 
   const latestPlan = activePlan;
@@ -422,8 +453,47 @@ export function PlanReviewView() {
 
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && approveConfirmOpen()) {
-        setApproveConfirmOpen(false);
+      if (e.key === 'Escape') {
+        if (approveConfirmOpen()) {
+          setApproveConfirmOpen(false);
+          return;
+        }
+        if (reviseOpen()) {
+          setReviseOpen(false);
+          return;
+        }
+        if (addingStep()) {
+          setAddingStep(null);
+          return;
+        }
+      }
+      if (
+        reviewOpen() &&
+        reviewTab() === 'plan' &&
+        e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !isTypingContext(e.target) &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      ) {
+        const plan = displayPlan();
+        if (
+          !plan ||
+          isViewingOlder() ||
+          plan.status !== 'draft' ||
+          isActivePlanPending()
+        ) {
+          return;
+        }
+        const curIdx = focusedStepIdx();
+        const step = plan.steps[curIdx];
+        if (!step) return;
+        const dir = e.key === 'ArrowUp' ? 'up' : 'down';
+        const nextIdx = dir === 'up' ? curIdx - 1 : curIdx + 1;
+        if (nextIdx < 0 || nextIdx >= plan.steps.length) return;
+        e.preventDefault();
+        setFocusedStepIdx(nextIdx);
+        void moveActivePlanStep(step.id, dir);
         return;
       }
       if (
@@ -438,7 +508,23 @@ export function PlanReviewView() {
       }
       const plan = displayPlan();
       const agentId = activeAgentId();
-      if (!plan || !agentId || plan.steps.length === 0) return;
+      if (!plan || !agentId) return;
+
+      if (
+        e.key === 'a' &&
+        !isViewingOlder() &&
+        plan.status === 'draft' &&
+        !isActivePlanPending()
+      ) {
+        e.preventDefault();
+        setEditingStep(null);
+        setComposer(null);
+        setAddingStep({ title: '', detail: '', files: '' });
+        scrollToSection('plan-add-step');
+        return;
+      }
+
+      if (plan.steps.length === 0) return;
 
       if (e.key === 'j' || e.key === 'ArrowDown') {
         e.preventDefault();
@@ -503,21 +589,32 @@ export function PlanReviewView() {
     onCleanup(() => window.removeEventListener('keydown', onKeyDown));
   });
 
-  const findMatchingDiff = (split: SplitFileRef) => {
-    const target = split.repo || split.rawTargetName;
-    return activeDiffs().find((f) => {
-      if (target) {
-        return (
-          (f.targetName === target &&
-            (f.path === split.relPath || f.path === split.rawFilePath)) ||
-          f.path === split.rawFilePath
-        );
+  const diffIndex = createMemo(() => {
+    const byTargetPath = new Map<string, DiffFile>();
+    const byPath = new Map<string, DiffFile>();
+    for (const f of activeDiffs()) {
+      byTargetPath.set(`${f.targetName}\0${f.path}`, f);
+      if (!byPath.has(f.path)) {
+        byPath.set(f.path, f);
       }
+    }
+    return { byTargetPath, byPath, list: activeDiffs() };
+  });
+
+  const findMatchingDiff = (split: SplitFileRef) => {
+    const { byTargetPath, byPath, list } = diffIndex();
+    const target = split.repo || split.rawTargetName;
+    if (target) {
       return (
-        f.path === split.relPath ||
-        split.rawFilePath.endsWith(`/${f.path}`)
+        byTargetPath.get(`${target}\0${split.relPath}`) ??
+        byTargetPath.get(`${target}\0${split.rawFilePath}`) ??
+        byPath.get(split.rawFilePath)
       );
-    });
+    }
+    return (
+      byPath.get(split.relPath) ??
+      list.find((f) => split.rawFilePath.endsWith(`/${f.path}`))
+    );
   };
 
   const submitInlineComposer = () => {
@@ -561,6 +658,21 @@ export function PlanReviewView() {
     if (!draft || !draft.title.trim()) return;
     setEditingStep(null);
     await editActivePlanStep(draft.stepId, draft.title, draft.detail);
+  };
+
+  const submitAddStep = async () => {
+    const draft = addingStep();
+    if (!draft || !draft.title.trim()) return;
+    setAddingStep(null);
+    await addActivePlanStep(draft.title, draft.detail, draft.files);
+  };
+
+  const submitReviseRemaining = async () => {
+    const body = reviseText().trim();
+    if (!body) return;
+    setReviseOpen(false);
+    setReviseText('');
+    await reviseRemainingPlan(body);
   };
 
   const submitGlobalQueue = () => {
@@ -663,6 +775,39 @@ export function PlanReviewView() {
           const totalFiles = createMemo(() =>
             countPlanFiles(plan(), targets(), targetNameSet()),
           );
+
+          const scopeCoverage = createMemo(() => {
+            const seen = new Set<string>();
+            let plannedTotal = 0;
+            let touchedPlanned = 0;
+            for (const st of plan().steps) {
+              if (st.status === 'skipped' || !st.files) continue;
+              for (const rawRef of st.files) {
+                const split = splitFileRef(rawRef, targets(), targetNameSet());
+                const key = `${split.repo || split.rawTargetName}:${split.relPath || split.rawFilePath}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                plannedTotal++;
+                if (findMatchingDiff(split)) {
+                  touchedPlanned++;
+                }
+              }
+            }
+            const id = agentId();
+            const offPlanCount = id ? countOffPlanFiles(id) : 0;
+            return { plannedTotal, touchedPlanned, offPlanCount };
+          });
+
+          const decisionOptionsFor = (question: string) => {
+            const norm = normalizeQuestion(question);
+            return plan().decisionOptions?.find(
+              (d) => normalizeQuestion(d.question) === norm,
+            );
+          };
+
+          const toggleStepExpanded = (stepId: string, expand: boolean) => {
+            setExpandedStepIds((prev) => ({ ...prev, [stepId]: expand }));
+          };
 
           const skippedStepCount = () =>
             plan().steps.filter((s) => s.status === 'skipped').length;
@@ -931,6 +1076,8 @@ export function PlanReviewView() {
                             const qNotes = () => notesForQuestion(idx());
                             const settled = () =>
                               settledDecisionForQuestion(question);
+                            const quickOptions = () =>
+                              decisionOptionsFor(question);
                             const isAnswered = () =>
                               qNotes().length > 0 || Boolean(settled());
                             const isNewQ = () =>
@@ -997,6 +1144,76 @@ export function PlanReviewView() {
                                             </span>
                                           </div>
                                         )}
+                                      </Show>
+                                      <Show
+                                        when={
+                                          canEditDraft() &&
+                                          quickOptions() &&
+                                          quickOptions()!.options.length > 0
+                                        }
+                                      >
+                                        <div
+                                          onClick={(e) => e.stopPropagation()}
+                                          class="flex flex-wrap items-center gap-1.5 pt-1"
+                                        >
+                                          <For each={quickOptions()!.options}>
+                                            {(opt) => {
+                                              const isSelected = () =>
+                                                qNotes()[0]?.body.trim() ===
+                                                opt.trim();
+                                              const isRec = () =>
+                                                Boolean(
+                                                  quickOptions()!.recommended &&
+                                                    quickOptions()!.recommended!.trim() ===
+                                                      opt.trim(),
+                                                );
+                                              return (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setQuestionDecisionNote(
+                                                      idx(),
+                                                      question,
+                                                      opt,
+                                                    )
+                                                  }
+                                                  class={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs transition cursor-pointer ${
+                                                    isSelected()
+                                                      ? 'border-ok-border bg-ok-bg text-ok font-medium'
+                                                      : 'border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg'
+                                                  }`}
+                                                >
+                                                  <Show when={isSelected()}>
+                                                    <IconCheck class="h-3 w-3 shrink-0" />
+                                                  </Show>
+                                                  <span>{opt}</span>
+                                                  <Show when={isRec()}>
+                                                    <span class="rounded bg-surface-2 px-1 py-0.2 font-mono-code text-2xs text-accent">
+                                                      rec
+                                                    </span>
+                                                  </Show>
+                                                </button>
+                                              );
+                                            }}
+                                          </For>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setComposer(
+                                                isComposingHere()
+                                                  ? null
+                                                  : {
+                                                      scope: 'question',
+                                                      index: idx(),
+                                                      text: '',
+                                                    },
+                                              )
+                                            }
+                                            class="rounded border border-dashed border-border px-2 py-0.5 text-xs text-fg-subtle hover:border-border-strong hover:text-fg transition cursor-pointer"
+                                          >
+                                            Custom…
+                                          </button>
+                                        </div>
                                       </Show>
                                     </div>
                                   </div>
@@ -1205,17 +1422,80 @@ export function PlanReviewView() {
                   </div>
                 </Show>
 
+                {/* Off-Plan Scope Alert Strip */}
+                <Show when={!isViewingOlder() && scopeCoverage().offPlanCount > 0}>
+                  <div class="flex items-center justify-between gap-2 border-b border-border border-l-2 border-l-warn bg-warn-bg/35 px-4 py-1.5 text-xs">
+                    <span class="text-warn font-medium">
+                      {scopeCoverage().offPlanCount} file
+                      {scopeCoverage().offPlanCount === 1 ? '' : 's'} edited outside this plan
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReviewTab('local')}
+                      class="font-medium text-fg-muted hover:text-fg underline underline-offset-2 cursor-pointer"
+                    >
+                      View in Changes →
+                    </button>
+                  </div>
+                </Show>
+
                 {/* Section 2: Execution Steps */}
                 <div id="plan-steps">
-                  <div class="flex items-center justify-between gap-2 border-b border-border bg-surface/40 px-4 py-2">
-                    <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
-                      Execution steps ({plan().steps.length})
-                    </span>
-                    <Show when={canEditDraft()}>
-                      <span class="font-mono-code text-2xs text-fg-subtle">
-                        j/k · e edit · s skip · n note
+                  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/40 px-4 py-2">
+                    <div class="flex items-center gap-2">
+                      <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                        Execution steps ({plan().steps.length})
                       </span>
-                    </Show>
+                      <Show
+                        when={
+                          scopeCoverage().plannedTotal > 0 &&
+                          (scopeCoverage().touchedPlanned > 0 || !isDraft())
+                        }
+                      >
+                        <span
+                          title="Planned files appearing in live working diff"
+                          class="rounded bg-surface-2 px-1.5 py-0.2 font-mono-code text-2xs text-fg-muted tabular-nums"
+                        >
+                          {scopeCoverage().touchedPlanned}/
+                          {scopeCoverage().plannedTotal} touched
+                        </span>
+                      </Show>
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      <Show when={canEditDraft()}>
+                        <span class="hidden sm:inline font-mono-code text-2xs text-fg-subtle mr-1">
+                          j/k · e edit · s skip · a add
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingStep(null);
+                            setComposer(null);
+                            setAddingStep({ title: '', detail: '', files: '' });
+                          }}
+                          title="Add a step to draft plan (a)"
+                          class="inline-flex items-center gap-1 rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+                        >
+                          <IconPlus class="h-3 w-3" />
+                          <span>Add step</span>
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompactSteps((v) => !v);
+                          setExpandedStepIds({});
+                        }}
+                        title="Toggle compact step view"
+                        class={`rounded border px-1.5 py-0.5 text-2xs transition cursor-pointer ${
+                          compactSteps()
+                            ? 'border-border-strong bg-surface-2 text-fg font-medium'
+                            : 'border-border bg-canvas text-fg-subtle hover:border-border-strong hover:text-fg'
+                        }`}
+                      >
+                        {compactSteps() ? 'Expanded' : 'Compact'}
+                      </button>
+                    </div>
                   </div>
 
                   <div class="divide-y divide-border">
@@ -1235,12 +1515,39 @@ export function PlanReviewView() {
                           const c = composer();
                           return c?.scope === 'step' ? c.kind : 'suggestion';
                         };
+                        const defaultCollapsed = () => {
+                          if (compactSteps()) {
+                            return step.status !== 'in_progress';
+                          }
+                          return (
+                            (plan().status === 'executing' ||
+                              plan().status === 'completed') &&
+                            (step.status === 'done' ||
+                              step.status === 'skipped')
+                          );
+                        };
+                        const isCollapsed = () => {
+                          if (isEditingHere() || isComposingHere()) {
+                            return false;
+                          }
+                          const override = expandedStepIds()[step.id];
+                          return override !== undefined
+                            ? !override
+                            : defaultCollapsed();
+                        };
 
                         return (
                           <div
                             ref={(el) => stepElementMap.set(step.id, el)}
-                            onClick={() => setFocusedStepIdx(idx())}
-                            class={`group border-l-2 px-4 py-2.5 transition ${
+                            onClick={() => {
+                              setFocusedStepIdx(idx());
+                              if (isCollapsed()) {
+                                toggleStepExpanded(step.id, true);
+                              }
+                            }}
+                            class={`group border-l-2 px-4 transition ${
+                              isCollapsed() ? 'py-1.5' : 'py-2.5'
+                            } ${
                               isFocused()
                                 ? 'border-l-accent bg-surface/45'
                                 : stepDiff()?.kind === 'added'
@@ -1266,7 +1573,10 @@ export function PlanReviewView() {
                                             class={`text-sm font-semibold leading-snug ${
                                               isSkipped()
                                                 ? 'text-fg-subtle line-through'
-                                                : 'text-fg'
+                                                : isCollapsed() &&
+                                                    step.status === 'done'
+                                                  ? 'text-fg-muted'
+                                                  : 'text-fg'
                                             }`}
                                           >
                                             {step.title}
@@ -1293,110 +1603,218 @@ export function PlanReviewView() {
                                               skipped
                                             </span>
                                           </Show>
+                                          <Show
+                                            when={
+                                              isCollapsed() &&
+                                              step.files &&
+                                              step.files.length > 0
+                                            }
+                                          >
+                                            <span class="rounded bg-surface-2 px-1.5 py-0.2 font-mono-code text-2xs text-fg-subtle tabular-nums">
+                                              {step.files!.length} file
+                                              {step.files!.length === 1
+                                                ? ''
+                                                : 's'}
+                                            </span>
+                                          </Show>
+                                          <Show
+                                            when={
+                                              isCollapsed() &&
+                                              sNotes().length > 0
+                                            }
+                                          >
+                                            <span class="rounded bg-primary-bg px-1.5 py-0.2 font-mono-code text-2xs font-semibold text-primary-fg tabular-nums">
+                                              {sNotes().length}
+                                            </span>
+                                          </Show>
                                         </div>
 
-                                        <Show when={canEditDraft()}>
-                                          <div
-                                            class={`shrink-0 flex items-center gap-0.5 transition-opacity ${
-                                              isFocused() || isComposingHere()
-                                                ? 'opacity-100'
-                                                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                                            }`}
+                                        <div class="shrink-0 flex items-center gap-0.5">
+                                          <Show
+                                            when={
+                                              canEditDraft() && !isCollapsed()
+                                            }
                                           >
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setFocusedStepIdx(idx());
-                                                setEditingStep(null);
-                                                setComposer({
-                                                  scope: 'step',
-                                                  stepId: step.id,
-                                                  stepTitle: step.title,
-                                                  kind: 'suggestion',
-                                                  text: '',
-                                                });
-                                              }}
-                                              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                                              title="Add note or question on this step (n)"
-                                            >
-                                              <IconMessage class="w-3 h-3" />
-                                              <span>Note</span>
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setFocusedStepIdx(idx());
-                                                setComposer(null);
-                                                setEditingStep({
-                                                  stepId: step.id,
-                                                  title: step.title,
-                                                  detail: step.detail,
-                                                });
-                                              }}
-                                              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                                              title="Edit step wording (e)"
-                                            >
-                                              <IconPencil class="w-3 h-3" />
-                                              <span>Edit</span>
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setFocusedStepIdx(idx());
-                                                void toggleActivePlanStepSkipped(
-                                                  step.id,
-                                                );
-                                              }}
-                                              class={`rounded px-1.5 py-0.5 text-xs font-medium transition cursor-pointer ${
-                                                isSkipped()
-                                                  ? 'text-info hover:bg-surface-2'
-                                                  : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                                            <div
+                                              class={`flex items-center gap-0.5 transition-opacity ${
+                                                isFocused() ||
+                                                isComposingHere()
+                                                  ? 'opacity-100'
+                                                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
                                               }`}
-                                              title={
-                                                isSkipped()
-                                                  ? 'Include step again (s)'
-                                                  : 'Skip this step during execution (s)'
+                                            >
+                                              <button
+                                                type="button"
+                                                disabled={idx() === 0}
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setFocusedStepIdx(
+                                                    Math.max(0, idx() - 1),
+                                                  );
+                                                  void moveActivePlanStep(
+                                                    step.id,
+                                                    'up',
+                                                  );
+                                                }}
+                                                title="Move step up (Alt+↑)"
+                                                class="rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg disabled:opacity-30 cursor-pointer"
+                                              >
+                                                <IconArrowUp class="w-3 h-3" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={
+                                                  idx() ===
+                                                  plan().steps.length - 1
+                                                }
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setFocusedStepIdx(
+                                                    Math.min(
+                                                      plan().steps.length - 1,
+                                                      idx() + 1,
+                                                    ),
+                                                  );
+                                                  void moveActivePlanStep(
+                                                    step.id,
+                                                    'down',
+                                                  );
+                                                }}
+                                                title="Move step down (Alt+↓)"
+                                                class="rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg disabled:opacity-30 cursor-pointer"
+                                              >
+                                                <IconArrowUp class="w-3 h-3 rotate-180" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setFocusedStepIdx(idx());
+                                                  setEditingStep(null);
+                                                  setComposer({
+                                                    scope: 'step',
+                                                    stepId: step.id,
+                                                    stepTitle: step.title,
+                                                    kind: 'suggestion',
+                                                    text: '',
+                                                  });
+                                                }}
+                                                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                                title="Add note or question on this step (n)"
+                                              >
+                                                <IconMessage class="w-3 h-3" />
+                                                <span>Note</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setFocusedStepIdx(idx());
+                                                  setComposer(null);
+                                                  setEditingStep({
+                                                    stepId: step.id,
+                                                    title: step.title,
+                                                    detail: step.detail,
+                                                  });
+                                                }}
+                                                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                                title="Edit step wording (e)"
+                                              >
+                                                <IconPencil class="w-3 h-3" />
+                                                <span>Edit</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setFocusedStepIdx(idx());
+                                                  void toggleActivePlanStepSkipped(
+                                                    step.id,
+                                                  );
+                                                }}
+                                                class={`rounded px-1.5 py-0.5 text-xs font-medium transition cursor-pointer ${
+                                                  isSkipped()
+                                                    ? 'text-info hover:bg-surface-2'
+                                                    : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                                                }`}
+                                                title={
+                                                  isSkipped()
+                                                    ? 'Include step again (s)'
+                                                    : 'Skip this step during execution (s)'
+                                                }
+                                              >
+                                                {isSkipped()
+                                                  ? 'Restore'
+                                                  : 'Skip'}
+                                              </button>
+                                            </div>
+                                          </Show>
+
+                                          <button
+                                            type="button"
+                                            aria-label={
+                                              isCollapsed()
+                                                ? 'Expand step'
+                                                : 'Collapse step'
+                                            }
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              toggleStepExpanded(
+                                                step.id,
+                                                isCollapsed(),
+                                              );
+                                            }}
+                                            class="rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                            title={
+                                              isCollapsed()
+                                                ? 'Expand step details'
+                                                : 'Collapse step details'
+                                            }
+                                          >
+                                            <Show
+                                              when={isCollapsed()}
+                                              fallback={
+                                                <IconChevronDown class="h-3 w-3" />
                                               }
                                             >
-                                              {isSkipped() ? 'Restore' : 'Skip'}
-                                            </button>
-                                          </div>
-                                        </Show>
+                                              <IconChevronRight class="h-3 w-3" />
+                                            </Show>
+                                          </button>
+                                        </div>
                                       </div>
 
-                                      <p
-                                        class={`text-sm leading-[1.55] ${
-                                          isSkipped()
-                                            ? 'text-fg-subtle line-through'
-                                            : 'text-fg-muted'
-                                        }`}
-                                      >
-                                        <RichInlineText text={step.detail} />
-                                      </p>
+                                      <Show when={!isCollapsed()}>
+                                        <p
+                                          class={`text-sm leading-[1.55] ${
+                                            isSkipped()
+                                              ? 'text-fg-subtle line-through'
+                                              : 'text-fg-muted'
+                                          }`}
+                                        >
+                                          <RichInlineText text={step.detail} />
+                                        </p>
 
-                                      <Show
-                                        when={
-                                          stepDiff()?.kind === 'updated' &&
-                                          stepDiff()?.prevStep
-                                        }
-                                      >
-                                        {(prevSt) => (
-                                          <div class="mt-1 rounded border border-border bg-surface/60 px-2.5 py-1.5 text-xs text-fg-subtle space-y-0.5">
-                                            <Show when={stepDiff()?.titleChanged}>
-                                              <div class="line-through">
-                                                Title was: {prevSt().title}
-                                              </div>
-                                            </Show>
-                                            <Show when={stepDiff()?.detailChanged}>
-                                              <div class="line-through">
-                                                Was: {prevSt().detail}
-                                              </div>
-                                            </Show>
-                                          </div>
-                                        )}
+                                        <Show
+                                          when={
+                                            stepDiff()?.kind === 'updated' &&
+                                            stepDiff()?.prevStep
+                                          }
+                                        >
+                                          {(prevSt) => (
+                                            <div class="mt-1 rounded border border-border bg-surface/60 px-2.5 py-1.5 text-xs text-fg-subtle space-y-0.5">
+                                              <Show when={stepDiff()?.titleChanged}>
+                                                <div class="line-through">
+                                                  Title was: {prevSt().title}
+                                                </div>
+                                              </Show>
+                                              <Show when={stepDiff()?.detailChanged}>
+                                                <div class="line-through">
+                                                  Was: {prevSt().detail}
+                                                </div>
+                                              </Show>
+                                            </div>
+                                          )}
+                                        </Show>
                                       </Show>
                                     </>
                                   }
@@ -1484,11 +1902,11 @@ export function PlanReviewView() {
                                   </div>
                                 </Show>
 
-                                {/* Quiet comma-separated repo-relative file list */}
-                                <Show when={step.files && step.files.length > 0}>
-                                  <div class="flex flex-wrap items-center gap-x-1 gap-y-0.5 pt-0.5 font-mono-code text-xs text-fg-subtle">
+                                {/* Live File-Diff Chips */}
+                                <Show when={!isCollapsed() && step.files && step.files.length > 0}>
+                                  <div class="flex flex-wrap items-center gap-1.5 pt-1 font-mono-code text-xs text-fg-subtle">
                                     <For each={step.files}>
-                                      {(rawRef, fIdx) => {
+                                      {(rawRef) => {
                                         const split = createMemo(() =>
                                           splitFileRef(
                                             rawRef,
@@ -1499,55 +1917,83 @@ export function PlanReviewView() {
                                         const match = createMemo(() =>
                                           findMatchingDiff(split()),
                                         );
+                                        const reviewState = () => {
+                                          const m = match();
+                                          const id = agentId();
+                                          if (!m || !id) return null;
+                                          return getFileReviewState(id, m);
+                                        };
                                         const lineSuffix = () =>
                                           split().lineNumber !== undefined
                                             ? `:${split().lineNumber}`
                                             : '';
 
                                         return (
-                                          <>
-                                            <Show when={fIdx() > 0}>
-                                              <span>,</span>
-                                            </Show>
-                                            <Show
-                                              when={match()}
-                                              fallback={
-                                                <span
-                                                  title={`${rawRef.filePath}${lineSuffix()}`}
-                                                  class="text-fg-subtle"
+                                          <Show
+                                            when={match()}
+                                            fallback={
+                                              <span
+                                                title={`${rawRef.filePath}${lineSuffix()}`}
+                                                class="inline-flex items-center rounded border border-border/60 bg-surface/40 px-1.5 py-0.5 text-2xs text-fg-subtle"
+                                              >
+                                                {split().displayPath}
+                                                {lineSuffix()}
+                                              </span>
+                                            }
+                                          >
+                                            {(diffMatch) => (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  jumpToDiffLocation(
+                                                    diffMatch().targetId,
+                                                    diffMatch().path,
+                                                    split().lineNumber,
+                                                  );
+                                                }}
+                                                title={`Open ${rawRef.filePath}${lineSuffix()} in Changes (+${diffMatch().additions} -${diffMatch().deletions})`}
+                                                class="inline-flex items-center gap-1 rounded border border-info-border/50 bg-info-bg/35 px-1.5 py-0.5 text-2xs text-info hover:brightness-110 transition cursor-pointer"
+                                              >
+                                                <Show
+                                                  when={
+                                                    reviewState() === 'viewed'
+                                                  }
+                                                  fallback={
+                                                    <span
+                                                      class={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                                        reviewState() ===
+                                                        'outdated'
+                                                          ? 'bg-warn'
+                                                          : 'bg-accent'
+                                                      }`}
+                                                    />
+                                                  }
                                                 >
+                                                  <IconCheck class="h-2.5 w-2.5 text-ok shrink-0" />
+                                                </Show>
+                                                <span>
                                                   {split().displayPath}
                                                   {lineSuffix()}
                                                 </span>
-                                              }
-                                            >
-                                              {(diffMatch) => (
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    jumpToDiffLocation(
-                                                      diffMatch().targetId,
-                                                      diffMatch().path,
-                                                      split().lineNumber,
-                                                    );
-                                                  }}
-                                                  title={`Open ${rawRef.filePath}${lineSuffix()} in Changes`}
-                                                  class="text-info hover:underline underline-offset-2 cursor-pointer"
-                                                >
-                                                  {split().displayPath}
-                                                  {lineSuffix()}
-                                                </button>
-                                              )}
-                                            </Show>
-                                          </>
+                                                <span class="text-ok tabular-nums">
+                                                  +{diffMatch().additions}
+                                                </span>
+                                                <span class="text-danger tabular-nums">
+                                                  -{diffMatch().deletions}
+                                                </span>
+                                              </button>
+                                            )}
+                                          </Show>
                                         );
                                       }}
                                     </For>
                                   </div>
                                 </Show>
 
-                                <QueuedNotesList notes={sNotes()} />
+                                <Show when={!isCollapsed()}>
+                                  <QueuedNotesList notes={sNotes()} />
+                                </Show>
 
                                 {/* Inline Step Note Composer */}
                                 <Show when={isComposingHere()}>
@@ -1668,6 +2114,95 @@ export function PlanReviewView() {
                     </For>
                   </div>
 
+                  {/* Inline Add Step Form */}
+                  <Show when={canEditDraft() && addingStep()}>
+                    <div
+                      id="plan-add-step"
+                      class="border-t border-border bg-surface/50 px-4 py-3 space-y-2"
+                    >
+                      <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                        Add step to draft
+                      </div>
+                      <input
+                        type="text"
+                        autofocus
+                        placeholder="Step title (e.g. Add rate limit middleware)"
+                        value={addingStep()?.title ?? ''}
+                        onInput={(e) => {
+                          const cur = addingStep();
+                          if (cur) setAddingStep({ ...cur, title: e.currentTarget.value });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setAddingStep(null);
+                          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                            e.preventDefault();
+                            void submitAddStep();
+                          }
+                        }}
+                        class="w-full rounded border border-border bg-canvas px-2.5 py-1 text-sm font-medium text-fg focus:border-accent focus:outline-none"
+                      />
+                      <textarea
+                        rows={2}
+                        placeholder="Concise 1-sentence description of what changes and why"
+                        value={addingStep()?.detail ?? ''}
+                        onInput={(e) => {
+                          const cur = addingStep();
+                          if (cur) setAddingStep({ ...cur, detail: e.currentTarget.value });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setAddingStep(null);
+                          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                            e.preventDefault();
+                            void submitAddStep();
+                          }
+                        }}
+                        class="w-full resize-y rounded border border-border bg-canvas px-2.5 py-1 text-sm text-fg focus:border-accent focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Optional files (comma-separated, e.g. src/auth.ts, internal/auth/refresh.go:42)"
+                        value={addingStep()?.files ?? ''}
+                        onInput={(e) => {
+                          const cur = addingStep();
+                          if (cur) setAddingStep({ ...cur, files: e.currentTarget.value });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setAddingStep(null);
+                          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                            e.preventDefault();
+                            void submitAddStep();
+                          }
+                        }}
+                        class="w-full rounded border border-border bg-canvas px-2.5 py-1 font-mono-code text-xs text-fg focus:border-accent focus:outline-none"
+                      />
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono-code text-2xs text-fg-subtle">
+                          Ctrl+Enter add · Esc cancel
+                        </span>
+                        <div class="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setAddingStep(null)}
+                            class="rounded px-2 py-0.5 text-xs text-fg-muted hover:text-fg cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!(addingStep()?.title ?? '').trim()}
+                            onClick={() => void submitAddStep()}
+                            class="rounded bg-primary-bg px-2.5 py-0.5 text-xs font-medium text-primary-fg hover:bg-primary-hover disabled:opacity-40 cursor-pointer"
+                          >
+                            Add step
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </Show>
+
                   {/* Removed Steps Disclosure */}
                   <Show when={diff()?.removedSteps.length}>
                     <div class="border-t border-border bg-surface/25">
@@ -1704,6 +2239,121 @@ export function PlanReviewView() {
                     </div>
                   </Show>
                 </div>
+
+                {/* Section 3: Verification Checklist */}
+                <Show when={(plan().verification?.length ?? 0) > 0}>
+                  <div id="plan-verification" class="border-t border-border">
+                    <div class="flex items-center justify-between gap-2 border-b border-border bg-surface/40 px-4 py-2">
+                      <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                        Verification (
+                        {
+                          (plan().verification ?? []).filter(
+                            (v) => v.status === 'passed',
+                          ).length
+                        }
+                        /{plan().verification?.length ?? 0})
+                      </span>
+                    </div>
+                    <div class="divide-y divide-border/70">
+                      <For each={plan().verification ?? []}>
+                        {(item) => {
+                          const passed = () => item.status === 'passed';
+                          const failed = () => item.status === 'failed';
+                          return (
+                            <div
+                              class={`flex items-start justify-between gap-3 px-4 py-2 text-xs transition ${
+                                failed()
+                                  ? 'bg-danger-bg/40 hover:bg-danger-bg/55'
+                                  : 'hover:bg-surface/35'
+                              }`}
+                            >
+                              <label class="flex items-start gap-2.5 min-w-0 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={passed()}
+                                  disabled={isViewingOlder()}
+                                  onChange={() =>
+                                    void togglePlanVerificationItem(item.id)
+                                  }
+                                  class="mt-0.5 rounded border-border-strong bg-canvas accent-ok cursor-pointer shrink-0 disabled:opacity-50"
+                                />
+                                <div class="min-w-0 space-y-1">
+                                  <div class="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      class={`text-sm leading-snug ${
+                                        passed()
+                                          ? 'text-fg-subtle line-through'
+                                          : failed()
+                                            ? 'font-medium text-danger'
+                                            : 'text-fg'
+                                      }`}
+                                    >
+                                      <RichInlineText text={item.label} />
+                                    </span>
+                                    <Show when={failed()}>
+                                      <span class="inline-flex items-center gap-1 rounded border border-danger-border bg-danger-bg px-1.5 py-0.5 text-2xs font-medium text-danger">
+                                        <IconX class="h-2.5 w-2.5" />
+                                        Failed
+                                      </span>
+                                    </Show>
+                                  </div>
+                                  <Show when={item.command}>
+                                    <div class="inline-flex items-center gap-1.5 rounded border border-border bg-surface px-2 py-0.5 font-mono-code text-2xs text-fg-muted">
+                                      <span>{item.command}</span>
+                                    </div>
+                                  </Show>
+                                  <Show when={item.note}>
+                                    <div
+                                      class={`text-2xs leading-snug ${
+                                        failed()
+                                          ? 'text-danger/90'
+                                          : passed()
+                                            ? 'text-ok/90'
+                                            : 'text-fg-muted'
+                                      }`}
+                                    >
+                                      {item.note}
+                                    </div>
+                                  </Show>
+                                </div>
+                              </label>
+                              <Show when={item.command}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard?.writeText(
+                                      item.command!,
+                                    );
+                                    setCopiedVerifyId(item.id);
+                                    window.clearTimeout(verifyCopyTimer);
+                                    verifyCopyTimer = window.setTimeout(
+                                      () => setCopiedVerifyId(null),
+                                      1300,
+                                    );
+                                  }}
+                                  title="Copy verification command"
+                                  class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs text-fg-subtle hover:border-border-strong hover:text-fg transition cursor-pointer"
+                                >
+                                  <Show
+                                    when={copiedVerifyId() === item.id}
+                                    fallback={<IconCopy class="h-3 w-3" />}
+                                  >
+                                    <IconCheck class="h-3 w-3 text-ok" />
+                                  </Show>
+                                  <span>
+                                    {copiedVerifyId() === item.id
+                                      ? 'Copied'
+                                      : 'Copy'}
+                                  </span>
+                                </button>
+                              </Show>
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
 
                 {/* Overall Queued Notes */}
                 <Show when={globalNotes().length > 0}>
@@ -1842,6 +2492,23 @@ export function PlanReviewView() {
                       </button>
                     </Show>
 
+                    <Show
+                      when={
+                        !isViewingOlder() && plan().status === 'executing'
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={isActivePlanPending()}
+                        onClick={() => setReviseOpen((v) => !v)}
+                        title="Pause and revise remaining steps (creates next draft version)"
+                        class="inline-flex items-center gap-1 rounded border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-fg-muted hover:border-border-strong hover:text-fg disabled:opacity-40 transition cursor-pointer"
+                      >
+                        <IconPencil class="w-3 h-3" />
+                        <span>Revise</span>
+                      </button>
+                    </Show>
+
                     <button
                       type="button"
                       disabled={
@@ -1885,6 +2552,57 @@ export function PlanReviewView() {
                             : 'Approve plan'}
                       </span>
                     </button>
+
+                    {/* Mid-Execution Revise Popover */}
+                    <Show when={reviseOpen() && plan().status === 'executing'}>
+                      <div class="absolute right-0 bottom-full mb-2 z-30 w-80 rounded-md border border-border-strong bg-surface p-3 shadow-2xl space-y-2.5">
+                        <div class="text-xs font-semibold text-fg">
+                          Revise remaining steps (v{plan().version} → v
+                          {plan().version + 1})
+                        </div>
+                        <p class="text-2xs text-fg-subtle">
+                          Completed steps stay marked done; remaining steps will
+                          be replanned as a draft.
+                        </p>
+                        <textarea
+                          rows={3}
+                          autofocus
+                          value={reviseText()}
+                          onInput={(e) => setReviseText(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setReviseOpen(false);
+                            } else if (
+                              e.key === 'Enter' &&
+                              (e.metaKey || e.ctrlKey)
+                            ) {
+                              e.preventDefault();
+                              void submitReviseRemaining();
+                            }
+                          }}
+                          placeholder="What should change in the remaining steps?"
+                          class="w-full resize-none rounded border border-border bg-canvas px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                        />
+                        <div class="flex items-center justify-end gap-1.5 pt-1 border-t border-border">
+                          <button
+                            type="button"
+                            onClick={() => setReviseOpen(false)}
+                            class="rounded px-2 py-1 text-xs text-fg-muted hover:text-fg cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!reviseText().trim()}
+                            onClick={() => void submitReviseRemaining()}
+                            class="inline-flex items-center gap-1 rounded bg-primary-bg px-2.5 py-1 text-xs font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-40 cursor-pointer"
+                          >
+                            <IconSend class="w-3 h-3" />
+                            <span>Send revision</span>
+                          </button>
+                        </div>
+                      </div>
+                    </Show>
 
                     {/* Gate Confirmation Popover */}
                     <Show when={approveConfirmOpen() && openGates().length > 0}>

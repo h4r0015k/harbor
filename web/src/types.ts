@@ -119,6 +119,14 @@ export interface CICheck {
   duration?: string;
 }
 
+export interface PRThreadReply {
+  id: string;
+  author: string;
+  body: string;
+  createdAt: string;
+  url?: string;
+}
+
 interface PRThread {
   id: string;
   author: string;
@@ -128,6 +136,9 @@ interface PRThread {
   codeSnippet: string;
   resolved: boolean;
   createdAt: string;
+  url?: string;
+  replies?: PRThreadReply[];
+  replyCount?: number;
 }
 
 export interface PullRequest {
@@ -138,6 +149,9 @@ export interface PullRequest {
   title: string;
   url: string;
   state: 'open' | 'draft' | 'merged';
+  reviewDecision?: 'approved' | 'changes_requested' | 'review_required' | string;
+  approvedBy?: string[];
+  changesRequestedBy?: string[];
   checks: CICheck[];
   threads: PRThread[];
 }
@@ -217,6 +231,20 @@ export interface PlanNote {
   createdAt: string;
 }
 
+export interface PlanDecisionOption {
+  question: string;
+  options: string[];
+  recommended?: string;
+}
+
+export interface PlanVerificationItem {
+  id: string;
+  label: string;
+  command?: string;
+  status: 'pending' | 'passed' | 'failed';
+  note?: string;
+}
+
 export interface AgentPlan {
   id: string;
   agentId: string;
@@ -225,8 +253,10 @@ export interface AgentPlan {
   version: number;
   status: PlanStatus;
   questions: string[];
+  decisionOptions?: PlanDecisionOption[];
   risks: string[];
   steps: PlanStep[];
+  verification?: PlanVerificationItem[];
   updatedAt: string;
 }
 

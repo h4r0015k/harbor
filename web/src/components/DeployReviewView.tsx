@@ -38,7 +38,9 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconExternal,
+  IconGitBranch,
   IconPlay,
+  IconRepo,
   IconRocket,
   IconRotate,
   IconSend,
@@ -47,16 +49,55 @@ import {
   IconX,
 } from './Icons';
 
-const STATE_DOT: Record<DeploymentState, { dot: string; label: string }> = {
-  active: { dot: 'bg-ok', label: 'Active' },
-  success: { dot: 'bg-ok', label: 'Success' },
-  in_progress: { dot: 'bg-accent animate-pulse', label: 'Running' },
-  queued: { dot: 'bg-accent animate-pulse', label: 'Queued' },
-  waiting: { dot: 'bg-warn', label: 'Waiting for approval' },
-  failure: { dot: 'bg-danger', label: 'Failed' },
-  cancelled: { dot: 'bg-fg-subtle', label: 'Cancelled' },
-  inactive: { dot: 'bg-fg-subtle', label: 'Inactive' },
+const STATE_DOT: Record<
+  DeploymentState,
+  { dot: string; label: string; badge: string }
+> = {
+  active: { dot: 'bg-ok', label: 'Active', badge: 'bg-ok-bg text-ok border-ok-border' },
+  success: { dot: 'bg-ok', label: 'Passed', badge: 'bg-ok-bg text-ok border-ok-border' },
+  in_progress: {
+    dot: 'bg-accent animate-pulse',
+    label: 'Running',
+    badge: 'bg-info-bg text-info border-info-border',
+  },
+  queued: {
+    dot: 'bg-accent animate-pulse',
+    label: 'Queued',
+    badge: 'bg-info-bg text-info border-info-border',
+  },
+  waiting: {
+    dot: 'bg-warn',
+    label: 'Waiting',
+    badge: 'bg-warn-bg text-warn border-warn-border',
+  },
+  failure: {
+    dot: 'bg-danger',
+    label: 'Failed',
+    badge: 'bg-danger-bg text-danger border-danger-border',
+  },
+  cancelled: {
+    dot: 'bg-fg-subtle',
+    label: 'Cancelled',
+    badge: 'bg-surface-2 text-fg-subtle border-border',
+  },
+  inactive: {
+    dot: 'bg-fg-subtle',
+    label: 'Inactive',
+    badge: 'bg-surface-2 text-fg-subtle border-border',
+  },
 };
+
+function splitRepoSlug(slug: string): { owner: string; name: string } {
+  const idx = slug.indexOf('/');
+  if (idx <= 0) return { owner: '', name: slug };
+  return { owner: slug.slice(0, idx), name: slug.slice(idx + 1) };
+}
+
+function runTitleAlreadyHasEnv(name: string, env?: string): boolean {
+  const e = env?.trim().toLowerCase();
+  if (!e) return false;
+  return name.trim().toLowerCase().endsWith(e);
+}
 
 function formatDefaultFailurePrompt(repo: string, run: DeploymentRun): string {
   const target = run.environment ? `${repo} (${run.environment})` : repo;
@@ -1137,9 +1178,41 @@ export function DeployReviewView() {
           <Show
             when={activeDeployments().length > 1}
             fallback={
-              <span class="font-mono-code text-fg-muted truncate">
-                {activeDeployments()[0]?.repo ?? 'Deployments'}
-              </span>
+              <div class="flex items-center gap-2 min-w-0">
+                <Show
+                  when={activeDeployments()[0]}
+                  fallback={
+                    <span class="font-mono-code text-fg-muted truncate">
+                      Deployments
+                    </span>
+                  }
+                >
+                  {(repoItem) => {
+                    const parsed = () => splitRepoSlug(repoItem().repo);
+                    return (
+                      <>
+                        <IconRepo class="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
+                        <span class="font-mono-code truncate">
+                          <Show when={parsed().owner}>
+                            <span class="text-fg-subtle">
+                              {parsed().owner}/
+                            </span>
+                          </Show>
+                          <span class="font-medium text-fg">
+                            {parsed().name}
+                          </span>
+                        </span>
+                        <Show when={repoItem().currentBranch}>
+                          <span class="hidden sm:inline-flex items-center gap-1 rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-2xs text-fg-muted shrink-0">
+                            <IconGitBranch class="h-3 w-3 text-accent shrink-0" />
+                            <span>{repoItem().currentBranch}</span>
+                          </span>
+                        </Show>
+                      </>
+                    );
+                  }}
+                </Show>
+              </div>
             }
           >
             <button
@@ -1456,8 +1529,15 @@ export function DeployReviewView() {
 
                     {/* Environments */}
                     <div>
-                      <div class="px-4 py-1.5 text-2xs font-semibold uppercase tracking-wider text-fg-subtle border-b border-border">
-                        Environments
+                      <div class="flex items-center justify-between border-b border-border bg-surface/45 px-4 py-1.5">
+                        <div class="flex items-center gap-1.5">
+                          <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                            Environments
+                          </span>
+                          <span class="rounded bg-surface-2 px-1.5 py-px font-mono-code text-[10px] text-fg-muted tabular-nums">
+                            {repo.environments.length}
+                          </span>
+                        </div>
                       </div>
                       <Show
                         when={repo.environments.length > 0}
@@ -1471,28 +1551,47 @@ export function DeployReviewView() {
                           <For each={repo.environments}>
                             {(env) => {
                               const st = () => STATE_DOT[env.state];
-                            return (
-                                <div class="group px-4 py-2.5 hover:bg-surface/40 transition">
+                              const isCurrentBranch = () =>
+                                Boolean(
+                                  repo.currentBranch &&
+                                    env.ref &&
+                                    env.ref.toLowerCase() ===
+                                      repo.currentBranch.toLowerCase(),
+                                );
+                              return (
+                                <div
+                                  class={`group border-l-2 px-4 py-2.5 transition ${
+                                    isCurrentBranch()
+                                      ? 'border-l-accent bg-surface/35 hover:bg-surface/55'
+                                      : 'border-l-transparent hover:bg-surface/35'
+                                  }`}
+                                >
                                   <div class="flex items-center justify-between gap-2">
-                                    <div class="flex items-center gap-2 min-w-0">
+                                    <div class="flex items-center gap-2 min-w-0 flex-wrap">
                                       <span
                                         title={st().label}
-                                        class={`h-1.5 w-1.5 rounded-full shrink-0 ${st().dot}`}
+                                        class={`h-2 w-2 rounded-full shrink-0 ${st().dot}`}
                                       />
-                                      <span class="text-xs font-semibold text-fg">
+                                      <span class="text-sm font-semibold text-fg">
                                         {env.name}
                                       </span>
                                       <Show when={env.protected}>
                                         <span
                                           title="Protected environment"
-                                          class="text-fg-subtle"
+                                          class="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-px text-[10px] text-fg-subtle"
                                         >
-                                          <IconShield class="h-3 w-3" />
+                                          <IconShield class="h-2.5 w-2.5" />
+                                          <span>Protected</span>
+                                        </span>
+                                      </Show>
+                                      <Show when={isCurrentBranch()}>
+                                        <span class="rounded border border-info-border/60 bg-info-bg/50 px-1.5 py-px font-mono-code text-[10px] font-medium text-info">
+                                          this branch
                                         </span>
                                       </Show>
                                     </div>
 
-                                    <div class="flex items-center gap-2 shrink-0 text-xs">
+                                    <div class="flex items-center gap-1.5 shrink-0 text-xs">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1502,7 +1601,7 @@ export function DeployReviewView() {
                                             ref: repo.currentBranch || env.ref,
                                           })
                                         }
-                                        class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 rounded px-1.5 py-0.5 text-2xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                        class="rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-medium text-fg-muted opacity-80 group-hover:opacity-100 group-focus-within:opacity-100 hover:border-border-strong hover:bg-surface-2 hover:text-fg transition cursor-pointer"
                                       >
                                         Deploy
                                       </button>
@@ -1512,7 +1611,7 @@ export function DeployReviewView() {
                                           target="_blank"
                                           rel="noreferrer"
                                           title={env.url}
-                                          class="inline-flex items-center gap-1 text-2xs text-info hover:underline"
+                                          class="inline-flex items-center gap-1 rounded border border-info-border/50 bg-info-bg/35 px-2 py-0.5 text-2xs font-medium text-info hover:brightness-110 transition"
                                         >
                                           <span>Live</span>
                                           <IconExternal class="h-3 w-3" />
@@ -1521,20 +1620,41 @@ export function DeployReviewView() {
                                     </div>
                                   </div>
 
-                                  <div class="mt-0.5 flex items-center justify-between gap-2 pl-3.5 font-mono-code text-2xs text-fg-subtle">
-                                    <span class="truncate">
-                                      {[env.ref, env.sha]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                    </span>
-                                    <span class="shrink-0">
-                                      {[
-                                        env.actor ? `@${env.actor}` : '',
-                                        env.updatedAt,
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                    </span>
+                                  <div class="mt-1.5 flex items-center justify-between gap-2 pl-4">
+                                    <div class="flex items-center gap-1.5 min-w-0">
+                                      <Show when={env.ref}>
+                                        <span
+                                          class={`inline-flex items-center gap-1 rounded px-1.5 py-px font-mono-code text-2xs truncate ${
+                                            isCurrentBranch()
+                                              ? 'border border-info-border/50 bg-info-bg/35 text-info'
+                                              : 'bg-surface-2 text-fg-muted'
+                                          }`}
+                                        >
+                                          <IconGitBranch class="h-3 w-3 shrink-0" />
+                                          <span class="truncate">{env.ref}</span>
+                                        </span>
+                                      </Show>
+                                      <Show when={env.sha}>
+                                        <span class="rounded bg-surface-2/70 px-1.5 py-px font-mono-code text-2xs text-fg-subtle tabular-nums shrink-0">
+                                          {env.sha}
+                                        </span>
+                                      </Show>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 shrink-0 text-2xs">
+                                      <Show when={env.actor}>
+                                        <span class="text-fg-muted">
+                                          @{env.actor}
+                                        </span>
+                                      </Show>
+                                      <Show when={env.actor && env.updatedAt}>
+                                        <span class="text-fg-subtle">·</span>
+                                      </Show>
+                                      <Show when={env.updatedAt}>
+                                        <span class="font-mono-code text-fg-subtle tabular-nums">
+                                          {env.updatedAt}
+                                        </span>
+                                      </Show>
+                                    </div>
                                   </div>
                                 </div>
                               );
@@ -1546,10 +1666,15 @@ export function DeployReviewView() {
 
                     {/* Recent Runs */}
                     <div>
-                      <div class="flex items-center justify-between border-y border-border px-4 py-1.5">
-                        <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
-                          Recent Runs
-                        </span>
+                      <div class="flex items-center justify-between border-y border-border bg-surface/45 px-4 py-1.5">
+                        <div class="flex items-center gap-1.5">
+                          <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                            Recent Runs
+                          </span>
+                          <span class="rounded bg-surface-2 px-1.5 py-px font-mono-code text-[10px] text-fg-muted tabular-nums">
+                            {visibleRunsForRepo(repo).length}
+                          </span>
+                        </div>
                         <Show when={failedRunCount() > 0}>
                           <div class="flex items-center gap-1 text-2xs">
                             <button
@@ -1595,12 +1720,19 @@ export function DeployReviewView() {
                                 run.status === 'queued' ||
                                 run.status === 'in_progress' ||
                                 run.status === 'waiting';
+                              const isCurrentBranch = () =>
+                                Boolean(
+                                  repo.currentBranch &&
+                                    run.ref &&
+                                    run.ref.toLowerCase() ===
+                                      repo.currentBranch.toLowerCase(),
+                                );
                               const logsOpen = () =>
                                 expandedLogIds().includes(run.id);
                               const isDraftingThis = () =>
                                 failureDraft()?.run.id === run.id;
 
-                            return (
+                              return (
                                 <div
                                   data-deploy-run-id={run.id}
                                   onClick={() => setFocusedRunId(run.id)}
@@ -1612,16 +1744,45 @@ export function DeployReviewView() {
                                 >
                                   <div class="flex items-center justify-between gap-2">
                                     <div class="flex items-center gap-2 min-w-0">
-                                      <span
-                                        title={st().label}
-                                        class={`h-1.5 w-1.5 rounded-full shrink-0 ${st().dot}`}
-                                      />
-                                      <span class="font-medium text-fg truncate">
+                                      <Show
+                                        when={run.status === 'success'}
+                                        fallback={
+                                          <Show
+                                            when={run.status === 'failure'}
+                                            fallback={
+                                              <span
+                                                title={st().label}
+                                                class={`h-2 w-2 rounded-full shrink-0 ${st().dot}`}
+                                              />
+                                            }
+                                          >
+                                            <IconX class="h-3.5 w-3.5 text-danger shrink-0" />
+                                          </Show>
+                                        }
+                                      >
+                                        <IconCheck class="h-3.5 w-3.5 text-ok shrink-0" />
+                                      </Show>
+                                      <span class="text-sm font-medium text-fg truncate">
                                         {run.name}
                                       </span>
-                                      <Show when={run.environment}>
-                                        <span class="font-mono-code text-2xs text-fg-subtle shrink-0">
+                                      <Show
+                                        when={
+                                          run.environment &&
+                                          !runTitleAlreadyHasEnv(
+                                            run.name,
+                                            run.environment,
+                                          )
+                                        }
+                                      >
+                                        <span class="rounded border border-border bg-surface-2 px-1.5 py-px font-mono-code text-[10px] text-fg-muted shrink-0">
                                           {run.environment}
+                                        </span>
+                                      </Show>
+                                      <Show when={run.status !== 'success'}>
+                                        <span
+                                          class={`rounded border px-1.5 py-px text-[10px] font-medium shrink-0 ${st().badge}`}
+                                        >
+                                          {st().label}
                                         </span>
                                       </Show>
                                     </div>
@@ -1635,7 +1796,7 @@ export function DeployReviewView() {
                                             e.stopPropagation();
                                             void handleCancel(repo.repo, run.id);
                                           }}
-                                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-danger hover:bg-danger-bg disabled:opacity-45 transition cursor-pointer"
+                                          class="inline-flex items-center gap-1 rounded border border-danger-border/60 bg-danger-bg/50 px-1.5 py-0.5 text-2xs text-danger hover:brightness-110 disabled:opacity-45 transition cursor-pointer"
                                         >
                                           <IconStop class="h-2.5 w-2.5" />
                                           <span>Cancel</span>
@@ -1650,7 +1811,7 @@ export function DeployReviewView() {
                                               e.stopPropagation();
                                               toggleLogs(run.id);
                                             }}
-                                            class="rounded px-1.5 py-0.5 text-2xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                                            class="rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
                                           >
                                             {logsOpen() ? 'Hide logs' : 'Logs'}
                                           </button>
@@ -1674,7 +1835,7 @@ export function DeployReviewView() {
                                                   },
                                             );
                                           }}
-                                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-info hover:bg-info-bg transition cursor-pointer"
+                                          class="inline-flex items-center gap-1 rounded border border-info-border/50 bg-info-bg/40 px-1.5 py-0.5 text-2xs font-medium text-info hover:brightness-110 transition cursor-pointer"
                                         >
                                           <IconSend class="h-2.5 w-2.5" />
                                           <span>Fix with Claude</span>
@@ -1698,7 +1859,7 @@ export function DeployReviewView() {
                                             isFocused()
                                               ? 'opacity-100'
                                               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                                          } rounded px-1.5 py-0.5 text-2xs text-fg-muted hover:bg-surface-2 hover:text-fg disabled:opacity-45 transition cursor-pointer`}
+                                          } rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs text-fg-muted hover:border-border-strong hover:text-fg disabled:opacity-45 transition cursor-pointer`}
                                         >
                                           Re-run
                                         </button>
@@ -1722,7 +1883,7 @@ export function DeployReviewView() {
                                             isFocused()
                                               ? 'opacity-100'
                                               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                                          } rounded px-1.5 py-0.5 text-2xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer`}
+                                          } rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer`}
                                         >
                                           Rollback
                                         </button>
@@ -1745,10 +1906,37 @@ export function DeployReviewView() {
                                     </div>
                                   </div>
 
-                                  <div class="pl-3.5 font-mono-code text-2xs text-fg-subtle">
-                                    {run.ref} · {run.sha}
-                                    {run.duration ? ` · ${run.duration}` : ''} ·{' '}
-                                    {run.createdAt}
+                                  <div class="flex items-center justify-between gap-2 pl-5">
+                                    <div class="flex items-center gap-1.5 min-w-0">
+                                      <Show when={run.ref}>
+                                        <span
+                                          class={`inline-flex items-center gap-1 rounded px-1.5 py-px font-mono-code text-2xs truncate ${
+                                            isCurrentBranch()
+                                              ? 'border border-info-border/50 bg-info-bg/35 text-info'
+                                              : 'bg-surface-2 text-fg-muted'
+                                          }`}
+                                        >
+                                          <IconGitBranch class="h-3 w-3 shrink-0" />
+                                          <span class="truncate">{run.ref}</span>
+                                        </span>
+                                      </Show>
+                                      <Show when={run.sha}>
+                                        <span class="rounded bg-surface-2/70 px-1.5 py-px font-mono-code text-2xs text-fg-subtle tabular-nums shrink-0">
+                                          {run.sha}
+                                        </span>
+                                      </Show>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 shrink-0 font-mono-code text-2xs tabular-nums">
+                                      <Show when={run.duration}>
+                                        <span class="text-fg-muted">
+                                          {run.duration}
+                                        </span>
+                                        <span class="text-fg-subtle">·</span>
+                                      </Show>
+                                      <span class="text-fg-subtle">
+                                        {run.createdAt}
+                                      </span>
+                                    </div>
                                   </div>
 
                                   <Show when={run.failedSummary}>

@@ -8,6 +8,7 @@ import {
   IconChevronRight,
   IconExternal,
   IconMessage,
+  IconRotate,
   IconSend,
   IconX,
 } from './Icons';
@@ -79,6 +80,7 @@ export interface IssueCardProps {
   issue: ReviewIssue;
   grouped: boolean;
   targetPrefix?: string;
+  prBadge?: string;
   displayPath: string;
   compact: boolean;
   expanded: boolean;
@@ -97,6 +99,7 @@ export interface IssueCardProps {
   onToggleSelect: () => void;
   onToggleExpand: () => void;
   onDismiss: () => void;
+  onReopen: () => void;
   onOpenNote: () => void;
   onUpdateNoteDraft: (val: string) => void;
   onSaveNote: () => void;
@@ -244,6 +247,18 @@ export function IssueCard(props: IssueCardProps) {
                   </Show>
                   <span>{props.issue.resolution || props.issue.status}</span>
                 </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onReopen();
+                  }}
+                  title="Reopen this resolved issue"
+                  class="inline-flex items-center gap-1 rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs font-medium text-fg-muted hover:border-border-strong hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                >
+                  <IconRotate class="h-2.5 w-2.5" />
+                  <span>Reopen</span>
+                </button>
               </Show>
 
               <Show when={isOpen() || (hasPR() && !props.issue.githubCommentId)}>
@@ -330,6 +345,12 @@ export function IssueCard(props: IssueCardProps) {
 
           {/* Row 2: Compact category + clean path */}
           <div class="flex items-center gap-1.5 min-w-0 text-xs">
+              <Show when={props.prBadge}>
+                <span class="shrink-0 rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-muted">
+                  {props.prBadge}
+                </span>
+                <span class="text-border-strong shrink-0">·</span>
+              </Show>
               <span class="font-mono-code text-2xs text-fg-subtle shrink-0">
                 {props.issue.category}
               </span>

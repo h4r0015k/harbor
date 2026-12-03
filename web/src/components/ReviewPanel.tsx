@@ -6,7 +6,6 @@ import {
   activePlan,
   activePlanNotes,
   activePRs,
-  cycleReviewSize,
   diffMode,
   diffViewStyle,
   getAgentReviewSummary,
@@ -19,6 +18,7 @@ import {
   reviewTab,
   setDiffMode,
   setDiffViewStyle,
+  setReviewSize,
   setReviewTab,
 } from '../store/harborStore';
 import { ISSUE_SEVERITY_META, ISSUE_SEVERITY_RANK } from './AgentMeta';
@@ -29,6 +29,9 @@ import {
   IconColumns,
   IconFileDiff,
   IconGitPullRequest,
+  IconLayoutFull,
+  IconLayoutStd,
+  IconLayoutWide,
   IconListChecks,
   IconRocket,
 } from './Icons';
@@ -398,14 +401,55 @@ export function ReviewPanel() {
             <div class="mx-0.5 h-3.5 w-px bg-border" />
           </Show>
 
-          <button
-            type="button"
-            onClick={cycleReviewSize}
-            title="Cycle panel width (Ctrl+\) · or drag edge"
-            class="inline-flex h-6 items-center rounded-md border border-border bg-canvas px-2 font-mono-code text-2xs font-medium text-fg-muted hover:border-border-strong hover:bg-surface-2/60 hover:text-fg transition-colors cursor-pointer"
+          <div
+            role="group"
+            aria-label="Review panel width (Ctrl+\ cycles)"
+            title="Panel width (Ctrl+\ to cycle, or drag left edge)"
+            class="inline-flex h-6 items-center rounded-md border border-border bg-canvas p-0.5 gap-0.5"
           >
-            {REVIEW_SIZE_LABEL[reviewSize()]}
-          </button>
+            <button
+              type="button"
+              aria-pressed={reviewSize() === 'normal'}
+              onClick={() => setReviewSize('normal')}
+              title="Standard width (narrow inspector)"
+              class={`inline-flex h-5 items-center gap-1 rounded px-1.5 text-2xs font-medium transition-colors cursor-pointer ${
+                reviewSize() === 'normal'
+                  ? 'bg-surface-2 text-fg shadow-xs'
+                  : 'text-fg-subtle hover:text-fg hover:bg-surface-2/40'
+              }`}
+            >
+              <IconLayoutStd class="h-3 w-3" />
+              <span class="hidden sm:inline">{REVIEW_SIZE_LABEL.normal}</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={reviewSize() === 'wide'}
+              onClick={() => setReviewSize('wide')}
+              title="Wide split (balanced terminal & review)"
+              class={`inline-flex h-5 items-center gap-1 rounded px-1.5 text-2xs font-medium transition-colors cursor-pointer ${
+                reviewSize() === 'wide'
+                  ? 'bg-surface-2 text-fg shadow-xs'
+                  : 'text-fg-subtle hover:text-fg hover:bg-surface-2/40'
+              }`}
+            >
+              <IconLayoutWide class="h-3 w-3" />
+              <span class="hidden sm:inline">{REVIEW_SIZE_LABEL.wide}</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={reviewSize() === 'full'}
+              onClick={() => setReviewSize('full')}
+              title="Full width (maximize review panel)"
+              class={`inline-flex h-5 items-center gap-1 rounded px-1.5 text-2xs font-medium transition-colors cursor-pointer ${
+                reviewSize() === 'full'
+                  ? 'bg-surface-2 text-fg shadow-xs'
+                  : 'text-fg-subtle hover:text-fg hover:bg-surface-2/40'
+              }`}
+            >
+              <IconLayoutFull class="h-3 w-3" />
+              <span class="hidden sm:inline">{REVIEW_SIZE_LABEL.full}</span>
+            </button>
+          </div>
         </div>
       </div>
 

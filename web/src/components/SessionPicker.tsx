@@ -2,19 +2,14 @@ import { For, Show } from 'solid-js';
 import { useDismissible } from '../lib/useDismissible';
 import { getAgentPlacement, state } from '../store/harborStore';
 import { AGENT_STATUS_META } from './AgentMeta';
-import { IconCheck, IconPlus, IconX } from './Icons';
+import { IconCheck } from './Icons';
 
 interface SessionPickerProps {
   title: string;
   open: boolean;
   selectedId: string | null;
   anchorSelector: string;
-  alignRight?: boolean;
-  showClear?: boolean;
-  showNew?: boolean;
   onSelect: (agentId: string) => void;
-  onClear?: () => void;
-  onNew?: () => void;
   onClose: () => void;
 }
 
@@ -32,9 +27,7 @@ export function SessionPicker(props: SessionPickerProps) {
         aria-label={props.title}
         onClick={(e) => e.stopPropagation()}
         onDblClick={(e) => e.stopPropagation()}
-        class={`absolute top-full mt-1 z-30 w-56 rounded-md border border-border-strong bg-surface py-1 shadow-xl ${
-          props.alignRight ? 'right-0' : 'left-0'
-        }`}
+        class="absolute top-full left-0 mt-1 z-30 w-56 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
       >
         <div class="px-2.5 py-1 text-2xs font-medium uppercase tracking-wider text-fg-subtle">
           {props.title}
@@ -83,40 +76,6 @@ export function SessionPicker(props: SessionPickerProps) {
             }}
           </For>
         </div>
-
-        <Show when={(props.showClear && props.selectedId !== null) || props.showNew}>
-          <div class="my-1 border-t border-border" />
-        </Show>
-
-        <Show when={props.showClear && props.selectedId !== null}>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              props.onClear?.();
-              props.onClose();
-            }}
-            class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
-          >
-            <IconX class="h-3 w-3" />
-            <span>Clear slot</span>
-          </button>
-        </Show>
-
-        <Show when={props.showNew}>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              props.onClose();
-              props.onNew?.();
-            }}
-            class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-2 hover:text-fg cursor-pointer"
-          >
-            <IconPlus class="h-3 w-3" />
-            <span>New session...</span>
-          </button>
-        </Show>
       </div>
     </Show>
   );

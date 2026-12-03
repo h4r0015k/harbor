@@ -4,19 +4,21 @@ import { getThemeDefinition } from '../lib/themes';
 import { useDismissible } from '../lib/useDismissible';
 import {
   checkLocalDaemon,
+  collapseToSinglePane,
   connectToLocalDaemon,
   cycleTheme,
   localDaemonDetected,
   newAgentModalOpen,
+  openAgentInSplit,
   resetPreviewState,
   reviewTab,
   selectAgent,
   setNewAgentModalOpen,
   setReviewTab,
   setShortcutsModalOpen,
-  setTerminalLayout,
-  terminalLayout,
+  state,
   theme,
+  workspacePanes,
 } from '../store/harborStore';
 import {
   IconCheck,
@@ -108,7 +110,7 @@ export function HostedLanding() {
   const currentTheme = () => getThemeDefinition(theme());
 
   const activeScenario = createMemo<ScenarioId>(() => {
-    if (newAgentModalOpen() || terminalLayout() === 'multi') return 'spawn';
+    if (newAgentModalOpen() || workspacePanes().length > 1) return 'spawn';
     const tab = reviewTab();
     if (tab === 'local') return 'changes';
     if (tab === 'issues' || tab === 'pr') return 'issues';
@@ -143,26 +145,29 @@ export function HostedLanding() {
     selectAgent('agent-auth-refresh');
     if (id === 'plan') {
       setReviewTab('plan');
-      setTerminalLayout('single');
+      collapseToSinglePane('agent-auth-refresh');
       setNewAgentModalOpen(false);
       setMobilePane('review');
     } else if (id === 'changes') {
       setReviewTab('local');
-      setTerminalLayout('single');
+      collapseToSinglePane('agent-auth-refresh');
       setNewAgentModalOpen(false);
       setMobilePane('review');
     } else if (id === 'issues') {
       setReviewTab('issues');
-      setTerminalLayout('single');
+      collapseToSinglePane('agent-auth-refresh');
       setNewAgentModalOpen(false);
       setMobilePane('review');
     } else if (id === 'deploy') {
       setReviewTab('deploy');
-      setTerminalLayout('single');
+      collapseToSinglePane('agent-auth-refresh');
       setNewAgentModalOpen(false);
       setMobilePane('review');
     } else {
-      setTerminalLayout('multi');
+      const other = state.agents.find((a) => a.id !== 'agent-auth-refresh');
+      if (other) {
+        openAgentInSplit(other.id, 'right');
+      }
       setNewAgentModalOpen(true);
       setMobilePane('terminal');
     }

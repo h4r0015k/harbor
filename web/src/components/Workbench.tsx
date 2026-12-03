@@ -18,7 +18,7 @@ import {
   sidebarOpen,
   sidebarWidth,
   statusAnnouncement,
-  toggleTerminalLayout,
+  toggleSplitNextAgent,
 } from '../store/harborStore';
 import { AgentSidebar } from './AgentSidebar';
 import { NewAgentModal } from './NewAgentModal';
@@ -64,7 +64,7 @@ export function Workbench(props: WorkbenchProps) {
       }
       if (e.altKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        toggleTerminalLayout();
+        toggleSplitNextAgent();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === '\\') {

@@ -169,15 +169,6 @@ export function IconPencil(props: IconProps) {
   );
 }
 
-export function IconMultiPane(props: IconProps) {
-  return (
-    <SvgIcon class={props.class}>
-      <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-      <path d="M2 9h12M6 9v4.5M10 9v4.5" />
-    </SvgIcon>
-  );
-}
-
 export function IconArrowUp(props: IconProps) {
   return (
     <SvgIcon class={props.class} strokeWidth="1.6">
@@ -333,6 +324,33 @@ export function IconGitPullRequest(props: IconProps) {
       <circle cx="11.5" cy="12.25" r="1.4" />
       <path d="M11.5 10.85V6.5a2 2 0 00-2-2H7.75" />
       <path d="M9.25 3L7.5 4.5 9.25 6" />
+    </SvgIcon>
+  );
+}
+
+export function IconLayoutStd(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <path d="M9.75 3v10" />
+    </SvgIcon>
+  );
+}
+
+export function IconLayoutWide(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <path d="M6.5 3v10" />
+    </SvgIcon>
+  );
+}
+
+export function IconLayoutFull(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <rect x="3.75" y="4.75" width="8.5" height="6.5" rx="0.6" />
     </SvgIcon>
   );
 }

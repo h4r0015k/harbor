@@ -30,7 +30,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: '] / Alt+]', label: 'Toggle review panel' },
       { keys: 'Ctrl+\\', label: 'Cycle review width (Std / Wide / Full)' },
       { keys: 'Alt+1–5', label: 'Switch review tab' },
-      { keys: 'Alt+M', label: 'Toggle multi-agent dock' },
+      { keys: 'Alt+M', label: 'Toggle split terminal pane' },
       { keys: 'Alt+T', label: 'Cycle color theme' },
       { keys: '?', label: 'Open shortcuts & theme' },
     ],
@@ -42,6 +42,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: 'n', label: 'Add note to focused step' },
       { keys: 'e', label: 'Edit focused step (draft)' },
       { keys: 's', label: 'Skip / restore focused step' },
+      { keys: 'a', label: 'Add step (draft)' },
+      { keys: 'Alt+↑ / ↓', label: 'Reorder focused step (draft)' },
     ],
   },
   {

@@ -6,27 +6,29 @@ import {
   activeAgentId,
   archiveAgent,
   cycleTheme,
-  getAgentPlacement,
+  getAgentPaneNumber,
   getAgentReviewSummary,
   getAgentStats,
   getPrimaryDisplayTargets,
   isProtectedBranch,
   needsAttentionCount,
+  openAgentInSplit,
   renameAgent,
   selectAgent,
+  setDraggingAgentId,
   setNewAgentModalOpen,
   setShortcutsModalOpen,
   setSidebarCompact,
   sidebarCompact,
   state,
   switchToPreviewMode,
-  terminalLayout,
   theme,
 } from '../store/harborStore';
 import { AGENT_STATUS_META, TargetKindIcon } from './AgentMeta';
 import {
   IconChevronLeft,
   IconChevronRight,
+  IconColumns,
   IconHelpCircle,
   IconMoon,
   IconPencil,
@@ -37,19 +39,14 @@ import {
 } from './Icons';
 import { InlineRenameInput } from './InlineRenameInput';
 
-const PLACEMENT_BADGE: Record<string, string> = {
-  main: 'main',
-  'slot 1': 's1',
-  'slot 2': 's2',
-  'slot 3': 's3',
-};
-
-const COMPACT_PLACEMENT: Record<string, string> = {
-  main: 'M',
-  'slot 1': '1',
-  'slot 2': '2',
-  'slot 3': '3',
-};
+function startAgentDrag(e: DragEvent, agentId: string) {
+  if (e.dataTransfer) {
+    e.dataTransfer.setData('application/x-harbor-agent', agentId);
+    e.dataTransfer.setData('text/plain', agentId);
+    e.dataTransfer.effectAllowed = 'copyMove';
+  }
+  setDraggingAgentId(agentId);
+}
 
 function agentMonogram(name: string): string {
   const parts = name
@@ -130,11 +127,7 @@ export function AgentSidebar() {
                   const isSelected = () => activeAgentId() === agent.id;
                   const meta = () => AGENT_STATUS_META[agent.status];
                   const stats = () => getAgentStats(agent);
-                  const compactPlace = () => {
-                    if (terminalLayout() !== 'multi') return null;
-                    const place = getAgentPlacement(agent.id);
-                    return place ? (COMPACT_PLACEMENT[place] ?? null) : null;
-                  };
+                  const paneNumber = () => getAgentPaneNumber(agent.id);
                   const tooltip = () => {
                     const targets = agent.targets
                       .map((t) => (t.branch ? `${t.name}:${t.branch}` : t.name))
@@ -142,17 +135,24 @@ export function AgentSidebar() {
                     const detail = agent.statusDetail
                       ? `\n${agent.statusDetail}`
                       : '';
-                    return `${agent.name} · ${meta().label}${detail}\n${targets} (+${stats().additions} -${stats().deletions})`;
+                    return `${agent.name} · ${meta().label}${detail}\n${targets} (+${stats().additions} -${stats().deletions})\nDrag into terminal or Shift+Click to split`;
                   };
 
                   return (
                     <li>
                       <button
                         type="button"
+                        draggable={true}
+                        onDragStart={(e) => startAgentDrag(e, agent.id)}
+                        onDragEnd={() => setDraggingAgentId(null)}
                         aria-label={`${agent.name} (${meta().label})`}
                         aria-current={isSelected() ? 'true' : undefined}
                         title={tooltip()}
-                        onClick={() => selectAgent(agent.id)}
+                        onClick={(e) =>
+                          e.shiftKey
+                            ? openAgentInSplit(agent.id, 'right')
+                            : selectAgent(agent.id)
+                        }
                         class={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-xs font-semibold tracking-tight transition cursor-pointer ${
                           isSelected()
                             ? 'border-border-strong bg-surface-2 text-fg'
@@ -170,11 +170,11 @@ export function AgentSidebar() {
                           class={`absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-surface ${meta().dotClass}`}
                         />
 
-                        {/* Multi-view slot badge */}
-                        <Show when={compactPlace()}>
-                          {(badge) => (
+                        {/* Split pane number badge */}
+                        <Show when={paneNumber()}>
+                          {(num) => (
                             <span class="absolute -bottom-1 -right-1 rounded bg-surface-2 border border-border px-1 font-mono-code text-2xs leading-tight text-fg-muted">
-                              {badge()}
+                              {num()}
                             </span>
                           )}
                         </Show>
@@ -300,14 +300,16 @@ export function AgentSidebar() {
                       (t) => t.filesChanged > 0 && isProtectedBranch(t.branch),
                     );
                   const controlLine = () => agentControlLine(agent);
-                  const multiBadge = () => {
-                    if (terminalLayout() !== 'multi') return null;
-                    const place = getAgentPlacement(agent.id);
-                    return place ? (PLACEMENT_BADGE[place] ?? null) : null;
-                  };
+                  const paneNumber = () => getAgentPaneNumber(agent.id);
 
                   return (
                     <li
+                      draggable={editingId() !== agent.id}
+                      onDragStart={(e) => {
+                        if (editingId() === agent.id) return;
+                        startAgentDrag(e, agent.id);
+                      }}
+                      onDragEnd={() => setDraggingAgentId(null)}
                       class={`group relative transition ${
                         isSelected()
                           ? 'bg-surface-2'
@@ -324,11 +326,16 @@ export function AgentSidebar() {
                           <button
                             type="button"
                             aria-current={isSelected() ? 'true' : undefined}
-                            onClick={() => selectAgent(agent.id)}
+                            onClick={(e) =>
+                              e.shiftKey
+                                ? openAgentInSplit(agent.id, 'right')
+                                : selectAgent(agent.id)
+                            }
                             onDblClick={(e) => startEditing(agent, e)}
+                            title="Click to focus · Drag to terminal or Shift+Click to split"
                             class="block w-full px-3 py-2.5 text-left transition cursor-pointer"
                           >
-                            {/* Row 1: status dot + name + placement/time */}
+                            {/* Row 1: status dot + name + pane/time */}
                             <div class="flex items-center justify-between gap-2">
                               <div class="flex items-center gap-2 min-w-0 flex-1 pr-10">
                                 <span
@@ -345,10 +352,10 @@ export function AgentSidebar() {
                               </div>
 
                               <div class="flex items-center gap-1 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
-                                <Show when={multiBadge()}>
-                                  {(tag) => (
+                                <Show when={paneNumber()}>
+                                  {(num) => (
                                     <span class="rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-subtle">
-                                      {tag()}
+                                      {num()}
                                     </span>
                                   )}
                                 </Show>
@@ -453,6 +460,26 @@ export function AgentSidebar() {
                       {/* Sibling actions (avoids invalid nested interactive elements) */}
                       <Show when={editingId() !== agent.id}>
                         <div class="absolute right-2 top-2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                          <Show
+                            when={
+                              state.agents.length > 1 &&
+                              paneNumber() === null &&
+                              activeAgentId() !== agent.id
+                            }
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Open ${agent.name} in split pane`}
+                              title="Open in split pane (or drag to terminal / Shift+Click)"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openAgentInSplit(agent.id, 'right');
+                              }}
+                              class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
+                            >
+                              <IconColumns class="h-3 w-3" />
+                            </button>
+                          </Show>
                           <button
                             type="button"
                             aria-label={`Rename ${agent.name}`}
