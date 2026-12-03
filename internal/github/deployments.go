@@ -51,6 +51,7 @@ func classifyDeployGHError(err error) error {
 	if strings.Contains(lower, "http 401") ||
 		strings.Contains(lower, "http 403") ||
 		strings.Contains(lower, "http 404") ||
+		strings.Contains(lower, "could not resolve to a repository") ||
 		strings.Contains(lower, "not logged into") ||
 		strings.Contains(lower, "authentication") {
 		return fmt.Errorf("%w: %s (check active account with `gh auth status` / `gh auth switch`)", ErrAuthOrNotFound, err.Error())
@@ -699,15 +700,16 @@ func FetchRepoDeployments(ctx context.Context, req RepoDeploymentsRequest) (mode
 		}
 	}
 
-	var statusMu sync.Mutex
-	var statusWG sync.WaitGroup
-	statusLookupCount := 0
+	type statusLookup struct {
+		name  string
+		depID int64
+	}
+	lookups := make([]statusLookup, 0, maxEnvStatusLookups)
 	for _, envName := range envOrder {
 		dep, hasDep := latestDeployByEnv[envName]
-		if !hasDep || statusLookupCount >= maxEnvStatusLookups {
+		if !hasDep || len(lookups) >= maxEnvStatusLookups {
 			continue
 		}
-		statusLookupCount++
 		entry := envByName[envName]
 		entry.DeploymentID = dep.ID
 		entry.Ref = dep.Ref
@@ -721,7 +723,12 @@ func FetchRepoDeployments(ctx context.Context, req RepoDeploymentsRequest) (mode
 			entry.UpdatedAt = rel
 		}
 		envByName[envName] = entry
+		lookups = append(lookups, statusLookup{name: envName, depID: dep.ID})
+	}
 
+	var statusMu sync.Mutex
+	var statusWG sync.WaitGroup
+	for _, item := range lookups {
 		statusWG.Add(1)
 		go func(name string, depID int64) {
 			defer statusWG.Done()
@@ -748,7 +755,7 @@ func FetchRepoDeployments(ctx context.Context, req RepoDeploymentsRequest) (mode
 			}
 			envByName[name] = cur
 			statusMu.Unlock()
-		}(envName, dep.ID)
+		}(item.name, item.depID)
 	}
 	statusWG.Wait()
 

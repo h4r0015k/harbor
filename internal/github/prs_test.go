@@ -55,6 +55,14 @@ func TestFetchBranchPullRequestsMapping(t *testing.T) {
             "state": "OPEN",
             "isDraft": false,
             "headRefName": "fix-JUNO-3410-admin-route-guards",
+            "reviewDecision": "APPROVED",
+            "latestOpinionatedReviews": {
+              "nodes": [
+                { "author": { "login": "subodh-bigpicture" }, "state": "APPROVED" },
+                { "author": { "login": "subodh-bigpicture" }, "state": "APPROVED" },
+                { "author": { "login": "chetan" }, "state": "APPROVED" }
+              ]
+            },
             "commits": {
               "nodes": [
                 {
@@ -91,12 +99,23 @@ func TestFetchBranchPullRequestsMapping(t *testing.T) {
                   "line": 387,
                   "originalLine": 387,
                   "comments": {
+                    "totalCount": 2,
                     "nodes": [
                       {
+                        "id": "c-1",
                         "author": { "login": "alice" },
                         "body": "Guard missing here",
                         "diffHunk": "@@ -385,2 +385,2 @@\n-oldLine()\n+newLine()",
-                        "createdAt": "2026-12-02T08:05:00Z"
+                        "createdAt": "2026-12-02T08:05:00Z",
+                        "url": "https://github.com/bigpicture-cryptonyte/cp-junomoney-restapi/pull/1373#discussion_r1"
+                      },
+                      {
+                        "id": "c-2",
+                        "author": { "login": "nikhil" },
+                        "body": "Added guard and test case.",
+                        "diffHunk": "",
+                        "createdAt": "2026-12-02T08:10:00Z",
+                        "url": "https://github.com/bigpicture-cryptonyte/cp-junomoney-restapi/pull/1373#discussion_r2"
                       }
                     ]
                   }
@@ -148,10 +167,22 @@ func TestFetchBranchPullRequestsMapping(t *testing.T) {
 	if pr.Number != 1373 || pr.State != "open" || pr.TargetBranch != "fix-JUNO-3410-admin-route-guards" {
 		t.Fatalf("unexpected pr metadata: %+v", pr)
 	}
+	if pr.ReviewDecision != "approved" || len(pr.ApprovedBy) != 2 || pr.ApprovedBy[0] != "subodh-bigpicture" || pr.ApprovedBy[1] != "chetan" {
+		t.Fatalf("unexpected approval metadata: decision=%q approvedBy=%+v", pr.ReviewDecision, pr.ApprovedBy)
+	}
 	if len(pr.Checks) != 2 || pr.Checks[0].Status != "pass" || pr.Checks[0].Duration != "4s" || pr.Checks[1].Status != "fail" {
 		t.Fatalf("unexpected checks: %+v", pr.Checks)
 	}
 	if len(pr.Threads) != 2 || pr.Threads[0].Author != "alice" || pr.Threads[0].CodeSnippet != "newLine()" || pr.Threads[0].Resolved || !pr.Threads[1].Resolved {
 		t.Fatalf("unexpected threads: %+v", pr.Threads)
+	}
+	if pr.Threads[0].URL != "https://github.com/bigpicture-cryptonyte/cp-junomoney-restapi/pull/1373#discussion_r1" {
+		t.Fatalf("unexpected root thread URL: %q", pr.Threads[0].URL)
+	}
+	if pr.Threads[0].ReplyCount != 1 || len(pr.Threads[0].Replies) != 1 {
+		t.Fatalf("expected 1 reply on thread[0], got count=%d replies=%+v", pr.Threads[0].ReplyCount, pr.Threads[0].Replies)
+	}
+	if r := pr.Threads[0].Replies[0]; r.ID != "c-2" || r.Author != "nikhil" || r.Body != "Added guard and test case." || r.URL == "" {
+		t.Fatalf("unexpected thread[0] reply: %+v", r)
 	}
 }

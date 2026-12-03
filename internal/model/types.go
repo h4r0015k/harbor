@@ -416,27 +416,41 @@ type CICheck struct {
 	Duration string `json:"duration,omitempty"`
 }
 
+type PRThreadReply struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	Body      string `json:"body"`
+	CreatedAt string `json:"createdAt"`
+	URL       string `json:"url,omitempty"`
+}
+
 type PRThread struct {
-	ID          string `json:"id"`
-	Author      string `json:"author"`
-	FilePath    string `json:"filePath"`
-	LineNumber  int    `json:"lineNumber"`
-	Body        string `json:"body"`
-	CodeSnippet string `json:"codeSnippet"`
-	Resolved    bool   `json:"resolved"`
-	CreatedAt   string `json:"createdAt"`
+	ID          string          `json:"id"`
+	Author      string          `json:"author"`
+	FilePath    string          `json:"filePath"`
+	LineNumber  int             `json:"lineNumber"`
+	Body        string          `json:"body"`
+	CodeSnippet string          `json:"codeSnippet"`
+	Resolved    bool            `json:"resolved"`
+	CreatedAt   string          `json:"createdAt"`
+	URL         string          `json:"url,omitempty"`
+	Replies     []PRThreadReply `json:"replies,omitempty"`
+	ReplyCount  int             `json:"replyCount,omitempty"`
 }
 
 type PullRequest struct {
-	TargetID     string     `json:"targetId"`
-	TargetName   string     `json:"targetName"`
-	TargetBranch string     `json:"targetBranch,omitempty"`
-	Number       int        `json:"number"`
-	Title        string     `json:"title"`
-	URL          string     `json:"url"`
-	State        string     `json:"state"`
-	Checks       []CICheck  `json:"checks"`
-	Threads      []PRThread `json:"threads"`
+	TargetID           string     `json:"targetId"`
+	TargetName         string     `json:"targetName"`
+	TargetBranch       string     `json:"targetBranch,omitempty"`
+	Number             int        `json:"number"`
+	Title              string     `json:"title"`
+	URL                string     `json:"url"`
+	State              string     `json:"state"`
+	ReviewDecision     string     `json:"reviewDecision,omitempty"`
+	ApprovedBy         []string   `json:"approvedBy,omitempty"`
+	ChangesRequestedBy []string   `json:"changesRequestedBy,omitempty"`
+	Checks             []CICheck  `json:"checks"`
+	Threads            []PRThread `json:"threads"`
 }
 
 type PlanStatus string
@@ -480,17 +494,188 @@ type PlanStep struct {
 	Status string         `json:"status"`
 }
 
+type PlanDecisionOption struct {
+	Question    string   `json:"question"`
+	Options     []string `json:"options,omitempty"`
+	Recommended string   `json:"recommended,omitempty"`
+}
+
+type PlanVerificationItem struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Command string `json:"command,omitempty"`
+	Status  string `json:"status"`
+	Note    string `json:"note,omitempty"`
+}
+
+type VerificationUpdateInput struct {
+	ID     string `json:"id,omitempty"`
+	Label  string `json:"label,omitempty"`
+	Status string `json:"status"`
+	Note   string `json:"note,omitempty"`
+}
+
+func ValidPlanVerificationStatus(s string) bool {
+	switch s {
+	case "pending", "passed", "failed":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizePlanVerificationStatus(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "passed", "pass", "ok", "verified", "succeeded":
+		return "passed", true
+	case "failed", "fail", "error", "broken":
+		return "failed", true
+	case "pending", "todo", "reset":
+		return "pending", true
+	default:
+		return "", false
+	}
+}
+
 type AgentPlan struct {
-	ID        string     `json:"id"`
-	AgentID   string     `json:"agentId"`
-	Title     string     `json:"title"`
-	Summary   string     `json:"summary"`
-	Version   int        `json:"version"`
-	Status    PlanStatus `json:"status"`
-	Questions []string   `json:"questions"`
-	Risks     []string   `json:"risks"`
-	Steps     []PlanStep `json:"steps"`
-	UpdatedAt string     `json:"updatedAt"`
+	ID              string                 `json:"id"`
+	AgentID         string                 `json:"agentId"`
+	Title           string                 `json:"title"`
+	Summary         string                 `json:"summary"`
+	Version         int                    `json:"version"`
+	Status          PlanStatus             `json:"status"`
+	Questions       []string               `json:"questions"`
+	DecisionOptions []PlanDecisionOption   `json:"decisionOptions,omitempty"`
+	Risks           []string               `json:"risks"`
+	Steps           []PlanStep             `json:"steps"`
+	Verification    []PlanVerificationItem `json:"verification,omitempty"`
+	UpdatedAt       string                 `json:"updatedAt"`
+}
+
+// DecodeAgentPlan decodes an AgentPlan JSON payload, accepting both plain strings
+// and structured quick-pick objects in `questions` or `verification`.
+func DecodeAgentPlan(raw []byte) (AgentPlan, error) {
+	var wire struct {
+		ID              string               `json:"id"`
+		AgentID         string               `json:"agentId"`
+		Title           string               `json:"title"`
+		Summary         string               `json:"summary"`
+		Version         int                  `json:"version"`
+		Status          PlanStatus           `json:"status"`
+		Questions       []json.RawMessage    `json:"questions"`
+		DecisionOptions []PlanDecisionOption `json:"decisionOptions,omitempty"`
+		Risks           []string             `json:"risks"`
+		Steps           []PlanStep           `json:"steps"`
+		Verification    []json.RawMessage    `json:"verification"`
+		UpdatedAt       string               `json:"updatedAt"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return AgentPlan{}, err
+	}
+
+	plan := AgentPlan{
+		ID:        wire.ID,
+		AgentID:   wire.AgentID,
+		Title:     wire.Title,
+		Summary:   wire.Summary,
+		Version:   wire.Version,
+		Status:    wire.Status,
+		Risks:     wire.Risks,
+		Steps:     wire.Steps,
+		UpdatedAt: wire.UpdatedAt,
+	}
+
+	optionByQuestion := make(map[string]PlanDecisionOption)
+	optionOrder := make([]string, 0)
+	addOption := func(opt PlanDecisionOption) {
+		q := strings.TrimSpace(opt.Question)
+		if q == "" {
+			return
+		}
+		var cleaned []string
+		for _, choice := range opt.Options {
+			if c := strings.TrimSpace(choice); c != "" {
+				cleaned = append(cleaned, c)
+			}
+		}
+		if len(cleaned) == 0 {
+			return
+		}
+		key := strings.ToLower(q)
+		if _, exists := optionByQuestion[key]; !exists {
+			optionOrder = append(optionOrder, key)
+		}
+		optionByQuestion[key] = PlanDecisionOption{
+			Question:    q,
+			Options:     cleaned,
+			Recommended: strings.TrimSpace(opt.Recommended),
+		}
+	}
+
+	for _, opt := range wire.DecisionOptions {
+		addOption(opt)
+	}
+
+	for _, item := range wire.Questions {
+		trimmed := strings.TrimSpace(string(item))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "\"") {
+			var q string
+			if err := json.Unmarshal(item, &q); err != nil {
+				return AgentPlan{}, fmt.Errorf("invalid question string: %w", err)
+			}
+			if q = strings.TrimSpace(q); q != "" {
+				plan.Questions = append(plan.Questions, q)
+			}
+			continue
+		}
+		var obj PlanDecisionOption
+		if err := json.Unmarshal(item, &obj); err != nil {
+			return AgentPlan{}, fmt.Errorf("invalid question object: %w", err)
+		}
+		if q := strings.TrimSpace(obj.Question); q != "" {
+			plan.Questions = append(plan.Questions, q)
+			addOption(obj)
+		}
+	}
+
+	if len(optionOrder) > 0 {
+		plan.DecisionOptions = make([]PlanDecisionOption, 0, len(optionOrder))
+		for _, key := range optionOrder {
+			plan.DecisionOptions = append(plan.DecisionOptions, optionByQuestion[key])
+		}
+	}
+
+	for _, item := range wire.Verification {
+		trimmed := strings.TrimSpace(string(item))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "\"") {
+			var label string
+			if err := json.Unmarshal(item, &label); err != nil {
+				return AgentPlan{}, fmt.Errorf("invalid verification item: %w", err)
+			}
+			if label = strings.TrimSpace(label); label != "" {
+				plan.Verification = append(plan.Verification, PlanVerificationItem{
+					Label:  label,
+					Status: "pending",
+				})
+			}
+			continue
+		}
+		var v PlanVerificationItem
+		if err := json.Unmarshal(item, &v); err != nil {
+			return AgentPlan{}, fmt.Errorf("invalid verification object: %w", err)
+		}
+		if strings.TrimSpace(v.Label) != "" || strings.TrimSpace(v.Command) != "" {
+			plan.Verification = append(plan.Verification, v)
+		}
+	}
+
+	return plan, nil
 }
 
 type CreateTargetInput struct {

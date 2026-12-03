@@ -20,6 +20,13 @@ query($owner: String!, $name: String!, $head: String!) {
         state
         isDraft
         headRefName
+        reviewDecision
+        latestOpinionatedReviews(first: 20) {
+          nodes {
+            author { login }
+            state
+          }
+        }
         commits(last: 1) {
           nodes {
             commit {
@@ -51,12 +58,15 @@ query($owner: String!, $name: String!, $head: String!) {
             path
             line
             originalLine
-            comments(first: 1) {
+            comments(first: 20) {
+              totalCount
               nodes {
+                id
                 author { login }
                 body
                 diffHunk
                 createdAt
+                url
               }
             }
           }
@@ -78,13 +88,22 @@ type ghPRGraphQLResp struct {
 }
 
 type ghPRNode struct {
-	Number      int    `json:"number"`
-	Title       string `json:"title"`
-	URL         string `json:"url"`
-	State       string `json:"state"`
-	IsDraft     bool   `json:"isDraft"`
-	HeadRefName string `json:"headRefName"`
-	Commits     struct {
+	Number                   int    `json:"number"`
+	Title                    string `json:"title"`
+	URL                      string `json:"url"`
+	State                    string `json:"state"`
+	IsDraft                  bool   `json:"isDraft"`
+	HeadRefName              string `json:"headRefName"`
+	ReviewDecision           string `json:"reviewDecision"`
+	LatestOpinionatedReviews struct {
+		Nodes []struct {
+			Author *struct {
+				Login string `json:"login"`
+			} `json:"author"`
+			State string `json:"state"`
+		} `json:"nodes"`
+	} `json:"latestOpinionatedReviews"`
+	Commits struct {
 		Nodes []struct {
 			Commit struct {
 				StatusCheckRollup *struct {
@@ -112,13 +131,16 @@ type ghPRNode struct {
 			Line         int    `json:"line"`
 			OriginalLine int    `json:"originalLine"`
 			Comments     struct {
-				Nodes []struct {
+				TotalCount int `json:"totalCount"`
+				Nodes      []struct {
+					ID     string `json:"id"`
 					Author *struct {
 						Login string `json:"login"`
 					} `json:"author"`
 					Body      string `json:"body"`
 					DiffHunk  string `json:"diffHunk"`
 					CreatedAt string `json:"createdAt"`
+					URL       string `json:"url"`
 				} `json:"nodes"`
 			} `json:"comments"`
 		} `json:"nodes"`
@@ -264,6 +286,31 @@ func FetchBranchPullRequests(ctx context.Context, req RepoDeploymentsRequest) ([
 			if createdAt == "" {
 				createdAt = "recent"
 			}
+			var replies []model.PRThreadReply
+			if len(th.Comments.Nodes) > 1 {
+				replies = make([]model.PRThreadReply, 0, len(th.Comments.Nodes)-1)
+				for _, rc := range th.Comments.Nodes[1:] {
+					rAuthor := "reviewer"
+					if rc.Author != nil && strings.TrimSpace(rc.Author.Login) != "" {
+						rAuthor = rc.Author.Login
+					}
+					rCreatedAt := formatRelativeTime(rc.CreatedAt)
+					if rCreatedAt == "" {
+						rCreatedAt = "recent"
+					}
+					replies = append(replies, model.PRThreadReply{
+						ID:        rc.ID,
+						Author:    rAuthor,
+						Body:      strings.TrimSpace(rc.Body),
+						CreatedAt: rCreatedAt,
+						URL:       strings.TrimSpace(rc.URL),
+					})
+				}
+			}
+			replyCount := len(replies)
+			if th.Comments.TotalCount > 1 && th.Comments.TotalCount-1 > replyCount {
+				replyCount = th.Comments.TotalCount - 1
+			}
 			threads = append(threads, model.PRThread{
 				ID:          th.ID,
 				Author:      author,
@@ -273,19 +320,52 @@ func FetchBranchPullRequests(ctx context.Context, req RepoDeploymentsRequest) ([
 				CodeSnippet: extractSnippetFromDiffHunk(c.DiffHunk),
 				Resolved:    th.IsResolved,
 				CreatedAt:   createdAt,
+				URL:         strings.TrimSpace(c.URL),
+				Replies:     replies,
+				ReplyCount:  replyCount,
 			})
 		}
 
+		approvedSeen := make(map[string]struct{})
+		changesSeen := make(map[string]struct{})
+		var approvedBy []string
+		var changesRequestedBy []string
+		for _, rev := range node.LatestOpinionatedReviews.Nodes {
+			if rev.Author == nil {
+				continue
+			}
+			login := strings.TrimSpace(rev.Author.Login)
+			if login == "" {
+				continue
+			}
+			key := strings.ToLower(login)
+			switch strings.ToUpper(strings.TrimSpace(rev.State)) {
+			case "APPROVED":
+				if _, dup := approvedSeen[key]; !dup {
+					approvedSeen[key] = struct{}{}
+					approvedBy = append(approvedBy, login)
+				}
+			case "CHANGES_REQUESTED":
+				if _, dup := changesSeen[key]; !dup {
+					changesSeen[key] = struct{}{}
+					changesRequestedBy = append(changesRequestedBy, login)
+				}
+			}
+		}
+
 		prs = append(prs, model.PullRequest{
-			TargetID:     req.TargetID,
-			TargetName:   req.TargetName,
-			TargetBranch: node.HeadRefName,
-			Number:       node.Number,
-			Title:        node.Title,
-			URL:          node.URL,
-			State:        mapPRState(node.State, node.IsDraft),
-			Checks:       checks,
-			Threads:      threads,
+			TargetID:           req.TargetID,
+			TargetName:         req.TargetName,
+			TargetBranch:       node.HeadRefName,
+			Number:             node.Number,
+			Title:              node.Title,
+			URL:                node.URL,
+			State:              mapPRState(node.State, node.IsDraft),
+			ReviewDecision:     strings.ToLower(strings.TrimSpace(node.ReviewDecision)),
+			ApprovedBy:         approvedBy,
+			ChangesRequestedBy: changesRequestedBy,
+			Checks:             checks,
+			Threads:            threads,
 		})
 	}
 
