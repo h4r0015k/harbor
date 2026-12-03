@@ -1,12 +1,14 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"harbor/internal/events"
 	"harbor/internal/git"
@@ -19,19 +21,24 @@ const (
 	protocolVersionDefault = "2025-03-26"
 	maxMCPBodyBytes        = 2 << 20
 	harborMCPInstructions  = `You are running inside Harbor. Harbor's MCP tools may be deferred — use ToolSearch (e.g. "select:mcp__harbor__harbor_submit_plan" or "select:mcp__harbor__harbor_raise_issues") to load them before calling:
-- Whenever the user asks you to plan, design, outline, or architect a task (or before exiting Plan Mode), summarize your plan into crisp, easy-to-scan pointers and call mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
+- Whenever the user asks you to plan, design, outline, or architect a task (or before exiting Plan Mode), summarize your plan into crisp, easy-to-scan pointers and call mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions with optional quick-pick options, key risks, and verification checks).
 - After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
 - Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, load and call mcp__harbor__harbor_raise_issues with structured findings ranked critical | high | medium | low. For GitHub PR reviews, populate the top-level pr object (repo, number, url, headSha) and repo-relative filePath + exact diff lineNumber on each issue; keep your terminal reply brief pointing to Harbor's Issues tab.
 - When findings are fixed in code OR deferred, ignored, accepted, or require no change, update them via mcp__harbor__harbor_update_issue (status "fixed" or "dismissed", with resolution like "deferred" / "ignored" / "accepted") — NEVER re-raise resolved or deferred items as open with [FIXED] / [DEFERRED] title prefixes.
 - As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
+- Whenever you run or verify checks from the plan (especially when asked to test a flow), update verification items via mcp__harbor__harbor_update_verification (status "passed" | "failed" | "pending" with a short note).
+- Before inspecting what branch, commit, or run is currently live in staging/dev environments (e.g. dev1/dev2/dev3), call mcp__harbor__harbor_get_deployments first instead of running slow sequential gh commands.
 - Whenever you create a git worktree or modify files via Bash, call mcp__harbor__harbor_report_changes with the modified paths.`
 )
 
+type DeploymentsFetcher func(ctx context.Context, agentID string, refresh bool) ([]model.RepoDeployments, error)
+
 type Handler struct {
-	store       *store.Store
-	broker      *events.Broker
-	watcher     *watcher.Manager
-	refreshDiff func(agentID string)
+	store            *store.Store
+	broker           *events.Broker
+	watcher          *watcher.Manager
+	refreshDiff      func(agentID string)
+	fetchDeployments DeploymentsFetcher
 }
 
 func NewHandler(st *store.Store, broker *events.Broker, watch *watcher.Manager, refreshDiff func(string)) *Handler {
@@ -41,6 +48,10 @@ func NewHandler(st *store.Store, broker *events.Broker, watch *watcher.Manager, 
 		watcher:     watch,
 		refreshDiff: refreshDiff,
 	}
+}
+
+func (h *Handler) SetDeploymentsFetcher(fn DeploymentsFetcher) {
+	h.fetchDeployments = fn
 }
 
 type rpcRequest struct {
@@ -175,6 +186,10 @@ func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessa
 		return h.toolSubmitPlan(agent, rawArgs)
 	case "harbor_update_plan_step":
 		return h.toolUpdatePlanStep(agent, rawArgs)
+	case "harbor_update_verification":
+		return h.toolUpdateVerification(agent, rawArgs)
+	case "harbor_get_deployments":
+		return h.toolGetDeployments(agent, rawArgs)
 	case "harbor_raise_issues":
 		return h.toolRaiseIssues(agent, rawArgs)
 	case "harbor_update_issue":
@@ -259,8 +274,8 @@ func (h *Handler) toolReportChanges(agent model.Agent, rawArgs json.RawMessage) 
 }
 
 func (h *Handler) toolSubmitPlan(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
-	var plan model.AgentPlan
-	if err := json.Unmarshal(rawArgs, &plan); err != nil {
+	plan, err := model.DecodeAgentPlan(rawArgs)
+	if err != nil {
 		return fmt.Sprintf("invalid plan arguments: %v", err), true
 	}
 
@@ -306,17 +321,131 @@ func (h *Handler) toolUpdatePlanStep(agent model.Agent, rawArgs json.RawMessage)
 	return fmt.Sprintf("Updated plan step %s -> %s", args.StepID, args.Status), false
 }
 
+func (h *Handler) toolUpdateVerification(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Updates []model.VerificationUpdateInput `json:"updates"`
+		ID      string                          `json:"id"`
+		Label   string                          `json:"label"`
+		Status  string                          `json:"status"`
+		Note    string                          `json:"note"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid verification update arguments: %v", err), true
+	}
+
+	updates := args.Updates
+	if len(updates) == 0 && strings.TrimSpace(args.Status) != "" {
+		updates = []model.VerificationUpdateInput{{
+			ID:     args.ID,
+			Label:  args.Label,
+			Status: args.Status,
+			Note:   args.Note,
+		}}
+	}
+	if len(updates) == 0 {
+		return "provide either updates array or status with id/label", true
+	}
+
+	saved, matched, err := h.store.UpdatePlanVerificationBatch(agent.ID, updates)
+	if err != nil {
+		return fmt.Sprintf("failed to update verification checks: %v", err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "plan.updated",
+		AgentID: agent.ID,
+		Payload: saved,
+	})
+
+	passed, failed, pending := 0, 0, 0
+	for _, v := range saved.Verification {
+		switch v.Status {
+		case "passed":
+			passed++
+		case "failed":
+			failed++
+		default:
+			pending++
+		}
+	}
+	return fmt.Sprintf("Updated %d verification check(s); %d passed, %d failed, %d pending", matched, passed, failed, pending), false
+}
+
+func (h *Handler) toolGetDeployments(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	if h.fetchDeployments == nil {
+		return "deployment inspection is not configured on this server", true
+	}
+
+	var args struct {
+		Refresh     bool   `json:"refresh"`
+		Environment string `json:"environment"`
+	}
+	if len(rawArgs) > 0 && string(rawArgs) != "null" {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return fmt.Sprintf("invalid deployment arguments: %v", err), true
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repos, err := h.fetchDeployments(ctx, agent.ID, args.Refresh)
+	if err != nil {
+		return fmt.Sprintf("failed to query deployments: %v", err), true
+	}
+
+	envFilter := strings.ToLower(strings.TrimSpace(args.Environment))
+	if envFilter != "" {
+		filtered := make([]model.RepoDeployments, 0, len(repos))
+		for _, repo := range repos {
+			matchedEnvs := make([]model.DeploymentEnvironment, 0, len(repo.Environments))
+			for _, env := range repo.Environments {
+				if strings.EqualFold(env.Name, envFilter) || strings.Contains(strings.ToLower(env.Name), envFilter) {
+					matchedEnvs = append(matchedEnvs, env)
+				}
+			}
+			matchedApprovals := make([]model.PendingDeploymentApproval, 0, len(repo.PendingApprovals))
+			for _, app := range repo.PendingApprovals {
+				if strings.EqualFold(app.EnvironmentName, envFilter) || strings.Contains(strings.ToLower(app.EnvironmentName), envFilter) {
+					matchedApprovals = append(matchedApprovals, app)
+				}
+			}
+			matchedRuns := make([]model.DeploymentRun, 0, len(repo.Runs))
+			for _, run := range repo.Runs {
+				if strings.EqualFold(run.Environment, envFilter) ||
+					strings.Contains(strings.ToLower(run.Environment), envFilter) ||
+					strings.Contains(strings.ToLower(run.Name), envFilter) {
+					matchedRuns = append(matchedRuns, run)
+				}
+			}
+			repoCopy := repo
+			repoCopy.Environments = matchedEnvs
+			repoCopy.PendingApprovals = matchedApprovals
+			repoCopy.Runs = matchedRuns
+			filtered = append(filtered, repoCopy)
+		}
+		repos = filtered
+	}
+
+	encoded, err := json.Marshal(repos)
+	if err != nil {
+		return fmt.Sprintf("failed to encode deployments: %v", err), true
+	}
+	return string(encoded), false
+}
+
 func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	var args struct {
-		PR     *model.PRReviewContext `json:"pr"`
-		Issues []model.ReviewIssue    `json:"issues"`
+		PR         *model.PRReviewContext `json:"pr"`
+		Issues     []model.ReviewIssue    `json:"issues"`
+		ReplaceAll bool                   `json:"replaceAll"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return fmt.Sprintf("invalid issues arguments: %v", err), true
 	}
 
 	issues := model.ApplyPRContextToIssues(args.PR, args.Issues)
-	saved, err := h.store.UpsertIssues(agent.ID, issues)
+	saved, err := h.store.UpsertIssuesScoped(agent.ID, issues, args.PR, args.ReplaceAll)
 	if err != nil {
 		return fmt.Sprintf("failed to raise issues: %v", err), true
 	}
@@ -462,8 +591,17 @@ func toolDefinitions() []toolDefinition {
 					"title":     map[string]any{"type": "string", "description": "Short descriptive plan title."},
 					"summary":   map[string]any{"type": "string", "description": "1-2 sentence overview of the goal and approach."},
 					"status":    map[string]any{"type": "string", "enum": []string{"draft", "approved", "executing", "completed"}},
-					"questions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Open design decisions or questions for the user."},
-					"risks":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key risks, edge cases, or assumptions as short bullets."},
+					"questions": map[string]any{
+						"type":        "array",
+						"description": "Open design decisions or questions for the user (strings or { question, options, recommended } quick-pick objects).",
+						"items":       map[string]any{},
+					},
+					"risks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key risks, edge cases, or assumptions as short bullets."},
+					"verification": map[string]any{
+						"type":        "array",
+						"description": "Concrete commands or test checks proving the plan works (strings or { label, command, status } objects).",
+						"items":       map[string]any{},
+					},
 					"steps": map[string]any{
 						"type":        "array",
 						"description": "Ordered list of concise, actionable pointer steps.",
@@ -506,20 +644,62 @@ func toolDefinitions() []toolDefinition {
 			},
 		},
 		{
+			Name:        "harbor_update_verification",
+			Description: "Update one or more verification checklist items on the active Harbor plan after testing or checking them.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":     map[string]any{"type": "string", "description": "Verification item ID (e.g. verify-1)."},
+					"label":  map[string]any{"type": "string", "description": "Label or command substring to match when id is omitted."},
+					"status": map[string]any{"type": "string", "enum": []string{"pending", "passed", "failed"}},
+					"note":   map[string]any{"type": "string", "description": "Optional short result note or error summary (under ~120 chars)."},
+					"updates": map[string]any{
+						"type":        "array",
+						"description": "Batch list of verification updates.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"id":     map[string]any{"type": "string"},
+								"label":  map[string]any{"type": "string"},
+								"status": map[string]any{"type": "string", "enum": []string{"pending", "passed", "failed"}},
+								"note":   map[string]any{"type": "string"},
+							},
+							"required": []string{"status"},
+						},
+					},
+				},
+			},
+		},
+		{
+			Name:        "harbor_get_deployments",
+			Description: "Return Harbor's cached GitHub environment deployments (branch, commit SHA, actor, age, status, run URL) and recent workflow runs for repos touched by this session.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"environment": map[string]any{"type": "string", "description": "Optional environment name filter (e.g. dev1, dev2, dev3)."},
+					"refresh":     map[string]any{"type": "boolean", "description": "Set true to bypass Harbor's 30s deployment cache."},
+				},
+			},
+		},
+		{
 			Name:        "harbor_raise_issues",
-			Description: "Publish structured review findings (critical/high/medium/low) to Harbor's Issues tab and inline diff view whenever asked to review code, changes, or a GitHub PR. Keep titles clean (do not prefix [FIXED] or [DEFERRED]); pass status fixed/dismissed for already-resolved items or call harbor_update_issue.",
+			Description: "Publish structured review findings (critical/high/medium/low) to Harbor's Issues tab and inline diff view whenever asked to review code, changes, or one or more GitHub PRs. Scoping with distinct pr objects preserves findings from other PRs side-by-side. Keep titles clean (do not prefix [FIXED] or [DEFERRED]); pass status fixed/dismissed for already-resolved items or call harbor_update_issue.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"pr": map[string]any{
 						"type":        "object",
-						"description": "Optional GitHub PR metadata when reviewing a PR (populates inline GitHub comment targets).",
+						"description": "Optional GitHub PR metadata when reviewing a PR (populates inline GitHub comment targets and scopes replacement to that PR).",
 						"properties": map[string]any{
 							"repo":    map[string]any{"type": "string", "description": "GitHub owner/repo (e.g. acme/api)."},
 							"number":  map[string]any{"type": "integer", "description": "Pull request number."},
 							"url":     map[string]any{"type": "string", "description": "Full GitHub pull request URL."},
 							"headSha": map[string]any{"type": "string", "description": "Head commit SHA of the PR."},
 						},
+					},
+					"replaceAll": map[string]any{
+						"type":        "boolean",
+						"description": "Set true to clear findings from other PRs; default false preserves other PRs' findings side-by-side.",
 					},
 					"issues": map[string]any{
 						"type": "array",

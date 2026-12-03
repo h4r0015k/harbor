@@ -60,6 +60,7 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 		mux:         http.NewServeMux(),
 	}
 	s.mcpHandler = mcp.NewHandler(st, broker, watch, s.refreshAgentDiff)
+	s.mcpHandler.SetDeploymentsFetcher(s.fetchAgentDeploymentsForMCP)
 	s.registerRoutes()
 	return s
 }

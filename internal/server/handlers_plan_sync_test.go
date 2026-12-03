@@ -219,3 +219,30 @@ func TestHookUserPromptApprovalVsRevision(t *testing.T) {
 		t.Fatalf("expected execution reminder with step IDs, got %q", ctx)
 	}
 }
+
+func TestParseMarkdownPlanExtractsVerification(t *testing.T) {
+	md := `# Token Rotation
+
+Update refresh flow cleanly.
+
+## Steps
+1. Lock rotation — Add per-family mutex.
+
+## Verification
+- Run unit race suite: ` + "`go test -race ./internal/auth/...`" + `
+- Confirm single refresh request in DevTools Network tab
+`
+	plan, ok := parseMarkdownPlan(md)
+	if !ok {
+		t.Fatalf("expected parseMarkdownPlan to succeed")
+	}
+	if len(plan.Verification) != 2 {
+		t.Fatalf("expected 2 verification items, got %+v", plan.Verification)
+	}
+	if plan.Verification[0].Command != "go test -race ./internal/auth/..." {
+		t.Fatalf("unexpected command: %q", plan.Verification[0].Command)
+	}
+	if plan.Verification[1].Command != "" || plan.Verification[1].Status != "pending" {
+		t.Fatalf("unexpected 2nd verification item: %+v", plan.Verification[1])
+	}
+}

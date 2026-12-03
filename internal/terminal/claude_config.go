@@ -10,11 +10,13 @@ import (
 )
 
 const HarborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tools instead of dumping long reports into terminal output (if any Harbor MCP tool is deferred, load it first with ToolSearch, e.g. "select:mcp__harbor__harbor_submit_plan" or "select:mcp__harbor__harbor_raise_issues"):
-- Whenever the user asks you to plan, design, or outline a task—or before exiting Plan Mode—summarize your plan into crisp, easy-to-scan pointers and publish it via mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions, and key risks).
+- Whenever the user asks you to plan, design, or outline a task—or before exiting Plan Mode—summarize your plan into crisp, easy-to-scan pointers and publish it via mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions with optional quick-pick options, key risks, and verification checks).
 - After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
-- Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, publish your findings via mcp__harbor__harbor_raise_issues ranked with critical | high | medium | low severities; when reviewing a GitHub PR, pass pr: { repo, number, url, headSha } and repo-relative filePath + exact diff lineNumber (plus optional prComment) so findings can be posted inline to GitHub. Keep your terminal reply brief pointing to Harbor's Issues tab.
+- Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, publish your findings via mcp__harbor__harbor_raise_issues ranked with critical | high | medium | low severities; when reviewing one or more GitHub PRs, call harbor_raise_issues per PR with pr: { repo, number, url, headSha } (or pass prRepo/prNumber/prUrl per issue in one call) so findings from multiple PRs stay side-by-side and can be posted inline to GitHub. Keep your terminal reply brief pointing to Harbor's Issues tab.
 - Whenever findings are fixed in code OR deferred, ignored, accepted, or require no change, mark them resolved with mcp__harbor__harbor_update_issue (status "fixed" or "dismissed", with resolution like "deferred" / "ignored" / "accepted") rather than re-raising them as open with [FIXED] / [DEFERRED] title prefixes.
 - As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
+- Whenever you run or check verification steps from the plan (especially when asked to test a flow), update matching checks via mcp__harbor__harbor_update_verification ("passed" / "failed" with a concise note).
+- Before checking what branch, commit, or run is live in staging/dev environments (dev1/dev2/dev3/etc.), call mcp__harbor__harbor_get_deployments first instead of running slow sequential gh commands.
 - File edits made with Edit/Write tools are tracked automatically; whenever you create a git worktree or modify files via Bash/shell commands (inside or outside your working directory), call mcp__harbor__harbor_report_changes with the modified file or worktree paths so Harbor attributes them to this session's Changes panel.`
 
 type mcpConfigFile struct {
@@ -108,6 +110,8 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 			Allow: []string{
 				"mcp__harbor__harbor_submit_plan",
 				"mcp__harbor__harbor_update_plan_step",
+				"mcp__harbor__harbor_update_verification",
+				"mcp__harbor__harbor_get_deployments",
 				"mcp__harbor__harbor_raise_issues",
 				"mcp__harbor__harbor_update_issue",
 				"mcp__harbor__harbor_report_changes",

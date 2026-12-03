@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -564,6 +565,63 @@ func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPla
 		}
 	}
 
+	if len(plan.DecisionOptions) > 0 {
+		cleanedOpts := make([]model.PlanDecisionOption, 0, len(plan.DecisionOptions))
+		for _, opt := range plan.DecisionOptions {
+			q := strings.TrimSpace(opt.Question)
+			if q == "" {
+				continue
+			}
+			var choices []string
+			for _, c := range opt.Options {
+				if trimmed := strings.TrimSpace(c); trimmed != "" {
+					choices = append(choices, trimmed)
+				}
+			}
+			if len(choices) == 0 {
+				continue
+			}
+			cleanedOpts = append(cleanedOpts, model.PlanDecisionOption{
+				Question:    q,
+				Options:     choices,
+				Recommended: strings.TrimSpace(opt.Recommended),
+			})
+		}
+		plan.DecisionOptions = cleanedOpts
+	}
+
+	if len(plan.Verification) > 0 {
+		cleanedVerify := make([]model.PlanVerificationItem, 0, len(plan.Verification))
+		for _, v := range plan.Verification {
+			label := strings.TrimSpace(v.Label)
+			cmd := strings.TrimSpace(v.Command)
+			if label == "" && cmd == "" {
+				continue
+			}
+			if label == "" {
+				label = cmd
+			}
+			st := strings.TrimSpace(v.Status)
+			if st == "" {
+				st = "pending"
+			} else if !model.ValidPlanVerificationStatus(st) {
+				return model.AgentPlan{}, fmt.Errorf("%w: invalid verification status %q", ErrInvalidInput, v.Status)
+			}
+			vid := strings.TrimSpace(v.ID)
+			if vid == "" {
+				vid = fmt.Sprintf("verify-%d", len(cleanedVerify)+1)
+			}
+			cleanedVerify = append(cleanedVerify, model.PlanVerificationItem{
+				ID:      vid,
+				Label:   label,
+				Command: cmd,
+				Status:  st,
+				Note:    strings.TrimSpace(v.Note),
+			})
+		}
+		plan.Verification = cleanedVerify
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -680,6 +738,97 @@ func (s *Store) UpdatePlanStep(agentID, stepID, status string) (model.AgentPlan,
 	return clonePlan(*plan), nil
 }
 
+func (s *Store) UpdatePlanVerificationBatch(agentID string, updates []model.VerificationUpdateInput) (model.AgentPlan, int, error) {
+	if len(updates) == 0 {
+		return model.AgentPlan{}, 0, fmt.Errorf("%w: updates cannot be empty", ErrInvalidInput)
+	}
+
+	type parsedVerification struct {
+		upd    model.VerificationUpdateInput
+		status string
+		note   string
+	}
+	parsed := make([]parsedVerification, 0, len(updates))
+	for _, u := range updates {
+		status, ok := model.NormalizePlanVerificationStatus(u.Status)
+		if !ok {
+			return model.AgentPlan{}, 0, fmt.Errorf("%w: invalid verification status %q", ErrInvalidInput, u.Status)
+		}
+		parsed = append(parsed, parsedVerification{
+			upd:    u,
+			status: status,
+			note:   strings.TrimSpace(u.Note),
+		})
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return model.AgentPlan{}, 0, ErrNotFound
+	}
+	plan := s.snap.Plans[agentID]
+	if plan == nil {
+		return model.AgentPlan{}, 0, ErrNotFound
+	}
+
+	matchedCount := 0
+	for _, item := range parsed {
+		u := item.upd
+		matchIdx := -1
+
+		if id := strings.TrimSpace(u.ID); id != "" {
+			for i := range plan.Verification {
+				if plan.Verification[i].ID == id {
+					matchIdx = i
+					break
+				}
+			}
+		}
+
+		cleanLabel := strings.ToLower(strings.TrimSpace(u.Label))
+		if matchIdx == -1 && cleanLabel != "" {
+			for i := range plan.Verification {
+				lbl := strings.ToLower(strings.TrimSpace(plan.Verification[i].Label))
+				cmd := strings.ToLower(strings.TrimSpace(plan.Verification[i].Command))
+				if lbl == cleanLabel || cmd == cleanLabel {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx == -1 && cleanLabel != "" {
+			for i := range plan.Verification {
+				lbl := strings.ToLower(strings.TrimSpace(plan.Verification[i].Label))
+				cmd := strings.ToLower(strings.TrimSpace(plan.Verification[i].Command))
+				if strings.Contains(lbl, cleanLabel) || strings.Contains(cleanLabel, lbl) ||
+					(cmd != "" && (strings.Contains(cmd, cleanLabel) || strings.Contains(cleanLabel, cmd))) {
+					matchIdx = i
+					break
+				}
+			}
+		}
+
+		if matchIdx == -1 {
+			continue
+		}
+
+		plan.Verification[matchIdx].Status = item.status
+		plan.Verification[matchIdx].Note = item.note
+		matchedCount++
+	}
+
+	if matchedCount == 0 {
+		return model.AgentPlan{}, 0, fmt.Errorf("%w: no matching verification items found", ErrNotFound)
+	}
+
+	plan.UpdatedAt = "just now"
+	if err := s.saveLocked(); err != nil {
+		return model.AgentPlan{}, 0, err
+	}
+	return clonePlan(*plan), matchedCount, nil
+}
+
 // PromoteDraftPlanToExecuting advances an agent's active draft/approved plan to executing.
 func (s *Store) PromoteDraftPlanToExecuting(agentID string) (model.AgentPlan, bool, error) {
 	s.mu.Lock()
@@ -711,7 +860,19 @@ func (s *Store) GetIssues(agentID string) ([]model.ReviewIssue, error) {
 	return cloneIssues(s.snap.Issues[agentID]), nil
 }
 
+func issuePRScope(repo string, number int) string {
+	cleanRepo := strings.ToLower(strings.TrimSpace(repo))
+	if cleanRepo == "" || number <= 0 {
+		return ""
+	}
+	return cleanRepo + "#" + strconv.Itoa(number)
+}
+
 func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]model.ReviewIssue, error) {
+	return s.UpsertIssuesScoped(agentID, incoming, nil, false)
+}
+
+func (s *Store) UpsertIssuesScoped(agentID string, incoming []model.ReviewIssue, scopePR *model.PRReviewContext, replaceAll bool) ([]model.ReviewIssue, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -719,6 +880,21 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 	if idx == -1 {
 		return nil, ErrNotFound
 	}
+
+	incomingScopes := make(map[string]bool)
+	if scopePR != nil {
+		repo, num, _ := model.NormalizePRContext(scopePR.Repo, scopePR.Number, scopePR.URL)
+		if sc := issuePRScope(repo, num); sc != "" {
+			incomingScopes[sc] = true
+		}
+	}
+	for _, iss := range incoming {
+		repo, num, _ := model.NormalizePRContext(iss.PRRepo, iss.PRNumber, iss.PRURL)
+		if sc := issuePRScope(repo, num); sc != "" {
+			incomingScopes[sc] = true
+		}
+	}
+	preserveOtherPRs := !replaceAll && len(incomingScopes) > 0
 
 	agent := s.snap.Agents[idx]
 	type prevIssueState struct {
@@ -731,10 +907,21 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 	existingByKey := make(map[string]prevIssueState, len(s.snap.Issues[agentID]))
 	issueKey := func(iss model.ReviewIssue) string {
 		cleanTitle := strings.ToLower(strings.TrimSpace(iss.Title))
-		return fmt.Sprintf("%s|%d|%s|%d|%s", iss.PRRepo, iss.PRNumber, iss.FilePath, iss.LineNumber, cleanTitle)
+		return fmt.Sprintf("%s|%d|%s|%d|%s", strings.ToLower(strings.TrimSpace(iss.PRRepo)), iss.PRNumber, iss.FilePath, iss.LineNumber, cleanTitle)
 	}
+	var kept []model.ReviewIssue
+	usedIDs := make(map[string]bool, len(s.snap.Issues[agentID]))
 	for _, old := range s.snap.Issues[agentID] {
 		normOld, _ := model.SanitizeRaisedIssue(old)
+		normOld.PRRepo, normOld.PRNumber, normOld.PRURL = model.NormalizePRContext(normOld.PRRepo, normOld.PRNumber, normOld.PRURL)
+		oldScope := issuePRScope(normOld.PRRepo, normOld.PRNumber)
+		if preserveOtherPRs && oldScope != "" && !incomingScopes[oldScope] {
+			kept = append(kept, normOld)
+			if normOld.ID != "" {
+				usedIDs[normOld.ID] = true
+			}
+			continue
+		}
 		st := prevIssueState{
 			status:     normOld.Status,
 			resolution: normOld.Resolution,
@@ -759,11 +946,22 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 		if iss.Status != "" && !model.ValidIssueStatus(iss.Status) {
 			return nil, fmt.Errorf("%w: invalid issue status %q", ErrInvalidInput, iss.Status)
 		}
+		iss.AgentID = agentID
+		iss.PRRepo, iss.PRNumber, iss.PRURL = model.NormalizePRContext(iss.PRRepo, iss.PRNumber, iss.PRURL)
 		if iss.ID == "" {
 			iss.ID = fmt.Sprintf("iss-%s-%d", shortRand(), i+1)
 		}
-		iss.AgentID = agentID
-		iss.PRRepo, iss.PRNumber, iss.PRURL = model.NormalizePRContext(iss.PRRepo, iss.PRNumber, iss.PRURL)
+		if usedIDs[iss.ID] {
+			candidate := iss.ID
+			if iss.PRNumber > 0 {
+				candidate = fmt.Sprintf("%s-pr%d", iss.ID, iss.PRNumber)
+			}
+			if usedIDs[candidate] {
+				candidate = fmt.Sprintf("iss-%s-%d", shortRand(), i+1)
+			}
+			iss.ID = candidate
+		}
+		usedIDs[iss.ID] = true
 		if iss.EndLine <= iss.LineNumber {
 			iss.EndLine = 0
 		}
@@ -821,7 +1019,11 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 		resolved = append(resolved, iss)
 	}
 
-	slices.SortStableFunc(resolved, func(a, b model.ReviewIssue) int {
+	merged := make([]model.ReviewIssue, 0, len(kept)+len(resolved))
+	merged = append(merged, kept...)
+	merged = append(merged, resolved...)
+
+	slices.SortStableFunc(merged, func(a, b model.ReviewIssue) int {
 		if rA, rB := model.IssueSeverityRank(a.Severity), model.IssueSeverityRank(b.Severity); rA != rB {
 			return rA - rB
 		}
@@ -831,11 +1033,11 @@ func (s *Store) UpsertIssues(agentID string, incoming []model.ReviewIssue) ([]mo
 		return a.LineNumber - b.LineNumber
 	})
 
-	s.snap.Issues[agentID] = resolved
+	s.snap.Issues[agentID] = merged
 	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
-	return cloneIssues(resolved), nil
+	return cloneIssues(merged), nil
 }
 
 func (s *Store) RecordIssuesGitHubComment(agentID string, issueIDs []string, commentID int64, commentURL string) ([]model.ReviewIssue, error) {
@@ -1159,10 +1361,19 @@ func clonePlan(p model.AgentPlan) model.AgentPlan {
 	if p.Questions == nil {
 		p.Questions = []string{}
 	}
+	if p.DecisionOptions != nil {
+		opts := make([]model.PlanDecisionOption, len(p.DecisionOptions))
+		for i, o := range p.DecisionOptions {
+			o.Options = slices.Clone(o.Options)
+			opts[i] = o
+		}
+		p.DecisionOptions = opts
+	}
 	p.Risks = slices.Clone(p.Risks)
 	if p.Risks == nil {
 		p.Risks = []string{}
 	}
+	p.Verification = slices.Clone(p.Verification)
 	steps := make([]model.PlanStep, len(p.Steps))
 	for i, st := range p.Steps {
 		if st.Files != nil {
@@ -1195,6 +1406,8 @@ func clonePRs(list []model.PullRequest) []model.PullRequest {
 	}
 	out := make([]model.PullRequest, len(list))
 	for i, pr := range list {
+		pr.ApprovedBy = slices.Clone(pr.ApprovedBy)
+		pr.ChangesRequestedBy = slices.Clone(pr.ChangesRequestedBy)
 		pr.Checks = slices.Clone(pr.Checks)
 		if pr.Checks == nil {
 			pr.Checks = []model.CICheck{}
@@ -1202,6 +1415,9 @@ func clonePRs(list []model.PullRequest) []model.PullRequest {
 		pr.Threads = slices.Clone(pr.Threads)
 		if pr.Threads == nil {
 			pr.Threads = []model.PRThread{}
+		}
+		for j := range pr.Threads {
+			pr.Threads[j].Replies = slices.Clone(pr.Threads[j].Replies)
 		}
 		out[i] = pr
 	}

@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -86,8 +88,18 @@ func (s *Server) handleGetPlanHistory(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpsertPlan(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var plan model.AgentPlan
-	if err := decodeJSON(w, r, &plan); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		writeError(w, http.StatusBadRequest, "request body is empty")
+		return
+	}
+	plan, err := model.DecodeAgentPlan(raw)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1111,7 +1123,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = json.Unmarshal(in.ToolInput, &bashArgs)
 			cmdLower := strings.ToLower(bashArgs.Command)
-			if strings.Contains(cmdLower, "gh pr") || strings.Contains(cmdLower, "git push") {
+			isGHAPIPR := strings.Contains(cmdLower, "gh api") &&
+				(strings.Contains(cmdLower, "pulls") ||
+					strings.Contains(cmdLower, "review") ||
+					strings.Contains(cmdLower, "comment") ||
+					strings.Contains(cmdLower, "graphql"))
+			if strings.Contains(cmdLower, "gh pr") || strings.Contains(cmdLower, "git push") || isGHAPIPR {
 				s.invalidatePRCache(id)
 				go s.refreshAgentPRs(id)
 			}

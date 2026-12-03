@@ -202,35 +202,21 @@ func (s *Server) validateAgentRepo(ctx context.Context, agent model.Agent, repo 
 	return github.RepoDeploymentsRequest{}, false
 }
 
-func (s *Server) handleGetDeployments(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	agent, ok := s.store.GetAgent(id)
-	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found")
-		return
-	}
-
+func (s *Server) getAgentDeployments(ctx context.Context, agent model.Agent, refresh bool) ([]model.RepoDeployments, error) {
 	currentTouchedKey := touchedReposKey(agent.TouchedRepos)
-	refresh := r.URL.Query().Get("refresh") == "1"
 	if !refresh {
 		s.deployMu.Lock()
-		cached, exists := s.deployCache[id]
+		cached, exists := s.deployCache[agent.ID]
 		if exists && cached.touchedKey == currentTouchedKey && time.Since(cached.at) < deployCacheTTL {
 			s.deployMu.Unlock()
-			writeJSON(w, http.StatusOK, cached.repos)
-			return
+			return cached.repos, nil
 		}
 		s.deployMu.Unlock()
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-
 	reqs := s.deployAPI.ResolveRepos(ctx, agent)
 	if len(reqs) == 0 {
-		empty := []model.RepoDeployments{}
-		writeJSON(w, http.StatusOK, empty)
-		return
+		return []model.RepoDeployments{}, nil
 	}
 
 	results := make([]model.RepoDeployments, len(reqs))
@@ -257,17 +243,45 @@ func (s *Server) handleGetDeployments(w http.ResponseWriter, r *http.Request) {
 		final = append(final, results[i])
 	}
 	if len(final) == 0 && firstErr != nil {
-		writeError(w, http.StatusBadGateway, firstErr.Error())
-		return
+		return nil, firstErr
 	}
 
 	s.deployMu.Lock()
-	s.deployCache[id] = deployCacheEntry{
+	s.deployCache[agent.ID] = deployCacheEntry{
 		repos:      final,
 		touchedKey: currentTouchedKey,
 		at:         time.Now(),
 	}
 	s.deployMu.Unlock()
+
+	return final, nil
+}
+
+func (s *Server) fetchAgentDeploymentsForMCP(ctx context.Context, agentID string, refresh bool) ([]model.RepoDeployments, error) {
+	agent, ok := s.store.GetAgent(agentID)
+	if !ok {
+		return nil, fmt.Errorf("agent not found")
+	}
+	return s.getAgentDeployments(ctx, agent, refresh)
+}
+
+func (s *Server) handleGetDeployments(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	agent, ok := s.store.GetAgent(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	refresh := r.URL.Query().Get("refresh") == "1"
+	final, err := s.getAgentDeployments(ctx, agent, refresh)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 
 	writeJSON(w, http.StatusOK, final)
 }

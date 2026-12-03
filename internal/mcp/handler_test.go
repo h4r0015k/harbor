@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -123,8 +124,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 6 {
-		t.Fatalf("len(tools) = %d, want 6", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 8 {
+		t.Fatalf("len(tools) = %d, want 8", len(listResp.Result.Tools))
 	}
 
 	// 4. harbor_report_changes on external repo file
@@ -287,5 +288,242 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		if strings.HasPrefix(iss.Title, "[") {
 			t.Fatalf("expected bracket prefix stripped from title: %+v", iss)
 		}
+	}
+
+	// 8. Structured decision options + verification items in harbor_submit_plan
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      9,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_submit_plan",
+			"arguments": map[string]any{
+				"title":   "Structured Decisions Plan",
+				"summary": "Supports quick-pick options and verification checklist.",
+				"questions": []any{
+					map[string]any{
+						"question":    "Revoke single device or all sessions on reuse?",
+						"options":     []string{"Single device family", "All user sessions"},
+						"recommended": "Single device family",
+					},
+					"Any rollout window constraint?",
+				},
+				"verification": []any{
+					map[string]any{"label": "Run auth race tests", "command": "go test -race ./internal/auth/..."},
+					"Verify 401 replay manually in browser",
+				},
+				"steps": []map[string]any{
+					{"id": "step-1", "title": "Rotate token", "detail": "Rotate inside lock"},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_submit_plan structured status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	structuredPlan, err := st.GetPlan(agent.ID)
+	if err != nil || structuredPlan == nil {
+		t.Fatalf("GetPlan structured: %v", err)
+	}
+	if len(structuredPlan.Questions) != 2 {
+		t.Fatalf("expected 2 questions, got %+v", structuredPlan.Questions)
+	}
+	if len(structuredPlan.DecisionOptions) != 1 || len(structuredPlan.DecisionOptions[0].Options) != 2 || structuredPlan.DecisionOptions[0].Recommended != "Single device family" {
+		t.Fatalf("unexpected decisionOptions: %+v", structuredPlan.DecisionOptions)
+	}
+	if len(structuredPlan.Verification) != 2 || structuredPlan.Verification[0].Command != "go test -race ./internal/auth/..." || structuredPlan.Verification[1].Status != "pending" {
+		t.Fatalf("unexpected verification items: %+v", structuredPlan.Verification)
+	}
+
+	// 9. harbor_update_verification updates status + note on matching verification checks
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      10,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_update_verification",
+			"arguments": map[string]any{
+				"updates": []map[string]any{
+					{
+						"id":     structuredPlan.Verification[0].ID,
+						"status": "passed",
+						"note":   "42 tests passed in 1.1s",
+					},
+					{
+						"label":  "401 replay",
+						"status": "failed",
+						"note":   "dev2 returned 200 instead of 401",
+					},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_update_verification status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	verifiedPlan, err := st.GetPlan(agent.ID)
+	if err != nil || verifiedPlan == nil {
+		t.Fatalf("GetPlan after verification update: %v", err)
+	}
+	if verifiedPlan.Verification[0].Status != "passed" || verifiedPlan.Verification[0].Note != "42 tests passed in 1.1s" {
+		t.Fatalf("expected verification[0] passed with note, got %+v", verifiedPlan.Verification[0])
+	}
+	if verifiedPlan.Verification[1].Status != "failed" || verifiedPlan.Verification[1].Note != "dev2 returned 200 instead of 401" {
+		t.Fatalf("expected verification[1] failed with note, got %+v", verifiedPlan.Verification[1])
+	}
+
+	// 10. harbor_get_deployments returns deployment state and supports environment filtering
+	h.SetDeploymentsFetcher(func(_ context.Context, gotAgentID string, refresh bool) ([]model.RepoDeployments, error) {
+		if gotAgentID != agent.ID {
+			t.Fatalf("unexpected agentID=%s", gotAgentID)
+		}
+		return []model.RepoDeployments{
+			{
+				TargetName:    "ws",
+				Repo:          "acme/repo",
+				CurrentBranch: "JUNO-3407",
+				Environments: []model.DeploymentEnvironment{
+					{Name: "dev1", Ref: "JUNO-3407", SHA: "4fcc477"},
+					{Name: "dev2", Ref: "JUNO-3405", SHA: "cd5bc45"},
+				},
+				PendingApprovals: []model.PendingDeploymentApproval{
+					{ID: "app-1", EnvironmentName: "dev1", Ref: "JUNO-3407"},
+					{ID: "app-2", EnvironmentName: "dev2", Ref: "JUNO-3405"},
+				},
+				Runs: []model.DeploymentRun{
+					{ID: 1, Name: "Deploy dev1", Environment: "dev1"},
+					{ID: 2, Name: "Deploy dev2", Environment: "dev2"},
+				},
+			},
+		}, nil
+	})
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      11,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_get_deployments",
+			"arguments": map[string]any{
+				"environment": "dev2",
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_get_deployments status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rpcResp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rpcResp); err != nil {
+		t.Fatalf("decode harbor_get_deployments rpc: %v", err)
+	}
+	if rpcResp.Result.IsError || len(rpcResp.Result.Content) == 0 {
+		t.Fatalf("unexpected harbor_get_deployments result: %+v", rpcResp)
+	}
+	var depOut []model.RepoDeployments
+	if err := json.Unmarshal([]byte(rpcResp.Result.Content[0].Text), &depOut); err != nil {
+		t.Fatalf("decode harbor_get_deployments payload: %v", err)
+	}
+	if len(depOut) != 1 || len(depOut[0].Environments) != 1 || depOut[0].Environments[0].Name != "dev2" ||
+		len(depOut[0].PendingApprovals) != 1 || depOut[0].PendingApprovals[0].EnvironmentName != "dev2" ||
+		len(depOut[0].Runs) != 1 || depOut[0].Runs[0].Environment != "dev2" {
+		t.Fatalf("unexpected filtered deployments: %+v", depOut)
+	}
+
+	// 11. Multi-PR harbor_raise_issues preserves distinct PRs side-by-side and disambiguates duplicate IDs
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      12,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_raise_issues",
+			"arguments": map[string]any{
+				"pr": map[string]any{"repo": "acme/repo", "number": 412},
+				"issues": []map[string]any{
+					{"id": "dup-1", "filePath": "a.go", "lineNumber": 10, "severity": "high", "title": "First PR bug", "detail": "first"},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_raise_issues PR1 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      13,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_raise_issues",
+			"arguments": map[string]any{
+				"pr": map[string]any{"repo": "acme/other", "number": 99},
+				"issues": []map[string]any{
+					{"id": "dup-1", "filePath": "b.go", "lineNumber": 20, "severity": "medium", "title": "Second PR bug", "detail": "second"},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_raise_issues PR2 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	multiIssues, err := st.GetIssues(agent.ID)
+	if err != nil || len(multiIssues) != 2 {
+		t.Fatalf("expected 2 issues across two PRs, got %+v err=%v", multiIssues, err)
+	}
+	if multiIssues[0].ID == multiIssues[1].ID {
+		t.Fatalf("expected distinct issue IDs across PRs, both were %q", multiIssues[0].ID)
+	}
+	if multiIssues[0].PRNumber != 412 || multiIssues[1].PRNumber != 99 {
+		t.Fatalf("expected PR #412 and #99 preserved, got %+v", multiIssues)
+	}
+
+	// Re-raise only PR #412; PR #99 must remain intact
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      14,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_raise_issues",
+			"arguments": map[string]any{
+				"pr": map[string]any{"repo": "acme/repo", "number": 412},
+				"issues": []map[string]any{
+					{"filePath": "a2.go", "lineNumber": 12, "severity": "critical", "title": "Updated PR1 bug", "detail": "updated"},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_raise_issues PR1 update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	afterPR1Update, err := st.GetIssues(agent.ID)
+	if err != nil || len(afterPR1Update) != 2 || afterPR1Update[0].PRNumber != 412 || afterPR1Update[0].Title != "Updated PR1 bug" || afterPR1Update[1].PRNumber != 99 {
+		t.Fatalf("expected PR #412 updated and PR #99 untouched, got %+v err=%v", afterPR1Update, err)
+	}
+
+	// Clear only PR #99 via empty issues list scoped to #99; PR #412 must remain
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      15,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_raise_issues",
+			"arguments": map[string]any{
+				"pr":     map[string]any{"repo": "acme/other", "number": 99},
+				"issues": []map[string]any{},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_raise_issues clear PR2 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	afterPR2Clear, err := st.GetIssues(agent.ID)
+	if err != nil || len(afterPR2Clear) != 1 || afterPR2Clear[0].PRNumber != 412 {
+		t.Fatalf("expected only PR #412 remaining after clearing PR #99, got %+v err=%v", afterPR2Clear, err)
 	}
 }

@@ -23,10 +23,11 @@ func parseMarkdownPlan(raw string) (model.AgentPlan, bool) {
 	var questions []string
 	var risks []string
 	var steps []model.PlanStep
+	var verification []model.PlanVerificationItem
 
 	inCodeBlock := false
 	seenHeadingOrList := false
-	section := "general" // general | steps | questions | risks | ignore
+	section := "general" // general | steps | questions | risks | verification | ignore
 	var currentStepIdx = -1
 
 	addStep := func(stepTitle, detail string) {
@@ -81,7 +82,9 @@ func parseMarkdownPlan(raw string) (model.AgentPlan, bool) {
 				section = "questions"
 			case containsAny(lower, "risk", "caveat", "gotcha", "pitfall"):
 				section = "risks"
-			case containsAny(lower, "verif", "testing", "test plan", "overview", "context", "summary", "goal"):
+			case containsAny(lower, "verif", "testing", "test plan"):
+				section = "verification"
+			case containsAny(lower, "overview", "context", "summary", "goal"):
 				section = "general"
 			case !level3 && (lower == "steps" || lower == "plan" || lower == "implementation" || lower == "implementation steps" || lower == "changes" || lower == "tasks" || lower == "approach"):
 				section = "steps"
@@ -103,6 +106,14 @@ func parseMarkdownPlan(raw string) (model.AgentPlan, bool) {
 				questions = appendUnique(questions, trimPointerText(clean, 200))
 			case "risks":
 				risks = appendUnique(risks, trimPointerText(clean, 200))
+			case "verification":
+				cmd := extractBacktickCommand(bullet)
+				verification = append(verification, model.PlanVerificationItem{
+					ID:      fmt.Sprintf("verify-%d", len(verification)+1),
+					Label:   trimPointerText(clean, 200),
+					Command: trimPointerText(cmd, 200),
+					Status:  "pending",
+				})
 			default:
 				if currentStepIdx >= 0 && isIndentedListItem(rawLine) {
 					if steps[currentStepIdx].Detail == steps[currentStepIdx].Title {
@@ -153,13 +164,31 @@ func parseMarkdownPlan(raw string) (model.AgentPlan, bool) {
 	}
 
 	return model.AgentPlan{
-		Title:     trimPointerText(title, 120),
-		Summary:   summary,
-		Status:    model.PlanStatusDraft,
-		Questions: questions,
-		Risks:     risks,
-		Steps:     steps,
+		Title:        trimPointerText(title, 120),
+		Summary:      summary,
+		Status:       model.PlanStatusDraft,
+		Questions:    questions,
+		Risks:        risks,
+		Steps:        steps,
+		Verification: verification,
 	}, true
+}
+
+func extractBacktickCommand(raw string) string {
+	start := strings.IndexByte(raw, '`')
+	if start == -1 {
+		return ""
+	}
+	rest := raw[start+1:]
+	end := strings.IndexByte(rest, '`')
+	if end <= 0 {
+		return ""
+	}
+	candidate := strings.TrimSpace(rest[:end])
+	if !strings.ContainsAny(candidate, " /_-") {
+		return ""
+	}
+	return candidate
 }
 
 func containsAny(haystack string, needles ...string) bool {
