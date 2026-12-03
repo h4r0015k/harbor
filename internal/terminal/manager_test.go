@@ -228,3 +228,17 @@ func TestBuildCommandArgsIncludesResumePermissionAndPrompt(t *testing.T) {
 		t.Fatalf("did not expect initial prompt when includeInitialPrompt=false: %v", argsRestartNoPrompt)
 	}
 }
+
+func TestRingBufferTrimsPartialUTF8OnWrap(t *testing.T) {
+	rb := newRingBuffer(10)
+	rb.Write([]byte("abcde"))
+	// Writing 3-byte UTF-8 checkmark repeatedly wraps right across a rune boundary
+	rb.Write([]byte("✓✓✓✓"))
+	got := rb.Bytes()
+	if len(got) == 0 {
+		t.Fatalf("expected non-empty wrapped ring buffer")
+	}
+	if (got[0] & 0xC0) == 0x80 {
+		t.Fatalf("expected wrapped ring buffer not to start with UTF-8 continuation byte, got %x", got)
+	}
+}

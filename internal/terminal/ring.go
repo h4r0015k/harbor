@@ -57,5 +57,22 @@ func (r *ringBuffer) Bytes() []byte {
 	tail := r.cap - r.head
 	copy(out, r.buf[r.head:])
 	copy(out[tail:], r.buf[:r.head])
-	return out
+
+	start := 0
+	for start < len(out) && start < 3 && (out[start]&0xC0) == 0x80 {
+		start++
+	}
+	if r.cap >= 512 && start < len(out) && out[start] != '\x1b' {
+		limit := start + 256
+		if limit > len(out) {
+			limit = len(out)
+		}
+		for i := start; i < limit; i++ {
+			if out[i] == '\n' {
+				start = i + 1
+				break
+			}
+		}
+	}
+	return out[start:]
 }

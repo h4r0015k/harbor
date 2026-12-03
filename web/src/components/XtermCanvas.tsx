@@ -1,6 +1,6 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
-import { createEffect, onCleanup, onMount } from 'solid-js';
+import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { isMockMode, wsUrl } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
 import {
@@ -115,6 +115,14 @@ export function XtermCanvas(props: XtermCanvasProps) {
   let ws: WebSocket | null = null;
   let lastSessionKey: string | null = null;
   let fitFrameId: number | null = null;
+  let reconnectTimer: number | undefined;
+  let reconnectAttempts = 0;
+  let intentionalClose = false;
+  let disposed = false;
+
+  const [reconnectState, setReconnectState] = createSignal<
+    'connected' | 'reconnecting' | 'disconnected'
+  >('connected');
 
   const sessionKey = () =>
     `${props.agentId}:${getTerminalEpoch(props.agentId)}`;
@@ -142,6 +150,11 @@ export function XtermCanvas(props: XtermCanvasProps) {
   };
 
   const closeWS = () => {
+    intentionalClose = true;
+    if (reconnectTimer !== undefined) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    }
     if (!ws) return;
     const target = ws;
     ws = null;
@@ -157,9 +170,10 @@ export function XtermCanvas(props: XtermCanvasProps) {
     }
   };
 
-  const connectWS = (agentId: string) => {
+  const connectWS = (agentId: string, isReconnect = false) => {
     closeWS();
-    if (!term) return;
+    if (!term || disposed) return;
+    intentionalClose = false;
     safeFit();
 
     const url = wsUrl(`/ws/agents/${encodeURIComponent(agentId)}/terminal`);
@@ -169,6 +183,11 @@ export function XtermCanvas(props: XtermCanvasProps) {
 
     socket.onopen = () => {
       if (ws !== socket || !term) return;
+      reconnectAttempts = 0;
+      setReconnectState('connected');
+      if (isReconnect) {
+        term.reset();
+      }
       safeFit();
       socket.send(
         JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
@@ -191,6 +210,21 @@ export function XtermCanvas(props: XtermCanvasProps) {
     socket.onclose = () => {
       if (ws !== socket) return;
       ws = null;
+      if (disposed || intentionalClose) return;
+
+      const delays = [500, 1000, 2000, 4000, 8000];
+      if (reconnectAttempts < delays.length) {
+        const delay = delays[reconnectAttempts];
+        reconnectAttempts++;
+        setReconnectState('reconnecting');
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = undefined;
+          connectWS(agentId, true);
+        }, delay);
+        return;
+      }
+
+      setReconnectState('disconnected');
       term?.write('\r\n\x1b[90m[terminal disconnected]\x1b[0m\r\n');
     };
   };
@@ -252,6 +286,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
     resizeObserver.observe(containerRef);
 
     onCleanup(() => {
+      disposed = true;
       if (fitFrameId !== null) {
         cancelAnimationFrame(fitFrameId);
       }
@@ -302,6 +337,33 @@ export function XtermCanvas(props: XtermCanvasProps) {
         ref={containerRef}
         class={`absolute inset-0 overflow-hidden ${props.compact ? 'xterm-compact' : ''}`}
       />
+      <Show when={!isMockMode() && reconnectState() !== 'connected'}>
+        <div class="absolute bottom-2.5 right-3 z-20 flex items-center gap-2 rounded-md border border-border-strong bg-surface/95 px-2.5 py-1 text-2xs shadow-lg">
+          <span
+            class={`h-1.5 w-1.5 rounded-full ${
+              reconnectState() === 'reconnecting'
+                ? 'bg-warn animate-pulse'
+                : 'bg-danger'
+            }`}
+          />
+          <span class="text-fg-muted">
+            {reconnectState() === 'reconnecting'
+              ? 'Reconnecting terminal...'
+              : 'Terminal disconnected'}
+          </span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              reconnectAttempts = 0;
+              connectWS(props.agentId, true);
+            }}
+            class="rounded border border-border bg-canvas px-1.5 py-0.5 font-medium text-fg hover:border-border-strong cursor-pointer"
+          >
+            Reconnect now
+          </button>
+        </div>
+      </Show>
     </div>
   );
 }
