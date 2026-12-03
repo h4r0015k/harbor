@@ -179,12 +179,15 @@ interface DiffFileCardProps {
   onChangeNoteInput: (value: string) => void;
   onQueueChange: () => void;
   onSendOnlyThis: () => void;
+  onDiscard?: () => Promise<void>;
 }
 
 export function DiffFileCard(props: DiffFileCardProps) {
   const [noteFocused, setNoteFocused] = createSignal(false);
   const [loadingDiff, setLoadingDiff] = createSignal(false);
   const [composerOpen, setComposerOpen] = createSignal(false);
+  const [confirmDiscard, setConfirmDiscard] = createSignal(false);
+  const [discarding, setDiscarding] = createSignal(false);
 
   const handleLoadDiff = async () => {
     if (!props.onLoadDiff || loadingDiff()) return;
@@ -512,6 +515,50 @@ export function DiffFileCard(props: DiffFileCardProps) {
                 <IconMessage class="h-3 w-3" />
                 <span>Comment</span>
               </button>
+            </Show>
+
+            <Show when={props.onDiscard}>
+              <Show
+                when={confirmDiscard()}
+                fallback={
+                  <button
+                    type="button"
+                    title="Discard working changes in this file"
+                    onClick={() => setConfirmDiscard(true)}
+                    class="inline-flex items-center gap-1 rounded border border-border bg-canvas px-1.5 py-0.5 text-xs text-fg-subtle hover:border-danger-border hover:text-danger transition cursor-pointer"
+                  >
+                    <IconTrash class="h-3 w-3" />
+                    <span>Discard</span>
+                  </button>
+                }
+              >
+                <div class="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={discarding()}
+                    onClick={() => {
+                      if (!props.onDiscard || discarding()) return;
+                      setDiscarding(true);
+                      void props
+                        .onDiscard()
+                        .finally(() => {
+                          setDiscarding(false);
+                          setConfirmDiscard(false);
+                        });
+                    }}
+                    class="rounded border border-danger-border bg-danger-bg px-1.5 py-0.5 text-2xs font-medium text-danger hover:brightness-110 disabled:opacity-45 cursor-pointer"
+                  >
+                    {discarding() ? 'Discarding...' : 'Confirm discard'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscard(false)}
+                    class="rounded border border-border bg-canvas px-1.5 py-0.5 text-2xs text-fg-subtle hover:text-fg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </Show>
             </Show>
 
             <button

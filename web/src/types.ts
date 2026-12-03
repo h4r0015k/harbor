@@ -27,6 +27,11 @@ export interface Agent {
   id: string;
   name: string;
   cwd: string;
+  command?: string;
+  model?: string;
+  archived?: boolean;
+  contextPercent?: number;
+  contextTokens?: number;
   targets: WorkspaceTarget[];
   claudeSessionId?: string;
   permissionMode?: PermissionMode;
@@ -167,6 +172,8 @@ export interface CreateTargetInput {
 export interface CreateAgentInput {
   name: string;
   cwd: string;
+  command?: string;
+  model?: string;
   targets: CreateTargetInput[];
   permissionMode?: PermissionMode;
   initialPrompt?: string;

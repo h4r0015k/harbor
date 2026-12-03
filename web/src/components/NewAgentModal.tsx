@@ -87,6 +87,8 @@ export function NewAgentModal() {
   const [sessionName, setSessionName] = createSignal('');
   const [permissionMode, setPermissionMode] =
     createSignal<PermissionMode>('manual');
+  const [modelName, setModelName] = createSignal('');
+  const [commandName, setCommandName] = createSignal<'claude' | 'bash'>('claude');
   const [extraDirs, setExtraDirs] = createSignal<ExtraDirRow[]>([]);
   const [initialPrompt, setInitialPrompt] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
@@ -322,6 +324,8 @@ export function NewAgentModal() {
     setBrowseError(null);
     setSessionName('');
     setPermissionMode('manual');
+    setModelName('');
+    setCommandName('claude');
     setExtraDirs([]);
     setInitialPrompt('');
     setSubmitError(null);
@@ -395,6 +399,8 @@ export function NewAgentModal() {
       await spawnAgent({
         name: sessionName().trim(),
         cwd: trimmedCwd,
+        command: commandName() !== 'claude' ? commandName() : undefined,
+        model: commandName() === 'claude' && modelName() ? modelName() : undefined,
         targets,
         permissionMode: permissionMode(),
         initialPrompt: initialPrompt().trim() || undefined,
@@ -772,6 +778,60 @@ export function NewAgentModal() {
                   </For>
                 </div>
               </div>
+            </div>
+
+            {/* CLI & Model Options */}
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-12">
+              <div class="sm:col-span-5">
+                <label class="mb-1 block text-xs font-medium text-fg-muted">
+                  Runtime CLI
+                </label>
+                <div class="grid h-8 grid-cols-2 rounded border border-border-strong bg-bg p-0.5">
+                  {(['claude', 'bash'] as const).map((cli) => (
+                    <button
+                      type="button"
+                      onClick={() => setCommandName(cli)}
+                      class={`rounded-sm font-mono-code text-xs font-medium transition-colors ${
+                        commandName() === cli
+                          ? 'bg-surface-2 text-fg'
+                          : 'text-fg-muted hover:text-fg'
+                      }`}
+                    >
+                      {cli}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <Show when={commandName() === 'claude'}>
+                <div class="sm:col-span-7">
+                  <label class="mb-1 block text-xs font-medium text-fg-muted">
+                    Claude Model
+                  </label>
+                  <div class="grid h-8 grid-cols-4 rounded border border-border-strong bg-bg p-0.5">
+                    {(
+                      [
+                        { id: '', label: 'Default' },
+                        { id: 'sonnet', label: 'Sonnet' },
+                        { id: 'opus', label: 'Opus' },
+                        { id: 'haiku', label: 'Haiku' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        type="button"
+                        onClick={() => setModelName(opt.id)}
+                        class={`rounded-sm text-xs font-medium transition-colors ${
+                          modelName() === opt.id
+                            ? 'bg-surface-2 text-fg'
+                            : 'text-fg-muted hover:text-fg'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </Show>
             </div>
 
             {/* Extra Directories (--add-dir) */}

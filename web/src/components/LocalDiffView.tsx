@@ -29,6 +29,7 @@ import {
   diffFileKey,
   diffMode,
   diffViewStyle,
+  discardDiffFile,
   dismissIssue,
   fixIssuesNow,
   getFileReviewState,
@@ -1275,6 +1276,16 @@ export function LocalDiffView() {
                           await loadSingleFileDiff(id, file.targetId, file.path);
                         }
                       }}
+                      onDiscard={
+                        diffMode() === 'working'
+                          ? async () => {
+                              const id = activeAgentId();
+                              if (id) {
+                                await discardDiffFile(id, file.targetId, file.path);
+                              }
+                            }
+                          : undefined
+                      }
                       isMultiTarget={isMultiTarget()}
                   viewed={(() => {
                     const id = activeAgentId();

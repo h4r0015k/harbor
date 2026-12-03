@@ -118,8 +118,18 @@ interface HarborAPI {
   createAgent(input: CreateAgentInput): Promise<Agent>;
   browseDirs(path?: string): Promise<DirBrowseResponse>;
   renameAgent(id: string, name: string): Promise<Agent>;
+  archiveAgent(id: string): Promise<Agent>;
+  restoreAgent(id: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
-  restartAgent(id: string, opts?: { fresh?: boolean }): Promise<Agent>;
+  restartAgent(
+    id: string,
+    opts?: { fresh?: boolean; handoff?: boolean },
+  ): Promise<Agent>;
+  discardDiffFile(
+    agentId: string,
+    targetId: string,
+    filePath: string,
+  ): Promise<void>;
   getDiff(agentId: string, mode: DiffMode): Promise<DiffFile[]>;
   getSingleFileDiff(
     agentId: string,
@@ -378,6 +388,25 @@ const mockApi: HarborAPI = {
     return structuredClone(updated);
   },
 
+  async archiveAgent(id) {
+    const ms = await getMockState();
+    const idx = ms.agents.findIndex((a) => a.id === id);
+    if (idx === -1) throw new Error(`agent ${id} not found`);
+    ms.agents[idx].archived = true;
+    ms.agents[idx].status = 'idle';
+    ms.agents[idx].statusDetail = 'Archived';
+    return structuredClone(ms.agents[idx]);
+  },
+
+  async restoreAgent(id) {
+    const ms = await getMockState();
+    const idx = ms.agents.findIndex((a) => a.id === id);
+    if (idx === -1) throw new Error(`agent ${id} not found`);
+    ms.agents[idx].archived = false;
+    ms.agents[idx].statusDetail = 'Restored';
+    return structuredClone(ms.agents[idx]);
+  },
+
   async deleteAgent(id) {
     const ms = await getMockState();
     ms.agents = ms.agents.filter((a) => a.id !== id);
@@ -406,6 +435,16 @@ const mockApi: HarborAPI = {
     };
     ms.agents[idx] = next;
     return structuredClone(next);
+  },
+
+  async discardDiffFile(agentId, targetId, filePath) {
+    const ms = await getMockState();
+    const list = ms.diffs[agentId]?.working;
+    if (list) {
+      ms.diffs[agentId].working = list.filter(
+        (f) => !(f.path === filePath && (!targetId || f.targetId === targetId)),
+      );
+    }
   },
 
   async getDiff(agentId, mode) {
@@ -681,6 +720,20 @@ const httpApi: HarborAPI = {
     });
   },
 
+  archiveAgent(id) {
+    return jsonRequest<Agent>(
+      apiUrl(`/api/agents/${encodeURIComponent(id)}/archive`),
+      { method: 'POST' },
+    );
+  },
+
+  restoreAgent(id) {
+    return jsonRequest<Agent>(
+      apiUrl(`/api/agents/${encodeURIComponent(id)}/restore`),
+      { method: 'POST' },
+    );
+  },
+
   deleteAgent(id) {
     return jsonRequest<void>(apiUrl(`/api/agents/${encodeURIComponent(id)}`), {
       method: 'DELETE',
@@ -688,11 +741,24 @@ const httpApi: HarborAPI = {
   },
 
   restartAgent(id, opts) {
-    const qs = opts?.fresh ? '?fresh=1' : '';
+    const params = new URLSearchParams();
+    if (opts?.fresh) params.set('fresh', '1');
+    if (opts?.handoff) params.set('handoff', '1');
+    const qs = params.toString();
     return jsonRequest<Agent>(
-      apiUrl(`/api/agents/${encodeURIComponent(id)}/restart${qs}`),
+      apiUrl(`/api/agents/${encodeURIComponent(id)}/restart${qs ? `?${qs}` : ''}`),
       {
         method: 'POST',
+      },
+    );
+  },
+
+  discardDiffFile(agentId, targetId, filePath) {
+    return jsonRequest<void>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/diff/discard`),
+      {
+        method: 'POST',
+        body: JSON.stringify({ targetId, filePath }),
       },
     );
   },
@@ -905,8 +971,12 @@ export const api: HarborAPI = {
   createAgent: (input) => currentApi().createAgent(input),
   browseDirs: (path) => currentApi().browseDirs(path),
   renameAgent: (id, name) => currentApi().renameAgent(id, name),
+  archiveAgent: (id) => currentApi().archiveAgent(id),
+  restoreAgent: (id) => currentApi().restoreAgent(id),
   deleteAgent: (id) => currentApi().deleteAgent(id),
   restartAgent: (id, opts) => currentApi().restartAgent(id, opts),
+  discardDiffFile: (agentId, targetId, filePath) =>
+    currentApi().discardDiffFile(agentId, targetId, filePath),
   getDiff: (agentId, mode) => currentApi().getDiff(agentId, mode),
   getSingleFileDiff: (agentId, targetId, path, mode) =>
     currentApi().getSingleFileDiff(agentId, targetId, path, mode),

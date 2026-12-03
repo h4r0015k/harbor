@@ -1,5 +1,7 @@
 import { createMemo, createSignal } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
+import { emitTerminalOutput } from './terminalStream';
+export { subscribeTerminalOutput } from './terminalStream';
 import {
   api,
   apiUrl,
@@ -261,6 +263,14 @@ const activeAgent = createMemo<Agent | undefined>(() =>
   state.agents.find((a) => a.id === activeAgentId()),
 );
 
+const activeAgents = createMemo<Agent[]>(() =>
+  state.agents.filter((a) => !a.archived),
+);
+
+const archivedAgents = createMemo<Agent[]>(() =>
+  state.agents.filter((a) => Boolean(a.archived)),
+);
+
 const activeDiffs = createMemo<DiffFile[]>(() => {
   const id = activeAgentId();
   if (!id) return [];
@@ -415,15 +425,6 @@ export function getAgentStats(agent: Agent): {
   return { additions, deletions, filesChanged, prNumbers };
 }
 
-// Lightweight terminal output pub/sub so active XtermCanvas instances stream live writes
-type TerminalListener = (agentId: string, chunk: string) => void;
-const terminalListeners = new Set<TerminalListener>();
-
-export function subscribeTerminalOutput(listener: TerminalListener): () => void {
-  terminalListeners.add(listener);
-  return () => terminalListeners.delete(listener);
-}
-
 function pushTerminalBuffer(agentId: string, chunk: string): void {
   setState('terminalBuffers', agentId, (existing = []) => {
     const next = [...existing, chunk];
@@ -441,9 +442,7 @@ export function recordTerminalHistoryOnly(agentId: string, chunk: string): void 
 export function appendTerminalOutput(agentId: string, chunk: string): void {
   if (!hasAgent(agentId)) return;
   pushTerminalBuffer(agentId, chunk);
-  for (const listener of terminalListeners) {
-    listener(agentId, chunk);
-  }
+  emitTerminalOutput(agentId, chunk);
 }
 
 export function getTerminalScrollback(agentId: string): string[] {
@@ -865,6 +864,11 @@ function connectEventStream(): void {
         produce((target) => {
           target.name = incoming.name;
           target.cwd = incoming.cwd;
+          target.command = incoming.command;
+          target.model = incoming.model;
+          target.archived = incoming.archived;
+          target.contextPercent = incoming.contextPercent;
+          target.contextTokens = incoming.contextTokens;
           target.targets = incoming.targets;
           target.claudeSessionId = incoming.claudeSessionId;
           target.status = incoming.status;
@@ -1044,8 +1048,9 @@ export async function loadInitialData(): Promise<void> {
       }
     }
 
-    if (agents.length > 0 && !activeAgentId()) {
-      setActiveAgentId(agents[0].id);
+    const firstActive = agents.find((a) => !a.archived) ?? agents[0];
+    if (firstActive && !activeAgentId()) {
+      setActiveAgentId(firstActive.id);
     }
 
     const currentMain = activeAgentId();
@@ -1270,8 +1275,57 @@ export async function renameAgent(id: string, name: string): Promise<void> {
 }
 
 export async function archiveAgent(id: string): Promise<void> {
+  const updated = await api.archiveAgent(id);
+  setState(
+    'agents',
+    (a) => a.id === id,
+    produce((agent) => {
+      agent.archived = true;
+      agent.status = updated.status;
+      agent.statusDetail = updated.statusDetail;
+      agent.updatedAt = updated.updatedAt;
+    }),
+  );
+
+  const nextPanes = workspacePanes().filter(
+    (paneId) => paneId !== id && state.agents.some((a) => a.id === paneId && !a.archived),
+  );
+  if (activeAgentId() === id) {
+    const remaining = state.agents.filter((a) => !a.archived);
+    if (remaining.length === 0) {
+      setActiveAgentId(null);
+      setWorkspacePanes([]);
+    } else {
+      const promotedId = nextPanes[0] ?? remaining[0].id;
+      setActiveAgentId(promotedId);
+      setWorkspacePanes(nextPanes.length > 0 ? nextPanes : [promotedId]);
+    }
+  } else {
+    setWorkspacePanes(nextPanes);
+  }
+  announce(`Archived session "${updated.name}"`);
+}
+
+export async function restoreAgent(id: string): Promise<void> {
+  const updated = await api.restoreAgent(id);
+  setState(
+    'agents',
+    (a) => a.id === id,
+    produce((agent) => {
+      agent.archived = false;
+      agent.status = updated.status;
+      agent.statusDetail = updated.statusDetail;
+      agent.updatedAt = updated.updatedAt;
+    }),
+  );
+  selectAgent(id);
+  announce(`Restored session "${updated.name}"`);
+}
+
+export async function deleteAgentPermanently(id: string): Promise<void> {
   await api.deleteAgent(id);
   removeAgentLocalState(id);
+  announce('Permanently deleted session');
 }
 
 function removeAgentLocalState(id: string): void {
@@ -2241,7 +2295,7 @@ export function approveActivePlan(): void {
 
 export async function restartAgentSession(
   agentId: string,
-  opts?: { fresh?: boolean },
+  opts?: { fresh?: boolean; handoff?: boolean },
 ): Promise<void> {
   const agent = state.agents.find((a) => a.id === agentId);
   if (!agent) return;
@@ -2253,13 +2307,15 @@ export async function restartAgentSession(
       (a) => a.id === agentId,
       produce((target) => {
         target.claudeSessionId = updated.claudeSessionId;
+        target.contextPercent = 0;
+        target.contextTokens = 0;
         target.status = updated.status;
         target.statusDetail = updated.statusDetail;
       }),
     );
     appendTerminalOutput(
       agentId,
-      `\r\n\x1b[90m─── ${opts?.fresh ? 'Started fresh' : 'Restarted'} Claude session in ${agent.cwd} ───\x1b[0m\r\n\x1b[1;32mclaude>\x1b[0m `,
+      `\r\n\x1b[90m─── ${opts?.handoff ? 'Continued fresh (handoff)' : opts?.fresh ? 'Started fresh' : 'Restarted'} session in ${agent.cwd} ───\x1b[0m\r\n\x1b[1;32mclaude>\x1b[0m `,
     );
     return;
   }
@@ -2271,6 +2327,8 @@ export async function restartAgentSession(
       (a) => a.id === agentId,
       produce((target) => {
         target.claudeSessionId = updated.claudeSessionId;
+        target.contextPercent = updated.contextPercent ?? 0;
+        target.contextTokens = updated.contextTokens ?? 0;
         target.status = updated.status;
         target.statusDetail = updated.statusDetail;
       }),
@@ -2279,6 +2337,20 @@ export async function restartAgentSession(
   } catch (err) {
     console.warn('Restart session failed:', err);
   }
+}
+
+export async function discardDiffFile(
+  agentId: string,
+  targetId: string,
+  filePath: string,
+): Promise<void> {
+  await api.discardDiffFile(agentId, targetId, filePath);
+  const files = await api.getDiff(agentId, 'working');
+  if (!hasAgent(agentId)) return;
+  setState('diffsByAgent', agentId, 'working', files);
+  setState('lastDiffUpdateByAgent', agentId, 'Diff updated just now');
+  syncTargetStatsFromDiff(agentId);
+  announce(`Discarded changes in ${filePath}`);
 }
 
 function clearStoreSlices(): void {
@@ -2745,6 +2817,8 @@ export {
   statusAnnouncement,
   localDaemonDetected,
   activeAgent,
+  activeAgents,
+  archivedAgents,
   activeTerminalBanner,
   activeDiffs,
   activePlan,

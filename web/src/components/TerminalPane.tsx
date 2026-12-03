@@ -409,6 +409,20 @@ export function TerminalPane() {
         </div>
 
         <div class="flex items-center gap-0.5 shrink-0">
+          <Show when={activeAgent() && (activeAgent()!.contextPercent ?? 0) > 0}>
+            <span
+              title={`${(activeAgent()!.contextTokens ?? 0).toLocaleString()} context tokens (${activeAgent()!.contextPercent}% of 200k window). Use Restart → Continue fresh (handoff) before compaction.`}
+              class={`mr-1 rounded border px-1.5 py-0.5 font-mono-code text-2xs tabular-nums ${
+                (activeAgent()!.contextPercent ?? 0) >= 90
+                  ? 'border-danger-border bg-danger-bg text-danger'
+                  : (activeAgent()!.contextPercent ?? 0) >= 70
+                    ? 'border-warn-border bg-warn-bg text-warn'
+                    : 'border-border bg-canvas text-fg-subtle'
+              }`}
+            >
+              {activeAgent()!.contextPercent}% ctx
+            </span>
+          </Show>
           <Show when={activeAgent()}>
             {(agent) => (
               <div class="relative flex items-center" data-restart-menu>
@@ -433,24 +447,24 @@ export function TerminalPane() {
                   <IconRotate class="h-3.5 w-3.5" />
                   <span class="hidden 2xl:inline">Restart</span>
                 </button>
-                <Show when={agent().claudeSessionId}>
-                  <button
-                    type="button"
+                <button
+                  type="button"
+                  aria-label="Session restart options"
+                  aria-haspopup="menu"
+                  aria-expanded={restartMenuOpen()}
+                  title="Resume, start fresh, or hand off session"
+                  onClick={() => setRestartMenuOpen((v) => !v)}
+                  class="rounded px-0.5 py-1 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                >
+                  <IconChevronDown class="h-3 w-3" />
+                </button>
+                <Show when={restartMenuOpen()}>
+                  <div
+                    role="menu"
                     aria-label="Session restart options"
-                    aria-haspopup="menu"
-                    aria-expanded={restartMenuOpen()}
-                    title="Resume or start fresh session"
-                    onClick={() => setRestartMenuOpen((v) => !v)}
-                    class="rounded px-0.5 py-1 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                    class="absolute right-0 top-full mt-1 z-30 w-52 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
                   >
-                    <IconChevronDown class="h-3 w-3" />
-                  </button>
-                  <Show when={restartMenuOpen()}>
-                    <div
-                      role="menu"
-                      aria-label="Session restart options"
-                      class="absolute right-0 top-full mt-1 z-30 w-44 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
-                    >
+                    <Show when={agent().claudeSessionId}>
                       <button
                         type="button"
                         role="menuitem"
@@ -465,22 +479,40 @@ export function TerminalPane() {
                           --resume
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setRestartMenuOpen(false);
-                          void restartAgentSession(agent().id, { fresh: true });
-                        }}
-                        class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                      >
-                        <span>Fresh session</span>
-                        <span class="font-mono-code text-2xs text-fg-subtle">
-                          new
-                        </span>
-                      </button>
-                    </div>
-                  </Show>
+                    </Show>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setRestartMenuOpen(false);
+                        void restartAgentSession(agent().id, {
+                          fresh: true,
+                          handoff: true,
+                        });
+                      }}
+                      title="Start fresh context seeded with active Plan & Open Issues"
+                      class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface-2 transition cursor-pointer"
+                    >
+                      <span>Continue fresh (handoff)</span>
+                      <span class="font-mono-code text-2xs text-accent">
+                        digest
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setRestartMenuOpen(false);
+                        void restartAgentSession(agent().id, { fresh: true });
+                      }}
+                      class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                    >
+                      <span>Fresh session</span>
+                      <span class="font-mono-code text-2xs text-fg-subtle">
+                        new
+                      </span>
+                    </button>
+                  </div>
                 </Show>
               </div>
             )}

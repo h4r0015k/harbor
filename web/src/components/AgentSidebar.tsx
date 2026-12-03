@@ -4,8 +4,11 @@ import { getThemeDefinition } from '../lib/themes';
 import type { Agent } from '../types';
 import {
   activeAgentId,
+  activeAgents,
   archiveAgent,
+  archivedAgents,
   cycleTheme,
+  deleteAgentPermanently,
   getAgentPaneNumber,
   getAgentReviewSummary,
   getAgentStats,
@@ -14,18 +17,19 @@ import {
   needsAttentionCount,
   openAgentInSplit,
   renameAgent,
+  restoreAgent,
   selectAgent,
   setDraggingAgentId,
   setNewAgentModalOpen,
   setShortcutsModalOpen,
   setSidebarCompact,
   sidebarCompact,
-  state,
   switchToPreviewMode,
   theme,
 } from '../store/harborStore';
 import { AGENT_STATUS_META, TargetKindIcon } from './AgentMeta';
 import {
+  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconColumns,
@@ -34,7 +38,9 @@ import {
   IconPencil,
   IconPlus,
   IconRepo,
+  IconRotate,
   IconSun,
+  IconTrash,
   IconX,
 } from './Icons';
 import { InlineRenameInput } from './InlineRenameInput';
@@ -61,6 +67,7 @@ function agentMonogram(name: string): string {
 
 export function AgentSidebar() {
   const [editingId, setEditingId] = createSignal<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = createSignal(false);
 
   const startEditing = (agent: Agent, e?: MouseEvent) => {
     e?.stopPropagation();
@@ -122,7 +129,7 @@ export function AgentSidebar() {
             </div>
 
             <ul class="flex-1 overflow-y-auto py-2 space-y-1.5 flex flex-col items-center">
-              <For each={state.agents}>
+              <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () => activeAgentId() === agent.id;
                   const meta = () => AGENT_STATUS_META[agent.status];
@@ -274,7 +281,7 @@ export function AgentSidebar() {
         {/* Flat semantic agent list */}
         <div class="flex-1 min-h-0 overflow-y-auto">
           <Show
-            when={state.agents.length > 0}
+            when={activeAgents().length > 0}
             fallback={
               <div class="px-4 py-8 text-center text-xs text-fg-subtle">
                 No active agents. Click <span class="text-fg">+</span> to spawn a
@@ -283,7 +290,7 @@ export function AgentSidebar() {
             }
           >
             <ul class="divide-y divide-border">
-              <For each={state.agents}>
+              <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () => activeAgentId() === agent.id;
                   const meta = () => AGENT_STATUS_META[agent.status];
@@ -462,7 +469,7 @@ export function AgentSidebar() {
                         <div class="absolute right-2 top-2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                           <Show
                             when={
-                              state.agents.length > 1 &&
+                              activeAgents().length > 1 &&
                               paneNumber() === null &&
                               activeAgentId() !== agent.id
                             }
@@ -505,6 +512,65 @@ export function AgentSidebar() {
                 }}
               </For>
             </ul>
+          </Show>
+
+          <Show when={archivedAgents().length > 0}>
+            <div class="border-t border-border bg-canvas/40">
+              <button
+                type="button"
+                aria-expanded={archivedOpen()}
+                onClick={() => setArchivedOpen((v) => !v)}
+                class="flex w-full items-center justify-between px-3 py-2 text-2xs font-semibold uppercase tracking-wider text-fg-subtle hover:text-fg-muted transition cursor-pointer"
+              >
+                <span class="inline-flex items-center gap-1">
+                  <Show
+                    when={archivedOpen()}
+                    fallback={<IconChevronRight class="h-3 w-3" />}
+                  >
+                    <IconChevronDown class="h-3 w-3" />
+                  </Show>
+                  <span>Archived ({archivedAgents().length})</span>
+                </span>
+              </button>
+              <Show when={archivedOpen()}>
+                <ul class="divide-y divide-border/70 border-t border-border/70">
+                  <For each={archivedAgents()}>
+                    {(arch) => (
+                      <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs text-fg-muted hover:bg-surface-2/40">
+                        <div class="min-w-0 flex-1">
+                          <div class="truncate font-medium text-fg-muted">
+                            {arch.name}
+                          </div>
+                          <div class="truncate font-mono-code text-2xs text-fg-subtle">
+                            {arch.cwd}
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void restoreAgent(arch.id)}
+                            title="Restore session"
+                            class="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+                          >
+                            <IconRotate class="h-2.5 w-2.5" />
+                            <span>Restore</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${arch.name} permanently`}
+                            title="Delete permanently"
+                            onClick={() => void deleteAgentPermanently(arch.id)}
+                            class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-danger transition cursor-pointer"
+                          >
+                            <IconTrash class="h-3 w-3" />
+                          </button>
+                        </div>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </div>
           </Show>
         </div>
 
