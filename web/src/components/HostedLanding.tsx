@@ -10,8 +10,12 @@ import {
   localDaemonDetected,
   newAgentModalOpen,
   openAgentInSplit,
+  openOverview,
+  openSecrets,
+  overviewOpen,
   resetPreviewState,
   reviewTab,
+  secretsOpen,
   selectAgent,
   setNewAgentModalOpen,
   setReviewTab,
@@ -32,17 +36,25 @@ import {
 } from './Icons';
 import { type MobileWorkbenchPane, Workbench } from './Workbench';
 
-type ScenarioId = 'plan' | 'changes' | 'issues' | 'deploy' | 'spawn';
+type ScenarioId =
+  | 'plan'
+  | 'changes'
+  | 'issues'
+  | 'tests'
+  | 'deploy'
+  | 'overview'
+  | 'secrets'
+  | 'spawn';
 
 const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
   {
     id: 'plan',
-    label: 'Plan Diff (v1 → v2)',
+    label: 'Plan Diff',
     hint: 'Inspect the v1 → v2 diff badge, edit or skip a step, acknowledge risks, or queue answers and Send for v3.',
   },
   {
     id: 'changes',
-    label: 'Changes & Off-Plan',
+    label: 'Changes',
     hint: 'Review live hunks across api-server and web-app, toggle viewed state, or click a gutter + to queue line feedback.',
   },
   {
@@ -51,14 +63,29 @@ const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
     hint: 'Triage ranked findings, inspect fixed/deferred statuses, or switch to PR for live CI checks and inline review threads.',
   },
   {
+    id: 'tests',
+    label: 'Tests',
+    hint: 'Inspect agent-verified checks, expand post-deploy manual QA steps, or delegate a test to Claude with inline input.',
+  },
+  {
     id: 'deploy',
-    label: 'Deploy & Gates',
+    label: 'Deploy',
     hint: 'Approve a pending production gate, open the in-pane deploy composer, or send failed run logs straight to Claude.',
   },
   {
+    id: 'overview',
+    label: 'Overview',
+    hint: 'Track GitHub PRs merged, opened, and reviewed today alongside workspace pulse and sessions needing attention.',
+  },
+  {
+    id: 'secrets',
+    label: 'Secrets',
+    hint: 'Store encrypted dev/staging logins, tokens, and URLs locally — reveal, copy, or toggle MCP access per key.',
+  },
+  {
     id: 'spawn',
-    label: 'Multi-Agent & Spawn',
-    hint: 'Browse local directories with git/worktree detection, choose Ask/Plan/Auto-edit, and run sessions side-by-side.',
+    label: 'Multi-Agent',
+    hint: 'Run agent terminals side-by-side, drag sessions from the left rail into panes, or click + to spawn a new session.',
   },
 ];
 
@@ -69,8 +96,14 @@ const MOBILE_PANES: { id: MobileWorkbenchPane; label: string }[] = [
 ];
 
 const ARCH_NODES = [
-  { title: 'Claude Code (PTY + MCP)', meta: 'harbor_submit_plan · harbor_update_issue' },
-  { title: 'Harbor Go Binary', meta: '127.0.0.1:7777 · embedded UI · fsnotify · gh' },
+  {
+    title: 'Claude Code (PTY + MCP)',
+    meta: 'harbor_submit_plan · harbor_upsert_tests · harbor_get_secret',
+  },
+  {
+    title: 'Harbor Go Binary',
+    meta: '127.0.0.1:7777 · embedded UI · AES-256-GCM vault · gh',
+  },
   { title: 'Browser Workbench', meta: 'SolidJS · xterm.js · ws stream' },
 ];
 
@@ -110,10 +143,13 @@ export function HostedLanding() {
   const currentTheme = () => getThemeDefinition(theme());
 
   const activeScenario = createMemo<ScenarioId>(() => {
+    if (overviewOpen()) return 'overview';
+    if (secretsOpen()) return 'secrets';
     if (newAgentModalOpen() || workspacePanes().length > 1) return 'spawn';
     const tab = reviewTab();
     if (tab === 'local') return 'changes';
     if (tab === 'issues' || tab === 'pr') return 'issues';
+    if (tab === 'tests') return 'tests';
     if (tab === 'deploy') return 'deploy';
     return 'plan';
   });
@@ -142,6 +178,18 @@ export function HostedLanding() {
   });
 
   const applyScenario = (id: ScenarioId) => {
+    if (id === 'overview') {
+      setNewAgentModalOpen(false);
+      openOverview();
+      setMobilePane('terminal');
+      return;
+    }
+    if (id === 'secrets') {
+      setNewAgentModalOpen(false);
+      openSecrets();
+      setMobilePane('terminal');
+      return;
+    }
     selectAgent('agent-auth-refresh');
     if (id === 'plan') {
       setReviewTab('plan');
@@ -158,6 +206,11 @@ export function HostedLanding() {
       collapseToSinglePane('agent-auth-refresh');
       setNewAgentModalOpen(false);
       setMobilePane('review');
+    } else if (id === 'tests') {
+      setReviewTab('tests');
+      collapseToSinglePane('agent-auth-refresh');
+      setNewAgentModalOpen(false);
+      setMobilePane('review');
     } else if (id === 'deploy') {
       setReviewTab('deploy');
       collapseToSinglePane('agent-auth-refresh');
@@ -168,7 +221,7 @@ export function HostedLanding() {
       if (other) {
         openAgentInSplit(other.id, 'right');
       }
-      setNewAgentModalOpen(true);
+      setNewAgentModalOpen(false);
       setMobilePane('terminal');
     }
   };
@@ -345,10 +398,11 @@ export function HostedLanding() {
             <h1 class="text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.035em] text-fg">
               Steer Claude Code without flying blind.
             </h1>
-            <p class="mt-1.5 max-w-[62ch] text-md text-fg-muted">
+            <p class="mt-1.5 max-w-[65ch] text-md text-fg-muted">
               Inspect versioned plans before edits land, catch off-plan diffs in
-              real time, resolve findings onto live GitHub PRs, and ship or
-              approve deployments — all from one local daemon.
+              real time, triage issues, QA checklists, and live GitHub PRs, and
+              manage deployments, stats, and encrypted dev secrets — all from one
+              local daemon.
             </p>
           </div>
 
@@ -391,7 +445,7 @@ export function HostedLanding() {
 
       <main class="mx-auto max-w-[1400px] px-4 pb-14 pt-3.5 sm:px-6">
         {/* Guided Workflow Bar */}
-        <div class="mb-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div class="mb-2.5 space-y-2">
           <div
             role="tablist"
             aria-label="Workflow views"
@@ -419,8 +473,8 @@ export function HostedLanding() {
             </For>
           </div>
 
-          <div class="inline-flex items-center gap-2 text-xs text-fg-muted">
-            <span class="font-mono-code text-2xs font-semibold uppercase tracking-wider text-accent">
+          <div class="flex items-center gap-2 text-xs text-fg-muted">
+            <span class="font-mono-code text-2xs font-semibold uppercase tracking-wider text-accent shrink-0">
               Try
             </span>
             <span>{activeScenarioHint()}</span>
@@ -430,7 +484,7 @@ export function HostedLanding() {
         {/* Framed Real SolidJS Workbench */}
         <section
           aria-label="Harbor Workbench"
-          class="flex h-[680px] min-h-[540px] flex-col overflow-hidden rounded-[9px] border border-border-strong bg-canvas shadow-[var(--workbench-shadow)]"
+          class="flex h-[clamp(520px,calc(100vh-230px),720px)] flex-col overflow-hidden rounded-[9px] border border-border-strong bg-canvas shadow-[var(--workbench-shadow)]"
         >
           <div class="flex h-8 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-3">
             <div class="flex items-center gap-1.5" aria-hidden="true">
@@ -536,7 +590,7 @@ export function HostedLanding() {
               </p>
             </div>
 
-            <div class="border-b md:border-b-0 md:border-r border-border p-5">
+            <div class="border-b border-border md:border-r p-5">
               <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
                 03 · Issues &amp; Live GitHub PRs
               </div>
@@ -551,9 +605,24 @@ export function HostedLanding() {
               </p>
             </div>
 
-            <div class="p-5">
+            <div class="border-b border-border p-5">
               <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                04 · GitHub Deployments &amp; Gates
+                04 · Tests &amp; Manual QA
+              </div>
+              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
+                Separate Claude verification from manual QA
+              </h3>
+              <p class="text-sm leading-relaxed text-fg-muted">
+                Publish local and post-deploy test checklists via{' '}
+                <Code>harbor_upsert_tests</Code>. Keep passing agent runs tidy,
+                track manual QA items step by step, or delegate a test to Claude
+                with inline tokens and context.
+              </p>
+            </div>
+
+            <div class="border-b md:border-b-0 md:border-r border-border p-5">
+              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
+                05 · GitHub Deployments &amp; Gates
               </div>
               <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
                 Dispatch workflows, approve gates &amp; debug runs
@@ -563,6 +632,21 @@ export function HostedLanding() {
                 pending protection gates, trigger workflows from an in-pane
                 composer, and send failed run logs to Claude on{' '}
                 <Code>127.0.0.1:7777</Code>.
+              </p>
+            </div>
+
+            <div class="p-5">
+              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
+                06 · Overview &amp; Encrypted Secrets
+              </div>
+              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
+                Daily PR pulse &amp; AES-256-GCM dev vault
+              </h3>
+              <p class="text-sm leading-relaxed text-fg-muted">
+                Review GitHub PR activity, approvals, and sessions needing
+                attention in Overview, and store encrypted dev/staging logins,
+                tokens, and URLs with per-key <Code>MCP On</Code> access for{' '}
+                <Code>harbor_get_secret</Code>.
               </p>
             </div>
           </div>
