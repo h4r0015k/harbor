@@ -49,6 +49,16 @@ import { InlineRenameInput } from './InlineRenameInput';
 import { SessionPicker } from './SessionPicker';
 import { XtermCanvas } from './XtermCanvas';
 
+function formatContextTokens(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 1_000)}k`;
+  }
+  return `${tokens}`;
+}
+
 export function TerminalPane() {
   let stageRef: HTMLDivElement | undefined;
 
@@ -409,18 +419,12 @@ export function TerminalPane() {
         </div>
 
         <div class="flex items-center gap-0.5 shrink-0">
-          <Show when={activeAgent() && (activeAgent()!.contextPercent ?? 0) > 0}>
+          <Show when={activeAgent() && (activeAgent()!.contextTokens ?? 0) > 0}>
             <span
-              title={`${(activeAgent()!.contextTokens ?? 0).toLocaleString()} context tokens (${activeAgent()!.contextPercent}% of 200k window). Use Restart → Continue fresh (handoff) before compaction.`}
-              class={`mr-1 rounded border px-1.5 py-0.5 font-mono-code text-2xs tabular-nums ${
-                (activeAgent()!.contextPercent ?? 0) >= 90
-                  ? 'border-danger-border bg-danger-bg text-danger'
-                  : (activeAgent()!.contextPercent ?? 0) >= 70
-                    ? 'border-warn-border bg-warn-bg text-warn'
-                    : 'border-border bg-canvas text-fg-subtle'
-              }`}
+              title={`${activeAgent()!.contextTokens!.toLocaleString()} context tokens in last turn. Use Restart → Continue fresh (handoff) when context grows large.`}
+              class="mr-1 rounded border border-border bg-canvas px-1.5 py-0.5 font-mono-code text-2xs tabular-nums text-fg-subtle"
             >
-              {activeAgent()!.contextPercent}% ctx
+              {formatContextTokens(activeAgent()!.contextTokens!)} ctx
             </span>
           </Show>
           <Show when={activeAgent()}>
