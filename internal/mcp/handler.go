@@ -186,6 +186,10 @@ func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessa
 		return h.toolRaiseIssues(agent, rawArgs)
 	case "harbor_update_issue":
 		return h.toolUpdateIssue(agent, rawArgs)
+	case "harbor_upsert_tests":
+		return h.toolUpsertTests(agent, rawArgs)
+	case "harbor_update_test":
+		return h.toolUpdateTest(agent, rawArgs)
 	case "harbor_set_status":
 		return h.toolSetStatus(agent, rawArgs)
 	default:
@@ -549,6 +553,94 @@ func (h *Handler) toolUpdateIssue(agent model.Agent, rawArgs json.RawMessage) (s
 	return b.String(), false
 }
 
+func (h *Handler) toolUpsertTests(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Replace bool             `json:"replace"`
+		Tests   []model.TestCase `json:"tests"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid tests arguments: %v", err), true
+	}
+
+	saved, err := h.store.UpsertTests(agent.ID, args.Tests, args.Replace)
+	if err != nil {
+		return fmt.Sprintf("failed to save test cases: %v", err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "tests.updated",
+		AgentID: agent.ID,
+		Payload: saved,
+	})
+
+	agentCount, userCount := 0, 0
+	summaryParts := make([]string, 0, len(saved))
+	for _, tc := range saved {
+		if tc.Owner == model.TestOwnerUser {
+			userCount++
+		} else {
+			agentCount++
+		}
+		if len(summaryParts) < 20 {
+			summaryParts = append(summaryParts, fmt.Sprintf("%s (%s/%s [%s])", tc.ID, tc.Owner, tc.Stage, tc.Status))
+		}
+	}
+	if len(saved) == 0 {
+		return "Recorded 0 test cases", false
+	}
+	return fmt.Sprintf("Recorded %d test case(s) (%d agent, %d manual QA): %s", len(saved), agentCount, userCount, strings.Join(summaryParts, ", ")), false
+}
+
+func (h *Handler) toolUpdateTest(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Updates  []model.TestUpdateInput `json:"updates"`
+		TestID   string                  `json:"testId"`
+		Title    string                  `json:"title"`
+		Status   model.TestStatus        `json:"status"`
+		Evidence *string                 `json:"evidence"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid test update arguments: %v", err), true
+	}
+
+	updates := args.Updates
+	if len(updates) == 0 && strings.TrimSpace(string(args.Status)) != "" {
+		updates = []model.TestUpdateInput{{
+			TestID:   args.TestID,
+			Title:    args.Title,
+			Status:   args.Status,
+			Evidence: args.Evidence,
+		}}
+	}
+	if len(updates) == 0 {
+		return "provide either updates array or status with testId/title", true
+	}
+
+	saved, matched, err := h.store.UpdateTestsBatch(agent.ID, updates)
+	if err != nil {
+		return fmt.Sprintf("failed to update tests: %v", err), true
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "tests.updated",
+		AgentID: agent.ID,
+		Payload: saved,
+	})
+
+	passed, failed, pending := 0, 0, 0
+	for _, tc := range saved {
+		switch tc.Status {
+		case model.TestStatusPassed:
+			passed++
+		case model.TestStatusFailed:
+			failed++
+		case model.TestStatusPending, model.TestStatusRunning:
+			pending++
+		}
+	}
+	return fmt.Sprintf("Updated %d test case(s); %d passed, %d failed, %d pending", matched, passed, failed, pending), false
+}
+
 func (h *Handler) toolSetStatus(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	var args struct {
 		Status model.AgentStatus `json:"status"`
@@ -799,6 +891,66 @@ func toolDefinitions() []toolDefinition {
 					"detail": map[string]any{"type": "string"},
 				},
 				"required": []string{"detail"},
+			},
+		},
+		{
+			Name:        "harbor_upsert_tests",
+			Description: "Publish or update test cases in Harbor's Tests tab, split between Claude-verifiable checks (owner: agent) and manual QA checks (owner: user), tagged local (pre-PR) or post_deploy (staging/dev).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"replace": map[string]any{
+						"type":        "boolean",
+						"description": "Set true to replace all existing tests; default false merges by id/title.",
+					},
+					"tests": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"id":       map[string]any{"type": "string"},
+								"title":    map[string]any{"type": "string", "description": "Short, concrete test case title."},
+								"owner":    map[string]any{"type": "string", "enum": []string{"agent", "user"}},
+								"stage":    map[string]any{"type": "string", "enum": []string{"local", "post_deploy"}},
+								"status":   map[string]any{"type": "string", "enum": []string{"pending", "running", "passed", "failed", "skipped"}},
+								"steps":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"expected": map[string]any{"type": "string"},
+								"command":  map[string]any{"type": "string", "description": "Shell/test command for agent-verifiable cases."},
+								"evidence": map[string]any{"type": "string", "description": "Short observed command output or QA result."},
+								"filePath": map[string]any{"type": "string"},
+								"source":   map[string]any{"type": "string"},
+							},
+							"required": []string{"title"},
+						},
+					},
+				},
+				"required": []string{"tests"},
+			},
+		},
+		{
+			Name:        "harbor_update_test",
+			Description: "Update status and optional evidence for one or more Harbor test cases (e.g., running, passed, failed, skipped) after verification.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"testId":   map[string]any{"type": "string"},
+					"title":    map[string]any{"type": "string"},
+					"status":   map[string]any{"type": "string", "enum": []string{"pending", "running", "passed", "failed", "skipped"}},
+					"evidence": map[string]any{"type": "string"},
+					"updates": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"testId":   map[string]any{"type": "string"},
+								"title":    map[string]any{"type": "string"},
+								"status":   map[string]any{"type": "string", "enum": []string{"pending", "running", "passed", "failed", "skipped"}},
+								"evidence": map[string]any{"type": "string"},
+							},
+							"required": []string{"status"},
+						},
+					},
+				},
 			},
 		},
 	}

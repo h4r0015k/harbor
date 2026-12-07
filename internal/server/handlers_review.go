@@ -722,6 +722,90 @@ func (s *Server) handleUpdateIssueStatus(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func (s *Server) handleGetTests(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	tests, err := s.store.GetTests(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, tests)
+}
+
+func (s *Server) handleUpsertTests(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in model.UpsertTestsInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	tests, err := s.store.UpsertTests(id, in.Tests, in.Replace)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.broker.Publish(events.Event{
+		Type:    "tests.updated",
+		AgentID: id,
+		Payload: tests,
+	})
+	writeJSON(w, http.StatusOK, tests)
+}
+
+func (s *Server) handleUpdateTest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	testID := r.PathValue("testId")
+
+	var in struct {
+		Status   model.TestStatus `json:"status"`
+		Evidence *string          `json:"evidence"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !model.ValidTestStatus(model.TestStatus(strings.ToLower(strings.TrimSpace(string(in.Status))))) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid test status %q", in.Status))
+		return
+	}
+
+	all, _, err := s.store.UpdateTestsBatch(id, []model.TestUpdateInput{{
+		TestID:   testID,
+		Status:   in.Status,
+		Evidence: in.Evidence,
+	}})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	s.broker.Publish(events.Event{
+		Type:    "tests.updated",
+		AgentID: id,
+		Payload: all,
+	})
+	writeJSON(w, http.StatusOK, all)
+}
+
+func (s *Server) handleDeleteTest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	testID := r.PathValue("testId")
+
+	all, err := s.store.DeleteTest(id, testID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	s.broker.Publish(events.Event{
+		Type:    "tests.updated",
+		AgentID: id,
+		Payload: all,
+	})
+	writeJSON(w, http.StatusOK, all)
+}
+
 func (s *Server) handleSendFeedback(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := s.store.GetAgent(id); !ok {

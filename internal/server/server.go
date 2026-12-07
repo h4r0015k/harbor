@@ -105,6 +105,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/issues/github-review", s.handlePostIssuesGitHubReview)
 	s.mux.HandleFunc("POST /api/agents/{id}/issues/{issueId}/github-comment", s.handlePostIssueGitHubComment)
 
+	s.mux.HandleFunc("GET /api/agents/{id}/tests", s.handleGetTests)
+	s.mux.HandleFunc("POST /api/agents/{id}/tests", s.handleUpsertTests)
+	s.mux.HandleFunc("PATCH /api/agents/{id}/tests/{testId}", s.handleUpdateTest)
+	s.mux.HandleFunc("DELETE /api/agents/{id}/tests/{testId}", s.handleDeleteTest)
+
 	s.mux.HandleFunc("POST /api/agents/{id}/feedback", s.handleSendFeedback)
 	s.mux.HandleFunc("GET /api/agents/{id}/prs", s.handleGetPRs)
 	s.mux.HandleFunc("GET /api/agents/{id}/deployments", s.handleGetDeployments)

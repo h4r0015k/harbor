@@ -108,7 +108,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("notification status=%d, want 202", rec.Code)
 	}
 
-	// 3. tools/list -> 6 tools
+	// 3. tools/list -> 10 tools
 	rec = postRPC(t, mux, agent.ID, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -124,8 +124,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 8 {
-		t.Fatalf("len(tools) = %d, want 8", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 10 {
+		t.Fatalf("len(tools) = %d, want 10", len(listResp.Result.Tools))
 	}
 
 	// 4. harbor_report_changes on external repo file

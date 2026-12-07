@@ -1370,6 +1370,125 @@ func TestServerAuthTokenGate(t *testing.T) {
 	}
 }
 
+func TestAgentTestsEndpointsAndMCP(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	rec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{Name: "tests-flow"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create agent = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var agent model.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &agent); err != nil {
+		t.Fatalf("unmarshal agent: %v", err)
+	}
+
+	// MCP harbor_upsert_tests creates agent + manual post_deploy tests.
+	mcpUpsert := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_upsert_tests",
+			"arguments": map[string]any{
+				"tests": []map[string]any{
+					{
+						"title":   "Run unit suite",
+						"owner":   "agent",
+						"stage":   "local",
+						"command": "go test ./...",
+					},
+					{
+						"title":    "Check dev1 login cookie",
+						"owner":    "user",
+						"stage":    "post_deploy",
+						"steps":    []string{"Sign in on dev1", "Log out"},
+						"expected": "401 on replay",
+					},
+				},
+			},
+		},
+	}
+	mcpRec := doJSON(t, srv, http.MethodPost, "/mcp/agents/"+agent.ID, mcpUpsert)
+	if mcpRec.Code != http.StatusOK {
+		t.Fatalf("MCP harbor_upsert_tests = %d, body = %s", mcpRec.Code, mcpRec.Body.String())
+	}
+
+	// GET returns persisted tests.
+	getRec := doJSON(t, srv, http.MethodGet, "/api/agents/"+agent.ID+"/tests", nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /tests = %d, body = %s", getRec.Code, getRec.Body.String())
+	}
+	var tests []model.TestCase
+	if err := json.Unmarshal(getRec.Body.Bytes(), &tests); err != nil {
+		t.Fatalf("unmarshal tests: %v", err)
+	}
+	if len(tests) != 2 || tests[0].ID == "" || tests[1].Stage != model.TestStagePostDeploy {
+		t.Fatalf("unexpected tests: %+v", tests)
+	}
+
+	// MCP harbor_update_test marks agent test passed with evidence.
+	mcpUpdate := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_update_test",
+			"arguments": map[string]any{
+				"testId":   tests[0].ID,
+				"status":   "passed",
+				"evidence": "ok harbor/internal/server 0.5s",
+			},
+		},
+	}
+	updRec := doJSON(t, srv, http.MethodPost, "/mcp/agents/"+agent.ID, mcpUpdate)
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("MCP harbor_update_test = %d, body = %s", updRec.Code, updRec.Body.String())
+	}
+
+	// REST PATCH marks manual post_deploy test passed.
+	patchRec := doJSON(t, srv, http.MethodPatch, "/api/agents/"+agent.ID+"/tests/"+tests[1].ID, map[string]any{
+		"status":   "passed",
+		"evidence": "Verified on dev1",
+	})
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /tests = %d, body = %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patched []model.TestCase
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("unmarshal patched: %v", err)
+	}
+	if patched[0].Status != model.TestStatusPassed || patched[1].Status != model.TestStatusPassed {
+		t.Fatalf("expected both passed, got %+v", patched)
+	}
+
+	// REST POST merges/adds a third test without clobbering passed statuses.
+	addRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agent.ID+"/tests", model.UpsertTestsInput{
+		Tests: []model.TestCase{{Title: "Edge case", Owner: model.TestOwnerAgent, Stage: model.TestStageLocal}},
+	})
+	if addRec.Code != http.StatusOK {
+		t.Fatalf("POST /tests = %d, body = %s", addRec.Code, addRec.Body.String())
+	}
+	var afterAdd []model.TestCase
+	if err := json.Unmarshal(addRec.Body.Bytes(), &afterAdd); err != nil {
+		t.Fatalf("unmarshal afterAdd: %v", err)
+	}
+	if len(afterAdd) != 3 {
+		t.Fatalf("expected 3 tests after merge, got %d", len(afterAdd))
+	}
+
+	// REST DELETE removes the third test.
+	delRec := doJSON(t, srv, http.MethodDelete, "/api/agents/"+agent.ID+"/tests/"+afterAdd[2].ID, nil)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /tests = %d, body = %s", delRec.Code, delRec.Body.String())
+	}
+	var afterDel []model.TestCase
+	if err := json.Unmarshal(delRec.Body.Bytes(), &afterDel); err != nil {
+		t.Fatalf("unmarshal afterDel: %v", err)
+	}
+	if len(afterDel) != 2 {
+		t.Fatalf("expected 2 tests after delete, got %d", len(afterDel))
+	}
+}
+
 func TestUserDismissedIssuesStayDismissedAcrossReopenAndUpsert(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 	rec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{Name: "dismiss-guard"})

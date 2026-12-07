@@ -415,6 +415,107 @@ type ReviewIssue struct {
 	CreatedAt        string        `json:"createdAt"`
 }
 
+type TestOwner string
+
+const (
+	TestOwnerAgent TestOwner = "agent"
+	TestOwnerUser  TestOwner = "user"
+)
+
+func ValidTestOwner(o TestOwner) bool {
+	return o == TestOwnerAgent || o == TestOwnerUser
+}
+
+type TestStage string
+
+const (
+	TestStageLocal      TestStage = "local"
+	TestStagePostDeploy TestStage = "post_deploy"
+)
+
+func ValidTestStage(s TestStage) bool {
+	return s == TestStageLocal || s == TestStagePostDeploy
+}
+
+type TestStatus string
+
+const (
+	TestStatusPending TestStatus = "pending"
+	TestStatusRunning TestStatus = "running"
+	TestStatusPassed  TestStatus = "passed"
+	TestStatusFailed  TestStatus = "failed"
+	TestStatusSkipped TestStatus = "skipped"
+)
+
+func ValidTestStatus(s TestStatus) bool {
+	switch s {
+	case TestStatusPending, TestStatusRunning, TestStatusPassed, TestStatusFailed, TestStatusSkipped:
+		return true
+	default:
+		return false
+	}
+}
+
+type TestCase struct {
+	ID        string     `json:"id"`
+	Title     string     `json:"title"`
+	Owner     TestOwner  `json:"owner"`
+	Stage     TestStage  `json:"stage"`
+	Status    TestStatus `json:"status"`
+	Steps     []string   `json:"steps,omitempty"`
+	Expected  string     `json:"expected,omitempty"`
+	Command   string     `json:"command,omitempty"`
+	Evidence  string     `json:"evidence,omitempty"`
+	FilePath  string     `json:"filePath,omitempty"`
+	Source    string     `json:"source,omitempty"`
+	UpdatedAt string     `json:"updatedAt"`
+}
+
+type UpsertTestsInput struct {
+	Replace bool       `json:"replace,omitempty"`
+	Tests   []TestCase `json:"tests"`
+}
+
+type TestUpdateInput struct {
+	TestID   string     `json:"testId,omitempty"`
+	Title    string     `json:"title,omitempty"`
+	Status   TestStatus `json:"status"`
+	Evidence *string    `json:"evidence,omitempty"`
+}
+
+func NormalizeTestCase(tc TestCase) TestCase {
+	tc.ID = strings.TrimSpace(tc.ID)
+	tc.Title = strings.TrimSpace(tc.Title)
+	tc.Owner = TestOwner(strings.ToLower(strings.TrimSpace(string(tc.Owner))))
+	if !ValidTestOwner(tc.Owner) {
+		tc.Owner = TestOwnerAgent
+	}
+	tc.Stage = TestStage(strings.ToLower(strings.TrimSpace(string(tc.Stage))))
+	if !ValidTestStage(tc.Stage) {
+		tc.Stage = TestStageLocal
+	}
+	tc.Status = TestStatus(strings.ToLower(strings.TrimSpace(string(tc.Status))))
+	if !ValidTestStatus(tc.Status) {
+		tc.Status = TestStatusPending
+	}
+	tc.Expected = strings.TrimSpace(tc.Expected)
+	tc.Command = strings.TrimSpace(tc.Command)
+	tc.Evidence = strings.TrimSpace(tc.Evidence)
+	tc.FilePath = strings.TrimSpace(tc.FilePath)
+	tc.Source = strings.TrimSpace(tc.Source)
+	tc.UpdatedAt = strings.TrimSpace(tc.UpdatedAt)
+	if len(tc.Steps) > 0 {
+		cleaned := make([]string, 0, len(tc.Steps))
+		for _, step := range tc.Steps {
+			if s := strings.TrimSpace(step); s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+		tc.Steps = cleaned
+	}
+	return tc
+}
+
 type CICheck struct {
 	Name     string `json:"name"`
 	Status   string `json:"status"`

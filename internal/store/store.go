@@ -29,6 +29,7 @@ type snapshot struct {
 	Plans       map[string]*model.AgentPlan                    `json:"plans"`
 	PlanHistory map[string][]model.AgentPlan                   `json:"-"`
 	Issues      map[string][]model.ReviewIssue                 `json:"issues"`
+	Tests       map[string][]model.TestCase                    `json:"tests,omitempty"`
 	PRs         map[string][]model.PullRequest                 `json:"prs"`
 }
 
@@ -38,6 +39,7 @@ type diskSnapshot struct {
 	Plans       map[string]*model.AgentPlan                    `json:"plans"`
 	PlanHistory map[string][]model.AgentPlan                   `json:"planHistory,omitempty"`
 	Issues      map[string][]model.ReviewIssue                 `json:"issues"`
+	Tests       map[string][]model.TestCase                    `json:"tests,omitempty"`
 	PRs         map[string][]model.PullRequest                 `json:"prs"`
 }
 
@@ -56,6 +58,7 @@ func New(dataPath string) (*Store, error) {
 			Plans:       make(map[string]*model.AgentPlan),
 			PlanHistory: make(map[string][]model.AgentPlan),
 			Issues:      make(map[string][]model.ReviewIssue),
+			Tests:       make(map[string][]model.TestCase),
 			PRs:         make(map[string][]model.PullRequest),
 		},
 	}
@@ -118,6 +121,9 @@ func New(dataPath string) (*Store, error) {
 	}
 	if loaded.PRs != nil {
 		st.snap.PRs = loaded.PRs
+	}
+	if loaded.Tests != nil {
+		st.snap.Tests = loaded.Tests
 	}
 
 	return st, nil
@@ -341,6 +347,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 		model.DiffModeBranch:  {},
 	}
 	s.snap.Issues[agent.ID] = []model.ReviewIssue{}
+	s.snap.Tests[agent.ID] = []model.TestCase{}
 	s.snap.PRs[agent.ID] = []model.PullRequest{}
 
 	if err := s.saveLocked(); err != nil {
@@ -438,6 +445,7 @@ func (s *Store) DeleteAgent(id string) error {
 	delete(s.snap.Plans, id)
 	delete(s.snap.PlanHistory, id)
 	delete(s.snap.Issues, id)
+	delete(s.snap.Tests, id)
 	delete(s.snap.PRs, id)
 
 	if hp := s.planHistoryPath(id); hp != "" {
@@ -1362,6 +1370,207 @@ func (s *Store) UpdateIssuesBatchOpts(agentID string, updates []model.IssueUpdat
 	return cloneIssues(issues), matchedCount, skippedUserDismissed, nil
 }
 
+func (s *Store) GetTests(agentID string) ([]model.TestCase, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+	return cloneTests(s.snap.Tests[agentID]), nil
+}
+
+func (s *Store) UpsertTests(agentID string, incoming []model.TestCase, replace bool) ([]model.TestCase, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+
+	existing := s.snap.Tests[agentID]
+	var next []model.TestCase
+	if !replace && len(existing) > 0 {
+		next = cloneTests(existing)
+	}
+
+	findIndex := func(id, title string) int {
+		if id != "" {
+			for i := range next {
+				if next[i].ID == id {
+					return i
+				}
+			}
+		}
+		if title != "" {
+			lower := strings.ToLower(title)
+			for i := range next {
+				if strings.ToLower(next[i].Title) == lower {
+					return i
+				}
+			}
+		}
+		return -1
+	}
+
+	existingByID := make(map[string]model.TestCase, len(existing))
+	existingByTitle := make(map[string]model.TestCase, len(existing))
+	for _, tc := range existing {
+		if tc.ID != "" {
+			existingByID[tc.ID] = tc
+		}
+		if tc.Title != "" {
+			existingByTitle[strings.ToLower(tc.Title)] = tc
+		}
+	}
+
+	for _, raw := range incoming {
+		rawStatusSpecified := strings.TrimSpace(string(raw.Status)) != ""
+		tc := model.NormalizeTestCase(raw)
+		if tc.Title == "" {
+			continue
+		}
+
+		prev, hasPrev := existingByID[tc.ID]
+		if !hasPrev {
+			prev, hasPrev = existingByTitle[strings.ToLower(tc.Title)]
+		}
+		if hasPrev {
+			if tc.ID == "" {
+				tc.ID = prev.ID
+			}
+			if !rawStatusSpecified && prev.Status != "" && prev.Status != model.TestStatusPending {
+				tc.Status = prev.Status
+				if tc.Evidence == "" {
+					tc.Evidence = prev.Evidence
+				}
+			}
+		}
+		if tc.ID == "" {
+			tc.ID = fmt.Sprintf("tc-%s", shortRand())
+		}
+		if tc.UpdatedAt == "" {
+			tc.UpdatedAt = "just now"
+		}
+
+		if !replace {
+			if idx := findIndex(tc.ID, tc.Title); idx != -1 {
+				next[idx] = tc
+				continue
+			}
+		}
+		next = append(next, tc)
+	}
+
+	s.snap.Tests[agentID] = next
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	return cloneTests(next), nil
+}
+
+func (s *Store) UpdateTestsBatch(agentID string, updates []model.TestUpdateInput) ([]model.TestCase, int, error) {
+	if len(updates) == 0 {
+		return nil, 0, fmt.Errorf("%w: updates cannot be empty", ErrInvalidInput)
+	}
+	for _, u := range updates {
+		status := model.TestStatus(strings.ToLower(strings.TrimSpace(string(u.Status))))
+		if !model.ValidTestStatus(status) {
+			return nil, 0, fmt.Errorf("%w: invalid test status %q", ErrInvalidInput, u.Status)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, 0, ErrNotFound
+	}
+
+	tests := s.snap.Tests[agentID]
+	matchedCount := 0
+	for _, u := range updates {
+		status := model.TestStatus(strings.ToLower(strings.TrimSpace(string(u.Status))))
+		matchIdx := -1
+		if id := strings.TrimSpace(u.TestID); id != "" {
+			for i := range tests {
+				if tests[i].ID == id {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		cleanTitle := strings.ToLower(strings.TrimSpace(u.Title))
+		if matchIdx == -1 && cleanTitle != "" {
+			for i := range tests {
+				if strings.ToLower(strings.TrimSpace(tests[i].Title)) == cleanTitle {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx == -1 && cleanTitle != "" {
+			for i := range tests {
+				t := strings.ToLower(strings.TrimSpace(tests[i].Title))
+				if strings.Contains(t, cleanTitle) || strings.Contains(cleanTitle, t) {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx == -1 {
+			continue
+		}
+		tests[matchIdx].Status = status
+		if u.Evidence != nil {
+			tests[matchIdx].Evidence = strings.TrimSpace(*u.Evidence)
+		}
+		tests[matchIdx].UpdatedAt = "just now"
+		matchedCount++
+	}
+
+	if matchedCount == 0 {
+		return nil, 0, fmt.Errorf("%w: no matching tests found", ErrNotFound)
+	}
+
+	if err := s.saveLocked(); err != nil {
+		return nil, 0, err
+	}
+	return cloneTests(tests), matchedCount, nil
+}
+
+func (s *Store) DeleteTest(agentID, testID string) ([]model.TestCase, error) {
+	id := strings.TrimSpace(testID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: test id is required", ErrInvalidInput)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.agentIndexLocked(agentID) == -1 {
+		return nil, ErrNotFound
+	}
+
+	tests := s.snap.Tests[agentID]
+	idx := -1
+	for i := range tests {
+		if tests[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return nil, ErrNotFound
+	}
+	tests = slices.Delete(tests, idx, idx+1)
+	s.snap.Tests[agentID] = tests
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	return cloneTests(tests), nil
+}
+
 func (s *Store) GetPRs(agentID string) ([]model.PullRequest, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1574,6 +1783,18 @@ func cloneIssues(list []model.ReviewIssue) []model.ReviewIssue {
 		return []model.ReviewIssue{}
 	}
 	return slices.Clone(list)
+}
+
+func cloneTests(list []model.TestCase) []model.TestCase {
+	if len(list) == 0 {
+		return []model.TestCase{}
+	}
+	out := make([]model.TestCase, len(list))
+	for i, tc := range list {
+		tc.Steps = slices.Clone(tc.Steps)
+		out[i] = tc
+	}
+	return out
 }
 
 func clonePRs(list []model.PullRequest) []model.PullRequest {
