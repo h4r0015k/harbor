@@ -1,10 +1,12 @@
 import { type JSX, onCleanup, onMount, Show } from 'solid-js';
 import { isTypingContext } from '../lib/format';
 import {
+  closeOverview,
   cycleReviewSize,
   cycleTheme,
   reviewOpen,
   reviewSize,
+  overviewOpen,
   reviewWidth,
   setReviewOpen,
   setReviewSize,
@@ -22,6 +24,7 @@ import {
 } from '../store/harborStore';
 import { AgentSidebar } from './AgentSidebar';
 import { NewAgentModal } from './NewAgentModal';
+import { OverviewView } from './OverviewView';
 import { ReviewPanel } from './ReviewPanel';
 import { ShortcutsModal } from './ShortcutsModal';
 import { TerminalPane } from './TerminalPane';
@@ -88,6 +91,16 @@ export function Workbench(props: WorkbenchProps) {
       ) {
         e.preventDefault();
         setShortcutsModalOpen((v) => !v);
+        return;
+      }
+
+      if (
+        e.key === 'Escape' &&
+        !isTypingContext(e.target) &&
+        overviewOpen()
+      ) {
+        e.preventDefault();
+        closeOverview();
         return;
       }
 
@@ -223,10 +236,17 @@ export function Workbench(props: WorkbenchProps) {
         </div>
       </Show>
 
-      {/* Middle Pane: Active Agent Terminal */}
+      {/* Full-Pane Overview */}
+      <Show when={overviewOpen()}>
+        <div class="flex-1 min-w-0 h-full overflow-hidden">
+          <OverviewView />
+        </div>
+      </Show>
+
+      {/* Middle Pane: Active Agent Terminal (kept mounted when Overview is open to preserve PTY WS) */}
       <div
         class={
-          isReviewFull()
+          overviewOpen() || isReviewFull()
             ? 'hidden'
             : `flex-1 min-w-0 lg:min-w-[280px] h-full overflow-hidden ${
                 props.mobilePane && !showMobilePane('terminal')
@@ -239,7 +259,7 @@ export function Workbench(props: WorkbenchProps) {
       </div>
 
       {/* Right Pane: Code & PR Review */}
-      <Show when={reviewOpen()}>
+      <Show when={!overviewOpen() && reviewOpen()}>
         <Show when={!isReviewFull()}>
           <div
             role="separator"

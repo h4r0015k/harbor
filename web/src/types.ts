@@ -403,3 +403,63 @@ export interface UpsertTestsInput {
     source?: string;
   }>;
 }
+
+export interface GlobalPRSummary {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  state: 'open' | 'draft' | 'merged' | 'closed';
+  headBranch: string;
+  author: string;
+  reviewDecision?: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | '';
+  approvals?: string[];
+  checksState: 'passing' | 'failing' | 'pending' | 'none';
+  unresolvedThreads: number;
+  additions: number;
+  deletions: number;
+  updatedAt: string;
+  createdAt?: string;
+  mergedAt?: string;
+  linkedAgentId?: string;
+  linkedAgentName?: string;
+}
+
+export interface TodayStats {
+  date: string;
+  prsOpened: number;
+  prsMerged: number;
+  prsReviewed: number;
+  plansApproved: number;
+  testsPassed: number;
+  commentsPosted: number;
+  deploysTriggered: number;
+  sessionsStarted: number;
+}
+
+export interface WorkspaceStats {
+  activeSessions: number;
+  workingSessions: number;
+  needsAttention: number;
+  idleSessions: number;
+  archivedSessions: number;
+  totalAdditions: number;
+  totalDeletions: number;
+  totalFilesChanged: number;
+  pendingPlans: number;
+  openIssues: number;
+  pendingTests: number;
+  pendingPostDeployTests: number;
+}
+
+export interface GlobalStats {
+  viewerLogin: string;
+  generatedAt: string;
+  githubError?: string;
+  today: TodayStats;
+  workspace: WorkspaceStats;
+  openPRs: GlobalPRSummary[];
+  reviewRequested: GlobalPRSummary[];
+  mergedToday: GlobalPRSummary[];
+  reviewedToday: GlobalPRSummary[];
+}

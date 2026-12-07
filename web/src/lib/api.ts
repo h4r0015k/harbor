@@ -11,6 +11,7 @@ import type {
   DirInfo,
   DispatchDeploymentInput,
   FeedbackItem,
+  GlobalStats,
   PlanStep,
   PullRequest,
   RepoDeployments,
@@ -233,6 +234,7 @@ interface HarborAPI {
     agentId: string,
     payload: { repo: string; runId: number; prompt: string },
   ): Promise<{ injected?: boolean }>;
+  getGlobalStats(opts?: { refresh?: boolean }): Promise<GlobalStats>;
 }
 
 export class ApiError extends Error {
@@ -744,6 +746,11 @@ const mockApi: HarborAPI = {
   async sendDeploymentFailureToAgent() {
     return { injected: false };
   },
+
+  async getGlobalStats() {
+    const m = await import('./mockData');
+    return structuredClone(m.MOCK_GLOBAL_STATS);
+  },
 };
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -1079,6 +1086,11 @@ const httpApi: HarborAPI = {
       },
     );
   },
+
+  getGlobalStats(opts) {
+    const qs = opts?.refresh ? '?refresh=1' : '';
+    return jsonRequest<GlobalStats>(apiUrl(`/api/stats${qs}`));
+  },
 };
 
 function currentApi(): HarborAPI {
@@ -1134,4 +1146,5 @@ export const api: HarborAPI = {
     currentApi().cancelDeploymentRun(agentId, payload),
   sendDeploymentFailureToAgent: (agentId, payload) =>
     currentApi().sendDeploymentFailureToAgent(agentId, payload),
+  getGlobalStats: (opts) => currentApi().getGlobalStats(opts),
 };

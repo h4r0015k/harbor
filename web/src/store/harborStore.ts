@@ -40,6 +40,7 @@ import type {
   DraftComment,
   FeedbackItem,
   FontScale,
+  GlobalStats,
   PlanNote,
   PlanNoteKind,
   PlanStep,
@@ -186,6 +187,12 @@ const [sidebarWidth, setSidebarWidth] = createSignal(248);
 const [reviewWidth, setReviewWidth] = createSignal(540);
 const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
 const [shortcutsModalOpen, setShortcutsModalOpen] = createSignal(false);
+const [overviewOpen, setOverviewOpen] = createSignal(false);
+const [globalStats, setGlobalStats] = createSignal<GlobalStats | null>(null);
+const [globalStatsLoading, setGlobalStatsLoading] = createSignal(false);
+const [globalStatsError, setGlobalStatsError] = createSignal<string | null>(
+  null,
+);
 const FONT_SCALE_STORAGE_KEY = 'harbor.fontScale';
 
 function resolveInitialFontScale(): FontScale {
@@ -1121,6 +1128,7 @@ export function openAgentInSplit(
   zone: DropZone = 'right',
 ): void {
   if (!hasAgent(agentId)) return;
+  setOverviewOpen(false);
   const cur = normalizedWorkspacePanes();
 
   if (zone === 'center') {
@@ -1223,6 +1231,7 @@ export function toggleSplitNextAgent(): void {
 }
 
 export function selectAgent(id: string): void {
+  setOverviewOpen(false);
   const previousMain = activeAgentId();
   const cur = workspacePanes().filter((paneId) => hasAgent(paneId));
   if (!cur.includes(id)) {
@@ -3058,13 +3067,47 @@ export async function delegateTestToAgent(
 }
 
 export function openPostDeployTests(): void {
+  setOverviewOpen(false);
   setTestsStageFilter('post_deploy');
   setReviewTab('tests');
+}
+
+export async function fetchGlobalStats(refresh = false): Promise<void> {
+  setGlobalStatsLoading(true);
+  setGlobalStatsError(null);
+  try {
+    const res = await api.getGlobalStats({ refresh });
+    setGlobalStats(res);
+  } catch (err) {
+    setGlobalStatsError(
+      err instanceof Error ? err.message : 'Unable to load global stats',
+    );
+  } finally {
+    setGlobalStatsLoading(false);
+  }
+}
+
+export function openOverview(): void {
+  setOverviewOpen(true);
+  void fetchGlobalStats(false);
+}
+
+export function closeOverview(): void {
+  setOverviewOpen(false);
+}
+
+export function refreshOverview(): void {
+  void fetchGlobalStats(true);
 }
 
 export {
   state,
   activeAgentId,
+  overviewOpen,
+  setOverviewOpen,
+  globalStats,
+  globalStatsLoading,
+  globalStatsError,
   reviewTab,
   setReviewTab,
   diffMode,
