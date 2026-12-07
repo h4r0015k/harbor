@@ -20,6 +20,8 @@ import {
   dispatchAgentDeployment,
   hasActiveDeploymentRun,
   loadAgentDeployments,
+  openPostDeployTests,
+  pendingPostDeployTestsCount,
   rerunAgentDeploymentRun,
   reviewAgentDeploymentApproval,
   sendDeploymentFailureToAgent,
@@ -1223,6 +1225,22 @@ export function DeployReviewView() {
 
       {/* Main Scrollable Content */}
       <div class="flex-1 overflow-y-auto select-text">
+        <Show when={pendingPostDeployTestsCount() > 0}>
+          <div class="flex items-center justify-between gap-2 border-b border-border bg-surface/40 px-4 py-1.5 text-2xs">
+            <span class="text-fg-muted">
+              {pendingPostDeployTestsCount()} post-deploy test
+              {pendingPostDeployTestsCount() === 1 ? '' : 's'} pending
+            </span>
+            <button
+              type="button"
+              onClick={() => openPostDeployTests()}
+              class="inline-flex items-center gap-1 font-medium text-accent hover:underline cursor-pointer"
+            >
+              <span>Verify in Tests</span>
+              <IconChevronRight class="h-3 w-3" />
+            </button>
+          </div>
+        </Show>
         <Show when={activeDeploymentsError()}>
             {(err) => (
               <div class="m-4 flex items-center justify-between gap-2 rounded border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger">

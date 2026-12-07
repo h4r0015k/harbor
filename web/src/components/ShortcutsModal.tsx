@@ -29,7 +29,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: '[ / Alt+[', label: 'Toggle sessions sidebar' },
       { keys: '] / Alt+]', label: 'Toggle review panel' },
       { keys: 'Ctrl+\\', label: 'Cycle review width (Std / Wide / Full)' },
-      { keys: 'Alt+1–5', label: 'Switch review tab' },
+      { keys: 'Alt+1–6', label: 'Switch review tab' },
       { keys: 'Alt+M', label: 'Toggle split terminal pane' },
       { keys: 'Alt+T', label: 'Cycle color theme' },
       { keys: '?', label: 'Open shortcuts & theme' },

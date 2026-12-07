@@ -48,10 +48,14 @@ import type {
   ReviewIssue,
   ReviewSize,
   SettledPlanDecision,
+  TestCase,
+  TestOwner,
+  TestStage,
+  TestStatus,
   WorkspaceTarget,
 } from '../types';
 
-export type ReviewTab = 'plan' | 'local' | 'issues' | 'pr' | 'deploy';
+export type ReviewTab = 'plan' | 'local' | 'issues' | 'tests' | 'pr' | 'deploy';
 export type SplitDirection = 'horizontal' | 'vertical';
 export type DropZone = 'left' | 'right' | 'top' | 'bottom' | 'center';
 
@@ -79,6 +83,7 @@ interface HarborState {
   prsLoadingByAgent: Record<string, boolean>;
   prsErrorByAgent: Record<string, string | null>;
   issuesByAgent: Record<string, ReviewIssue[]>;
+  testsByAgent: Record<string, TestCase[]>;
   planPendingByAgent: Record<string, boolean>;
   lastDiffUpdateByAgent: Record<string, string>;
   draftComments: DraftComment[];
@@ -106,6 +111,7 @@ const [state, setState] = createStore<HarborState>({
   prsLoadingByAgent: {},
   prsErrorByAgent: {},
   issuesByAgent: {},
+  testsByAgent: {},
   planPendingByAgent: {},
   lastDiffUpdateByAgent: {},
   draftComments: [],
@@ -162,6 +168,9 @@ function setDiffMode(
     })
     .catch(() => {});
 }
+const [testsStageFilter, setTestsStageFilter] = createSignal<
+  'all' | TestStage
+>('all');
 const [diffViewStyle, setDiffViewStyle] =
   createSignal<DiffViewStyle>('unified');
 const [jumpTarget, setJumpTarget] = createSignal<DiffJumpTarget | null>(null);
@@ -319,6 +328,25 @@ const isActivePlanPending = createMemo<boolean>(() =>
 
 const openIssueCount = createMemo<number>(
   () => activeIssues().filter((i) => i.status === 'open').length,
+);
+
+const activeTests = createMemo<TestCase[]>(() => {
+  const id = activeAgentId();
+  if (!id) return [];
+  return state.testsByAgent[id] ?? [];
+});
+
+const failedTestsCount = createMemo<number>(
+  () => activeTests().filter((t) => t.status === 'failed').length,
+);
+
+const pendingPostDeployTestsCount = createMemo<number>(
+  () =>
+    activeTests().filter(
+      (t) =>
+        t.stage === 'post_deploy' &&
+        (t.status === 'pending' || t.status === 'running' || t.status === 'failed'),
+    ).length,
 );
 
 const activeDiffUpdatedLabel = createMemo<string | null>(
@@ -711,6 +739,7 @@ async function hydrateAgentReviewData(agentId: string): Promise<void> {
     planRes,
     planHistoryRes,
     issuesRes,
+    testsRes,
     deploymentsRes,
   ] = await Promise.allSettled([
     api.getDiff(agentId, 'working'),
@@ -719,6 +748,7 @@ async function hydrateAgentReviewData(agentId: string): Promise<void> {
     api.getPlan(agentId),
     api.getPlanHistory(agentId),
     api.getIssues(agentId),
+    api.getTests(agentId),
     isMockMode() ? api.getDeployments(agentId) : Promise.resolve(undefined),
   ]);
 
@@ -758,6 +788,9 @@ async function hydrateAgentReviewData(agentId: string): Promise<void> {
   }
   if (issuesRes.status === 'fulfilled') {
     setState('issuesByAgent', agentId, issuesRes.value);
+  }
+  if (testsRes.status === 'fulfilled') {
+    setState('testsByAgent', agentId, testsRes.value);
   }
   if (deploymentsRes.status === 'fulfilled' && deploymentsRes.value !== undefined) {
     setState('deploymentsByAgent', agentId, deploymentsRes.value);
@@ -972,6 +1005,17 @@ function connectEventStream(): void {
       setState('terminalBannerByAgent', ev.agentId, null);
     }
     announce(`Issues updated: ${openCount} open`);
+  });
+
+  es.addEventListener('tests.updated', (e) => {
+    const ev = parseSSE<{ agentId?: string; payload?: TestCase[] }>(e);
+    if (!ev?.agentId || !ev.payload) return;
+    setState('testsByAgent', ev.agentId, ev.payload);
+    const passed = ev.payload.filter((t) => t.status === 'passed').length;
+    const failed = ev.payload.filter((t) => t.status === 'failed').length;
+    announce(
+      `Tests updated: ${passed}/${ev.payload.length} passed${failed > 0 ? `, ${failed} failed` : ''}`,
+    );
   });
 
   es.addEventListener('prs.updated', (e) => {
@@ -1253,6 +1297,9 @@ export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
   if (!state.issuesByAgent[created.id]) {
     setState('issuesByAgent', created.id, []);
   }
+  if (!state.testsByAgent[created.id]) {
+    setState('testsByAgent', created.id, []);
+  }
 
   selectAgent(created.id);
   return created;
@@ -1344,6 +1391,7 @@ function removeAgentLocalState(id: string): void {
   setState('prsLoadingByAgent', produce((m) => { delete m[id]; }));
   setState('prsErrorByAgent', produce((m) => { delete m[id]; }));
   setState('issuesByAgent', produce((m) => { delete m[id]; }));
+  setState('testsByAgent', produce((m) => { delete m[id]; }));
   setState('planPendingByAgent', produce((m) => { delete m[id]; }));
   setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
   setState('acknowledgedPlanRisksByAgent', produce((m) => { delete m[id]; }));
@@ -2373,6 +2421,7 @@ function clearStoreSlices(): void {
     prsLoadingByAgent: {},
     prsErrorByAgent: {},
     issuesByAgent: {},
+    testsByAgent: {},
     planPendingByAgent: {},
     lastDiffUpdateByAgent: {},
     draftComments: [],
@@ -2780,6 +2829,239 @@ export async function resetPreviewState(): Promise<void> {
   announce('Workspace reset');
 }
 
+export async function setTestStatus(
+  testId: string,
+  status: TestStatus,
+  evidence?: string,
+): Promise<void> {
+  const id = activeAgentId();
+  if (!id) return;
+  const prev = structuredClone(state.testsByAgent[id] ?? []);
+  setState(
+    'testsByAgent',
+    id,
+    produce((list) => {
+      const target = list.find((t) => t.id === testId);
+      if (!target) return;
+      target.status = status;
+      target.updatedAt = 'just now';
+      if (evidence !== undefined) {
+        target.evidence = evidence;
+      }
+    }),
+  );
+  try {
+    const saved = await api.updateTest(id, testId, { status, evidence });
+    if (hasAgent(id)) {
+      setState('testsByAgent', id, saved);
+    }
+  } catch (err) {
+    setState('testsByAgent', id, prev);
+    announce(
+      err instanceof Error ? err.message : 'Unable to update test status',
+    );
+  }
+}
+
+export function toggleManualTest(testId: string): void {
+  const id = activeAgentId();
+  if (!id) return;
+  const current = (state.testsByAgent[id] ?? []).find((t) => t.id === testId);
+  if (!current) return;
+  void setTestStatus(testId, current.status === 'passed' ? 'pending' : 'passed');
+}
+
+export async function addTestCase(input: {
+  title: string;
+  owner: TestOwner;
+  stage: TestStage;
+  expected?: string;
+  command?: string;
+}): Promise<void> {
+  const id = activeAgentId();
+  const title = input.title.trim();
+  if (!id || !title) return;
+  const saved = await api.upsertTests(id, {
+    tests: [
+      {
+        title,
+        owner: input.owner,
+        stage: input.stage,
+        status: 'pending',
+        expected: input.expected?.trim() || undefined,
+        command: input.command?.trim() || undefined,
+        source: 'manual',
+      },
+    ],
+  });
+  if (hasAgent(id)) {
+    setState('testsByAgent', id, saved);
+  }
+}
+
+export async function removeTestCase(testId: string): Promise<void> {
+  const id = activeAgentId();
+  if (!id) return;
+  const prev = structuredClone(state.testsByAgent[id] ?? []);
+  setState('testsByAgent', id, (cur = []) =>
+    cur.filter((t) => t.id !== testId),
+  );
+  try {
+    const saved = await api.deleteTest(id, testId);
+    if (hasAgent(id)) {
+      setState('testsByAgent', id, saved);
+    }
+  } catch (err) {
+    setState('testsByAgent', id, prev);
+    announce(err instanceof Error ? err.message : 'Unable to delete test case');
+  }
+}
+
+export async function runAgentTests(testIds?: string[]): Promise<void> {
+  const id = activeAgentId();
+  if (!id) return;
+  const list = state.testsByAgent[id] ?? [];
+  const targets = testIds
+    ? list.filter((t) => testIds.includes(t.id))
+    : list.filter(
+        (t) =>
+          t.owner === 'agent' &&
+          (t.status === 'pending' || t.status === 'failed'),
+      );
+  if (targets.length === 0) return;
+
+  await Promise.all(targets.map((tc) => setTestStatus(tc.id, 'running')));
+
+  if (isMockMode()) {
+    window.setTimeout(() => {
+      for (const tc of targets) {
+        const current = state.testsByAgent[id]?.find((t) => t.id === tc.id);
+        if (!current || current.status !== 'running') continue;
+        void setTestStatus(
+          tc.id,
+          'passed',
+          current.command
+            ? `ok (${current.command}) — mock check verified`
+            : 'Verified cleanly in mock preview',
+        );
+      }
+    }, 650);
+    return;
+  }
+
+  const lines = [
+    `Run and verify the following ${targets.length} test case(s) for this Harbor session, then update each via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence):`,
+    '',
+    ...targets.map((tc, i) => {
+      const cmd = tc.command ? ` [cmd: \`${tc.command}\`]` : '';
+      const exp = tc.expected ? ` — Expected: ${tc.expected}` : '';
+      return `${i + 1}. [${tc.id}] ${tc.title}${cmd}${exp}`;
+    }),
+  ];
+  await api.sendFeedback(id, [], lines.join('\n'));
+  announce(`Sent ${targets.length} test(s) to agent`);
+}
+
+export async function generateTestsWithAgent(): Promise<void> {
+  const id = activeAgentId();
+  if (!id) return;
+  if (isMockMode()) {
+    await addTestCase({
+      title: 'Generated: verify auth refresh fallback handles 401 cleanly',
+      owner: 'agent',
+      stage: 'local',
+      command: 'go test -run TestAuthFallback ./internal/auth',
+      expected: 'Expired token triggers single refresh without concurrent retry storm.',
+    });
+    announce('Generated sample test case');
+    return;
+  }
+
+  const prompt = [
+    'Review the current diff, open/resolved issues, and active plan for this session, and publish a concise test checklist via mcp__harbor__harbor_upsert_tests:',
+    '- Put runnable CLI/unit/integration/curl checks under owner="agent" with command + expected.',
+    '- Put visual/browser/external checks needing human QA under owner="user" with concrete steps + expected.',
+    '- Tag pre-PR checks stage="local" and checks requiring staging/dev deployment stage="post_deploy".',
+    '- Run any safe local agent checks you can now and report results via mcp__harbor__harbor_update_test.',
+  ].join('\n');
+  await api.sendFeedback(id, [], prompt);
+  announce('Requested test generation from agent');
+}
+
+export async function sendFailedTestToAgent(
+  tc: TestCase,
+  note: string,
+): Promise<void> {
+  const id = activeAgentId();
+  if (!id) return;
+  const cleanNote = note.trim();
+  await setTestStatus(
+    tc.id,
+    'failed',
+    cleanNote || tc.evidence || 'Marked failed during QA',
+  );
+  if (isMockMode()) {
+    announce(`Marked "${tc.title}" failed`);
+    return;
+  }
+
+  const lines = [
+    `Test case failed: ${tc.title} [${tc.id}]`,
+    cleanNote ? `Observed failure: ${cleanNote}` : '',
+    tc.command ? `Command: \`${tc.command}\`` : '',
+    tc.expected ? `Expected: ${tc.expected}` : '',
+    tc.steps && tc.steps.length > 0
+      ? `Steps:\n${tc.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
+      : '',
+    'Investigate, fix the underlying issue, re-verify, and update the test via mcp__harbor__harbor_update_test.',
+  ].filter(Boolean);
+  await api.sendFeedback(id, [], lines.join('\n\n'));
+  announce('Sent failed test to agent');
+}
+
+export async function delegateTestToAgent(
+  tc: TestCase,
+  providedInput?: string,
+): Promise<void> {
+  const id = activeAgentId();
+  if (!id) return;
+  const extra = providedInput?.trim() ?? '';
+  await setTestStatus(tc.id, 'running');
+
+  if (isMockMode()) {
+    window.setTimeout(() => {
+      const current = state.testsByAgent[id]?.find((t) => t.id === tc.id);
+      if (!current || current.status !== 'running') return;
+      void setTestStatus(
+        tc.id,
+        'passed',
+        extra
+          ? 'Verified by Claude using provided input (mock preview)'
+          : 'Verified cleanly by Claude (mock preview)',
+      );
+    }, 650);
+    return;
+  }
+
+  const lines = [
+    `Run/verify this Harbor QA test case [${tc.id}] (${tc.stage}): ${tc.title}`,
+    tc.steps && tc.steps.length > 0
+      ? `Steps:\n${tc.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
+      : '',
+    tc.expected ? `Expected: ${tc.expected}` : '',
+    tc.command ? `Command: \`${tc.command}\`` : '',
+    extra ? `Provided input / context:\n${extra}` : '',
+    'Execute what you can using the provided context (and existing repo/env), then update the test result via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence).',
+  ].filter(Boolean);
+  await api.sendFeedback(id, [], lines.join('\n\n'));
+  announce('Sent test case to Claude');
+}
+
+export function openPostDeployTests(): void {
+  setTestsStageFilter('post_deploy');
+  setReviewTab('tests');
+}
+
 export {
   state,
   activeAgentId,
@@ -2789,6 +3071,8 @@ export {
   setDiffMode,
   diffViewStyle,
   setDiffViewStyle,
+  testsStageFilter,
+  setTestsStageFilter,
   jumpTarget,
   setJumpTarget,
   sidebarOpen,
@@ -2831,6 +3115,9 @@ export {
   activePRsError,
   activeIssues,
   openIssueCount,
+  activeTests,
+  failedTestsCount,
+  pendingPostDeployTestsCount,
   activeDiffUpdatedLabel,
   activeDraftComments,
   needsAttentionCount,

@@ -32,8 +32,9 @@ const ALT_TAB_KEYS = {
   '1': 'plan',
   '2': 'local',
   '3': 'issues',
-  '4': 'pr',
-  '5': 'deploy',
+  '4': 'tests',
+  '5': 'pr',
+  '6': 'deploy',
 } as const;
 
 interface WorkbenchProps {

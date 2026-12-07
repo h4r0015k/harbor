@@ -367,3 +367,39 @@ export interface DispatchDeploymentInput {
   inputs?: Record<string, string>;
   description?: string;
 }
+
+export type TestOwner = 'agent' | 'user';
+export type TestStage = 'local' | 'post_deploy';
+export type TestStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
+
+export interface TestCase {
+  id: string;
+  title: string;
+  owner: TestOwner;
+  stage: TestStage;
+  status: TestStatus;
+  steps?: string[];
+  expected?: string;
+  command?: string;
+  evidence?: string;
+  filePath?: string;
+  source?: string;
+  updatedAt: string;
+}
+
+export interface UpsertTestsInput {
+  replace?: boolean;
+  tests: Array<{
+    id?: string;
+    title: string;
+    owner?: TestOwner;
+    stage?: TestStage;
+    status?: TestStatus;
+    steps?: string[];
+    expected?: string;
+    command?: string;
+    evidence?: string;
+    filePath?: string;
+    source?: string;
+  }>;
+}

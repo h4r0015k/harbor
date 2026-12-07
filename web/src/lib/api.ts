@@ -15,6 +15,9 @@ import type {
   PullRequest,
   RepoDeployments,
   ReviewIssue,
+  TestCase,
+  TestStatus,
+  UpsertTestsInput,
   WorkspaceTarget,
 } from '../types';
 import { formatFeedbackPrompt, slugify } from './format';
@@ -160,6 +163,14 @@ interface HarborAPI {
     issueId: string,
     status: 'open' | 'fixed' | 'dismissed',
   ): Promise<void>;
+  getTests(agentId: string): Promise<TestCase[]>;
+  upsertTests(agentId: string, input: UpsertTestsInput): Promise<TestCase[]>;
+  updateTest(
+    agentId: string,
+    testId: string,
+    patch: { status: TestStatus; evidence?: string },
+  ): Promise<TestCase[]>;
+  deleteTest(agentId: string, testId: string): Promise<TestCase[]>;
   postIssueGitHubComment(
     agentId: string,
     issueId: string,
@@ -239,6 +250,7 @@ interface MockState {
   planHistory: Record<string, AgentPlan[]>;
   prs: Record<string, PullRequest[]>;
   issues: Record<string, ReviewIssue[]>;
+  tests: Record<string, TestCase[]>;
   deployments: Record<string, RepoDeployments[]>;
 }
 
@@ -253,6 +265,7 @@ function getMockState(): Promise<MockState> {
       planHistory: structuredClone(m.INITIAL_PLAN_HISTORY),
       prs: structuredClone(m.INITIAL_PRS),
       issues: structuredClone(m.INITIAL_REVIEW_ISSUES),
+      tests: structuredClone(m.INITIAL_TESTS_BY_AGENT),
       deployments: structuredClone(m.INITIAL_DEPLOYMENTS),
     }));
   }
@@ -528,6 +541,73 @@ const mockApi: HarborAPI = {
     ms.issues[agentId] = list.map((iss) =>
       iss.id === issueId ? { ...iss, status } : iss,
     );
+  },
+
+  async getTests(agentId) {
+    const ms = await getMockState();
+    return structuredClone(ms.tests[agentId] ?? []);
+  },
+
+  async upsertTests(agentId, input) {
+    const ms = await getMockState();
+    const existing = input.replace ? [] : [...(ms.tests[agentId] ?? [])];
+    for (const raw of input.tests) {
+      const title = raw.title.trim();
+      if (!title) continue;
+      const idx = existing.findIndex(
+        (t) =>
+          (raw.id && t.id === raw.id) ||
+          t.title.toLowerCase() === title.toLowerCase(),
+      );
+      const next: TestCase = {
+        id:
+          (idx !== -1 ? existing[idx].id : raw.id) ||
+          `tc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        owner: raw.owner ?? 'agent',
+        stage: raw.stage ?? 'local',
+        status: raw.status ?? 'pending',
+        steps: raw.steps,
+        expected: raw.expected,
+        command: raw.command,
+        evidence: raw.evidence,
+        filePath: raw.filePath,
+        source: raw.source,
+        updatedAt: 'just now',
+      };
+      if (idx !== -1) {
+        existing[idx] = next;
+      } else {
+        existing.push(next);
+      }
+    }
+    ms.tests[agentId] = existing;
+    return structuredClone(existing);
+  },
+
+  async updateTest(agentId, testId, patch) {
+    const ms = await getMockState();
+    const list = ms.tests[agentId] ?? [];
+    const next = list.map((tc) =>
+      tc.id === testId
+        ? {
+            ...tc,
+            status: patch.status,
+            evidence:
+              patch.evidence !== undefined ? patch.evidence : tc.evidence,
+            updatedAt: 'just now',
+          }
+        : tc,
+    );
+    ms.tests[agentId] = next;
+    return structuredClone(next);
+  },
+
+  async deleteTest(agentId, testId) {
+    const ms = await getMockState();
+    const next = (ms.tests[agentId] ?? []).filter((tc) => tc.id !== testId);
+    ms.tests[agentId] = next;
+    return structuredClone(next);
   },
 
   async postIssueGitHubComment(agentId, issueId) {
@@ -854,6 +934,45 @@ const httpApi: HarborAPI = {
     );
   },
 
+  getTests(agentId) {
+    return jsonRequest<TestCase[]>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/tests`),
+    );
+  },
+
+  upsertTests(agentId, input) {
+    return jsonRequest<TestCase[]>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/tests`),
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  updateTest(agentId, testId, patch) {
+    return jsonRequest<TestCase[]>(
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/tests/${encodeURIComponent(testId)}`,
+      ),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  deleteTest(agentId, testId) {
+    return jsonRequest<TestCase[]>(
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/tests/${encodeURIComponent(testId)}`,
+      ),
+      {
+        method: 'DELETE',
+      },
+    );
+  },
+
   postIssueGitHubComment(agentId, issueId, payload) {
     return jsonRequest<{
       issue: ReviewIssue;
@@ -992,6 +1111,11 @@ export const api: HarborAPI = {
   getIssues: (agentId) => currentApi().getIssues(agentId),
   updateIssueStatus: (agentId, issueId, status) =>
     currentApi().updateIssueStatus(agentId, issueId, status),
+  getTests: (agentId) => currentApi().getTests(agentId),
+  upsertTests: (agentId, input) => currentApi().upsertTests(agentId, input),
+  updateTest: (agentId, testId, patch) =>
+    currentApi().updateTest(agentId, testId, patch),
+  deleteTest: (agentId, testId) => currentApi().deleteTest(agentId, testId),
   postIssueGitHubComment: (agentId, issueId, payload) =>
     currentApi().postIssueGitHubComment(agentId, issueId, payload),
   postIssuesGitHubReview: (agentId, payload) =>

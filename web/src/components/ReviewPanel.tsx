@@ -6,8 +6,10 @@ import {
   activePlan,
   activePlanNotes,
   activePRs,
+  activeTests,
   diffMode,
   diffViewStyle,
+  failedTestsCount,
   getAgentReviewSummary,
   hasActiveDeploymentRun,
   hasFailedLatestDeployment,
@@ -28,6 +30,7 @@ import {
   IconCheck,
   IconColumns,
   IconFileDiff,
+  IconFlask,
   IconGitPullRequest,
   IconLayoutFull,
   IconLayoutStd,
@@ -39,6 +42,7 @@ import { IssuesReviewView } from './IssuesReviewView';
 import { LocalDiffView } from './LocalDiffView';
 import { PlanReviewView } from './PlanReviewView';
 import { PRReviewView } from './PRReviewView';
+import { TestsReviewView } from './TestsReviewView';
 
 const REVIEW_SIZE_LABEL = {
   normal: 'Std',
@@ -50,6 +54,7 @@ const TAB_ORDER: readonly ReviewTab[] = [
   'plan',
   'local',
   'issues',
+  'tests',
   'pr',
   'deploy',
 ];
@@ -286,6 +291,36 @@ export function ReviewPanel() {
 
           <button
             ref={(el) => {
+              tabRefs.tests = el;
+            }}
+            id="review-tab-tests"
+            type="button"
+            role="tab"
+            tabIndex={reviewTab() === 'tests' ? 0 : -1}
+            aria-selected={reviewTab() === 'tests'}
+            aria-controls="review-tabpanel"
+            title="Tests (Alt+4)"
+            onClick={() => setReviewTab('tests')}
+            class={tabButtonClass(reviewTab() === 'tests')}
+          >
+            <IconFlask class={tabIconClass(reviewTab() === 'tests')} />
+            <span>Tests</span>
+            <Show when={activeTests().length > 0}>
+              <span class={chipClass(reviewTab() === 'tests')}>
+                {activeTests().filter((t) => t.status === 'passed').length}/
+                {activeTests().length}
+              </span>
+            </Show>
+            <Show when={failedTestsCount() > 0}>
+              <span
+                title={`${failedTestsCount()} failed test(s)`}
+                class="h-1.5 w-1.5 rounded-full bg-danger"
+              />
+            </Show>
+          </button>
+
+          <button
+            ref={(el) => {
               tabRefs.pr = el;
             }}
             id="review-tab-pr"
@@ -294,7 +329,7 @@ export function ReviewPanel() {
             tabIndex={reviewTab() === 'pr' ? 0 : -1}
             aria-selected={reviewTab() === 'pr'}
             aria-controls="review-tabpanel"
-            title="Pull requests (Alt+4)"
+            title="Pull requests (Alt+5)"
             onClick={() => setReviewTab('pr')}
             class={tabButtonClass(reviewTab() === 'pr')}
           >
@@ -328,7 +363,7 @@ export function ReviewPanel() {
             tabIndex={reviewTab() === 'deploy' ? 0 : -1}
             aria-selected={reviewTab() === 'deploy'}
             aria-controls="review-tabpanel"
-            title="Deployments (Alt+5)"
+            title="Deployments (Alt+6)"
             onClick={() => setReviewTab('deploy')}
             class={tabButtonClass(reviewTab() === 'deploy')}
           >
@@ -468,6 +503,9 @@ export function ReviewPanel() {
         </Show>
         <Show when={reviewTab() === 'issues'}>
           <IssuesReviewView />
+        </Show>
+        <Show when={reviewTab() === 'tests'}>
+          <TestsReviewView />
         </Show>
         <Show when={reviewTab() === 'pr'}>
           <PRReviewView />

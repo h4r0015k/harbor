@@ -9,6 +9,7 @@ import type {
   PullRequest,
   RepoDeployments,
   ReviewIssue,
+  TestCase,
 } from '../types';
 
 export const INITIAL_AGENTS: Agent[] = [
@@ -1323,3 +1324,106 @@ export const INITIAL_DEPLOYMENTS: Record<string, RepoDeployments[]> = {
   ],
 };
 
+
+const DEFAULT_MOCK_TESTS: TestCase[] = [
+  {
+    id: 'tc-token-rotate',
+    title: 'Concurrent refresh token rotation returns single active token',
+    owner: 'agent',
+    stage: 'local',
+    status: 'passed',
+    command: 'go test -race -run TestTokenRotation ./internal/auth',
+    expected: 'Parallel callers reuse one rotated refresh token without revoking the chain.',
+    evidence: 'ok harbor/internal/auth 0.42s (3 subtests passed under -race)',
+    filePath: 'internal/auth/refresh.go',
+    source: 'review',
+    updatedAt: '4m ago',
+  },
+  {
+    id: 'tc-ws-reconnect',
+    title: 'WebSocket reconnect replays clean UTF-8 scrollback boundary',
+    owner: 'agent',
+    stage: 'local',
+    status: 'failed',
+    command: 'go test -race -run TestWSReconnect ./internal/server',
+    expected: 'Reconnected client receives valid UTF-8 chunks without splitting CSI sequences.',
+    evidence: 'FAIL: TestWSReconnect (expected valid UTF-8 prefix, got 0x80 continuation byte at offset 0)',
+    filePath: 'internal/terminal/ring.go',
+    source: 'issue',
+    updatedAt: '2m ago',
+  },
+  {
+    id: 'tc-discard-confirm',
+    title: 'File discard endpoint restores tracked files and deletes untracked files',
+    owner: 'agent',
+    stage: 'local',
+    status: 'pending',
+    command: 'go test -run TestDiscardFileChange ./internal/git',
+    expected: 'Tracked file reverts via git checkout; untracked file is removed within repo root.',
+    filePath: 'internal/git/diff.go',
+    source: 'diff',
+    updatedAt: 'just now',
+  },
+  {
+    id: 'tc-manual-session-modal',
+    title: 'New session modal keeps model and command defaults on reopen',
+    owner: 'user',
+    stage: 'local',
+    status: 'passed',
+    steps: [
+      'Open New Session modal, select Sonnet, cancel.',
+      'Reopen modal and confirm model resets cleanly to Default.',
+    ],
+    expected: 'Draft selections do not leak across cancelled modal opens.',
+    filePath: 'web/src/components/NewAgentModal.tsx',
+    source: 'diff',
+    updatedAt: '8m ago',
+  },
+  {
+    id: 'tc-manual-discard-ux',
+    title: 'Two-click file discard confirmation resets when switching files',
+    owner: 'user',
+    stage: 'local',
+    status: 'pending',
+    steps: [
+      'Open Changes tab and click Discard once on a modified file.',
+      'Select another file or click away before confirming.',
+    ],
+    expected: 'Confirm prompt cancels cleanly without discarding unintended changes.',
+    filePath: 'web/src/components/DiffFileCard.tsx',
+    source: 'diff',
+    updatedAt: 'just now',
+  },
+  {
+    id: 'tc-postdeploy-health',
+    title: 'Dev1 cookie revocation propagates across gateway within 5s after logout',
+    owner: 'user',
+    stage: 'post_deploy',
+    status: 'pending',
+    steps: [
+      'Sign in on dev1 after deployment completes.',
+      'Trigger POST /api/logout and replay the previous session cookie.',
+    ],
+    expected: 'Subsequent request returns 401 unauthorized across both API pods.',
+    source: 'deploy',
+    updatedAt: 'just now',
+  },
+  {
+    id: 'tc-postdeploy-webhook',
+    title: 'GitHub deployment webhook updates live environment commit SHA',
+    owner: 'user',
+    stage: 'post_deploy',
+    status: 'pending',
+    steps: [
+      'Dispatch workflow to dev1 from Deploy tab.',
+      'Wait for workflow completion and check Live header.',
+    ],
+    expected: 'Environment pill shows active state and matches the deployed short SHA.',
+    source: 'deploy',
+    updatedAt: 'just now',
+  },
+];
+
+export const INITIAL_TESTS_BY_AGENT: Record<string, TestCase[]> = {
+  'agent-auth-refresh': structuredClone(DEFAULT_MOCK_TESTS),
+};

@@ -354,3 +354,13 @@ export function IconLayoutFull(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconFlask(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M6 2.5h4" />
+      <path d="M6.75 2.5v3.7L3.5 11.9a1.2 1.2 0 001.04 1.8h6.92a1.2 1.2 0 001.04-1.8L9.25 6.2V2.5" />
+      <path d="M4.8 10h6.4" />
+    </SvgIcon>
+  );
+}
