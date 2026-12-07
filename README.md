@@ -135,7 +135,8 @@ Harbor writes session-scoped MCP/hook configuration for each spawned agent autom
 | `harbor_upsert_tests` | Publish agent and manual QA test cases split across `local` and `post_deploy` stages. |
 | `harbor_update_test` | Update status and evidence (`pending`, `running`, `passed`, `failed`, `skipped`) for test cases. |
 | `harbor_list_secrets` | List secret metadata (`key`, `env`, optional `url` & `username`, `allowMcp`, `lastUsed`) without values. |
-| `harbor_get_secret` | Retrieve an MCP-enabled credential by key (`value`, optional `username` & `url`) and record audit usage. |
+| `harbor_get_secret` | Retrieve an MCP-enabled credential for non-shell tools (`value`, optional `username` & `url`) and record audit usage. |
+| `harbor_run_with_secrets` | Execute a shell command with MCP-enabled secrets injected into subprocess env vars (`$KEY`) and redacted stdout/stderr. |
 | `harbor_report_changes` | Register worktrees or files modified outside standard Edit/Write hooks (e.g. Bash). |
 | `harbor_set_status` | Update the agent's live sidebar status (`working`, `needs_attention`, `idle`). |
 

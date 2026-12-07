@@ -831,11 +831,15 @@ export function SecretsView() {
 
           {/* Footer Note */}
           <p class="text-xs text-fg-subtle">
-            Claude discovers keys, usernames &amp; URLs via{' '}
+            Claude discovers keys via{' '}
             <code class="font-mono-code text-fg-muted">
               harbor_list_secrets
-            </code>{' '}
-            (without passwords) and pulls full credentials via{' '}
+            </code>
+            , injects env vars into CLI runs via{' '}
+            <code class="font-mono-code text-fg-muted">
+              harbor_run_with_secrets
+            </code>
+            , or pulls browser credentials via{' '}
             <code class="font-mono-code text-fg-muted">harbor_get_secret</code>{' '}
             only when <span class="text-fg-muted">MCP On</span> is enabled.
           </p>
