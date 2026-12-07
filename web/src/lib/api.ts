@@ -16,8 +16,10 @@ import type {
   PullRequest,
   RepoDeployments,
   ReviewIssue,
+  SecretEntry,
   TestCase,
   TestStatus,
+  UpsertSecretInput,
   UpsertTestsInput,
   WorkspaceTarget,
 } from '../types';
@@ -235,6 +237,14 @@ interface HarborAPI {
     payload: { repo: string; runId: number; prompt: string },
   ): Promise<{ injected?: boolean }>;
   getGlobalStats(opts?: { refresh?: boolean }): Promise<GlobalStats>;
+  listSecrets(): Promise<{ secrets: SecretEntry[]; keyBackend?: string }>;
+  createSecret(input: UpsertSecretInput): Promise<SecretEntry>;
+  updateSecret(
+    id: string,
+    patch: Partial<UpsertSecretInput>,
+  ): Promise<SecretEntry>;
+  deleteSecret(id: string): Promise<void>;
+  revealSecret(id: string): Promise<string>;
 }
 
 export class ApiError extends Error {
@@ -254,6 +264,8 @@ interface MockState {
   issues: Record<string, ReviewIssue[]>;
   tests: Record<string, TestCase[]>;
   deployments: Record<string, RepoDeployments[]>;
+  secrets: SecretEntry[];
+  secretValues: Record<string, string>;
 }
 
 let mockStatePromise: Promise<MockState> | null = null;
@@ -269,6 +281,8 @@ function getMockState(): Promise<MockState> {
       issues: structuredClone(m.INITIAL_REVIEW_ISSUES),
       tests: structuredClone(m.INITIAL_TESTS_BY_AGENT),
       deployments: structuredClone(m.INITIAL_DEPLOYMENTS),
+      secrets: structuredClone(m.MOCK_SECRETS),
+      secretValues: structuredClone(m.MOCK_SECRET_VALUES),
     }));
   }
   return mockStatePromise;
@@ -751,6 +765,104 @@ const mockApi: HarborAPI = {
     const m = await import('./mockData');
     return structuredClone(m.MOCK_GLOBAL_STATS);
   },
+
+  async listSecrets() {
+    const ms = await getMockState();
+    return {
+      secrets: structuredClone(ms.secrets),
+      keyBackend: 'preview',
+    };
+  },
+
+  async createSecret(input) {
+    const ms = await getMockState();
+    const key = input.key
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const value = (input.value ?? '').trim();
+    if (!key || !value) {
+      throw new ApiError('Key and value are required');
+    }
+    if (ms.secrets.some((s) => s.key === key)) {
+      throw new ApiError(`Secret key ${key} already exists`);
+    }
+    const id = `sec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const entry: SecretEntry = {
+      id,
+      key,
+      env: input.env.trim().toLowerCase() || 'dev',
+      url: input.url?.trim() || undefined,
+      username: input.username?.trim() || undefined,
+      description: input.description?.trim() || undefined,
+      allowMcp: input.allowMcp,
+      hasValue: true,
+      updatedAt: new Date().toISOString(),
+    };
+    ms.secretValues[id] = value;
+    ms.secrets = [entry, ...ms.secrets];
+    return structuredClone(entry);
+  },
+
+  async updateSecret(id, patch) {
+    const ms = await getMockState();
+    const idx = ms.secrets.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      throw new ApiError('Secret not found');
+    }
+    const cur = ms.secrets[idx];
+    const nextKey =
+      patch.key !== undefined
+        ? patch.key
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9_]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+        : cur.key;
+    if (!nextKey) throw new ApiError('Key is required');
+    if (ms.secrets.some((s) => s.id !== id && s.key === nextKey)) {
+      throw new ApiError(`Secret key ${nextKey} already exists`);
+    }
+    const nextVal = patch.value?.trim();
+    if (nextVal) {
+      ms.secretValues[id] = nextVal;
+    }
+    const updated: SecretEntry = {
+      ...cur,
+      key: nextKey,
+      env:
+        patch.env !== undefined
+          ? patch.env.trim().toLowerCase() || 'dev'
+          : cur.env,
+      url:
+        patch.url !== undefined ? patch.url.trim() || undefined : cur.url,
+      username:
+        patch.username !== undefined
+          ? patch.username.trim() || undefined
+          : cur.username,
+      description:
+        patch.description !== undefined
+          ? patch.description.trim() || undefined
+          : cur.description,
+      allowMcp:
+        patch.allowMcp !== undefined ? patch.allowMcp : cur.allowMcp,
+      updatedAt: new Date().toISOString(),
+    };
+    ms.secrets[idx] = updated;
+    return structuredClone(updated);
+  },
+
+  async deleteSecret(id) {
+    const ms = await getMockState();
+    delete ms.secretValues[id];
+    ms.secrets = ms.secrets.filter((s) => s.id !== id);
+  },
+
+  async revealSecret(id) {
+    const ms = await getMockState();
+    return ms.secretValues[id] ?? '';
+  },
 };
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -1091,6 +1203,41 @@ const httpApi: HarborAPI = {
     const qs = opts?.refresh ? '?refresh=1' : '';
     return jsonRequest<GlobalStats>(apiUrl(`/api/stats${qs}`));
   },
+
+  listSecrets() {
+    return jsonRequest<{ secrets: SecretEntry[]; keyBackend?: string }>(
+      apiUrl('/api/secrets'),
+    );
+  },
+
+  createSecret(input) {
+    return jsonRequest<SecretEntry>(apiUrl('/api/secrets'), {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateSecret(id, patch) {
+    return jsonRequest<SecretEntry>(
+      apiUrl(`/api/secrets/${encodeURIComponent(id)}`),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  deleteSecret(id) {
+    return jsonRequest<void>(apiUrl(`/api/secrets/${encodeURIComponent(id)}`), {
+      method: 'DELETE',
+    });
+  },
+
+  revealSecret(id) {
+    return jsonRequest<{ value: string }>(
+      apiUrl(`/api/secrets/${encodeURIComponent(id)}/reveal`),
+    ).then((res) => res.value);
+  },
 };
 
 function currentApi(): HarborAPI {
@@ -1147,4 +1294,9 @@ export const api: HarborAPI = {
   sendDeploymentFailureToAgent: (agentId, payload) =>
     currentApi().sendDeploymentFailureToAgent(agentId, payload),
   getGlobalStats: (opts) => currentApi().getGlobalStats(opts),
+  listSecrets: () => currentApi().listSecrets(),
+  createSecret: (input) => currentApi().createSecret(input),
+  updateSecret: (id, patch) => currentApi().updateSecret(id, patch),
+  deleteSecret: (id) => currentApi().deleteSecret(id),
+  revealSecret: (id) => currentApi().revealSecret(id),
 };

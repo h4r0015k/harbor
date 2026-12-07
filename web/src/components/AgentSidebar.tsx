@@ -19,6 +19,10 @@ import {
   openOverview,
   overviewOpen,
   closeOverview,
+  openSecrets,
+  secretsOpen,
+  closeSecrets,
+  secrets,
   renameAgent,
   restoreAgent,
   selectAgent,
@@ -37,6 +41,7 @@ import {
   IconChevronRight,
   IconColumns,
   IconHelpCircle,
+  IconKey,
   IconMoon,
   IconOverview,
   IconPencil,
@@ -158,7 +163,9 @@ export function AgentSidebar() {
               <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () =>
-                    activeAgentId() === agent.id && !overviewOpen();
+                    activeAgentId() === agent.id &&
+                    !overviewOpen() &&
+                    !secretsOpen();
                   const meta = () => AGENT_STATUS_META[agent.status];
                   const stats = () => getAgentStats(agent);
                   const paneNumber = () => getAgentPaneNumber(agent.id);
@@ -222,6 +229,25 @@ export function AgentSidebar() {
             <div class="shrink-0 border-t border-border py-2 flex flex-col items-center gap-1">
               <button
                 type="button"
+                aria-label="Secrets vault"
+                aria-current={secretsOpen() ? 'page' : undefined}
+                title="Secrets vault"
+                onClick={() =>
+                  secretsOpen() ? closeSecrets() : openSecrets()
+                }
+                class={`relative flex h-7 w-7 items-center justify-center rounded border transition cursor-pointer ${
+                  secretsOpen()
+                    ? 'border-border-strong bg-surface-2 text-fg'
+                    : 'border-transparent text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                }`}
+              >
+                <Show when={secretsOpen()}>
+                  <span class="absolute -left-[12px] inset-y-1 w-[2px] rounded-r bg-accent" />
+                </Show>
+                <IconKey class="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
                 aria-label={`Switch theme (${currentTheme().name})`}
                 title={`Theme: ${currentTheme().name} (Alt+T)`}
                 onClick={cycleTheme}
@@ -277,15 +303,6 @@ export function AgentSidebar() {
           <div class="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
-              aria-label="Keyboard shortcuts and theme"
-              title="Shortcuts & theme (?)"
-              onClick={() => setShortcutsModalOpen(true)}
-              class="flex h-6 w-6 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-            >
-              <IconHelpCircle class="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
               aria-label="Collapse sidebar to compact rail"
               title="Switch to compact rail"
               onClick={() => setSidebarCompact(true)}
@@ -293,61 +310,69 @@ export function AgentSidebar() {
             >
               <IconChevronLeft class="h-3.5 w-3.5" />
             </button>
-            <button
-              type="button"
-              aria-label="Spawn new agent"
-              title="Spawn new agent"
-              onClick={() => setNewAgentModalOpen(true)}
-              class="flex h-6 w-6 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-            >
-              <IconPlus class="h-3.5 w-3.5" />
-            </button>
           </div>
         </div>
 
-        {/* Overview Entry */}
-        <button
-          type="button"
-          aria-current={overviewOpen() ? 'page' : undefined}
-          onClick={() => (overviewOpen() ? closeOverview() : openOverview())}
-          class={`relative flex w-full shrink-0 items-center justify-between border-b border-border px-3 py-2 text-xs font-medium transition cursor-pointer ${
-            overviewOpen()
-              ? 'bg-surface-2 text-fg'
-              : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
-          }`}
-        >
-          <Show when={overviewOpen()}>
-            <span class="absolute inset-y-0 left-0 w-[2px] bg-accent" />
-          </Show>
-          <span class="flex items-center gap-2">
+        {/* Top Primary Nav: Overview */}
+        <div class="shrink-0 border-b border-border px-2 py-2">
+          <button
+            type="button"
+            aria-current={overviewOpen() ? 'page' : undefined}
+            onClick={() => (overviewOpen() ? closeOverview() : openOverview())}
+            class={`relative flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+              overviewOpen()
+                ? 'bg-surface-2 text-fg ring-1 ring-border-strong'
+                : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
+            }`}
+          >
             <IconOverview
               class={`h-3.5 w-3.5 ${
                 overviewOpen() ? 'text-accent' : 'text-fg-subtle'
               }`}
             />
             <span>Overview</span>
-          </span>
-          <span class="font-mono-code text-[10px] text-fg-subtle">
-            {activeAgents().length}
-          </span>
-        </button>
+          </button>
+        </div>
 
-        {/* Flat semantic agent list */}
-        <div class="flex-1 min-h-0 overflow-y-auto">
-          <Show
-            when={activeAgents().length > 0}
-            fallback={
-              <div class="px-4 py-8 text-center text-xs text-fg-subtle">
-                No active agents. Click <span class="text-fg">+</span> to spawn a
-                session.
-              </div>
-            }
-          >
-            <ul class="divide-y divide-border">
+        {/* Sessions Section Header & List */}
+        <div class="flex-1 min-h-0 flex flex-col">
+          <div class="flex shrink-0 items-center justify-between px-3 pt-2.5 pb-1.5">
+            <div class="flex items-center gap-1.5">
+              <span class="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+                Sessions
+              </span>
+              <span class="font-mono-code text-[10px] text-fg-subtle tabular-nums">
+                {activeAgents().length}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="Spawn new agent"
+              title="Spawn new agent"
+              onClick={() => setNewAgentModalOpen(true)}
+              class="flex h-5 w-5 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+            >
+              <IconPlus class="h-3 w-3" />
+            </button>
+          </div>
+
+          <div class="flex-1 min-h-0 overflow-y-auto">
+            <Show
+              when={activeAgents().length > 0}
+              fallback={
+                <div class="px-4 py-8 text-center text-xs text-fg-subtle">
+                  No active agents. Click <span class="text-fg">+</span> to spawn a
+                  session.
+                </div>
+              }
+            >
+              <ul class="divide-y divide-border border-t border-border/60">
               <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () =>
-                    activeAgentId() === agent.id && !overviewOpen();
+                    activeAgentId() === agent.id &&
+                    !overviewOpen() &&
+                    !secretsOpen();
                   const meta = () => AGENT_STATUS_META[agent.status];
                   const stats = () => getAgentStats(agent);
                   const displayTargets = () => getPrimaryDisplayTargets(agent);
@@ -627,6 +652,43 @@ export function AgentSidebar() {
               </Show>
             </div>
           </Show>
+          </div>
+        </div>
+
+        {/* Bottom Utility Footer: Secrets & Shortcuts */}
+        <div class="shrink-0 border-t border-border p-2 flex items-center gap-1.5 bg-surface">
+          <button
+            type="button"
+            aria-current={secretsOpen() ? 'page' : undefined}
+            onClick={() => (secretsOpen() ? closeSecrets() : openSecrets())}
+            class={`flex flex-1 min-w-0 items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+              secretsOpen()
+                ? 'bg-surface-2 text-fg ring-1 ring-border-strong'
+                : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
+            }`}
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              <IconKey
+                class={`h-3.5 w-3.5 shrink-0 ${
+                  secretsOpen() ? 'text-accent' : 'text-fg-subtle'
+                }`}
+              />
+              <span class="truncate">Secrets</span>
+            </span>
+            <span class="font-mono-code text-[10px] text-fg-subtle tabular-nums">
+              {secrets().length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="Keyboard shortcuts and theme"
+            title="Shortcuts & theme (?)"
+            onClick={() => setShortcutsModalOpen(true)}
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+          >
+            <IconHelpCircle class="h-3.5 w-3.5" />
+          </button>
         </div>
 
         <Show when={IS_HOSTED_BUILD && !isMockMode()}>

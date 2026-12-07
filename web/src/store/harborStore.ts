@@ -48,11 +48,13 @@ import type {
   RepoDeployments,
   ReviewIssue,
   ReviewSize,
+  SecretEntry,
   SettledPlanDecision,
   TestCase,
   TestOwner,
   TestStage,
   TestStatus,
+  UpsertSecretInput,
   WorkspaceTarget,
 } from '../types';
 
@@ -169,11 +171,11 @@ function setDiffMode(
     })
     .catch(() => {});
 }
+const [diffViewStyle, setDiffViewStyle] =
+  createSignal<DiffViewStyle>('unified');
 const [testsStageFilter, setTestsStageFilter] = createSignal<
   'all' | TestStage
 >('all');
-const [diffViewStyle, setDiffViewStyle] =
-  createSignal<DiffViewStyle>('unified');
 const [jumpTarget, setJumpTarget] = createSignal<DiffJumpTarget | null>(null);
 const [sidebarOpen, setSidebarOpen] = createSignal(true);
 const [sidebarCompact, setSidebarCompact] = createSignal(false);
@@ -188,6 +190,11 @@ const [reviewWidth, setReviewWidth] = createSignal(540);
 const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
 const [shortcutsModalOpen, setShortcutsModalOpen] = createSignal(false);
 const [overviewOpen, setOverviewOpen] = createSignal(false);
+const [secretsOpen, setSecretsOpen] = createSignal(false);
+const [secrets, setSecrets] = createSignal<SecretEntry[]>([]);
+const [secretsKeyBackend, setSecretsKeyBackend] = createSignal<string>('');
+const [secretsLoading, setSecretsLoading] = createSignal(false);
+const [secretsError, setSecretsError] = createSignal<string | null>(null);
 const [globalStats, setGlobalStats] = createSignal<GlobalStats | null>(null);
 const [globalStatsLoading, setGlobalStatsLoading] = createSignal(false);
 const [globalStatsError, setGlobalStatsError] = createSignal<string | null>(
@@ -1054,6 +1061,10 @@ function connectEventStream(): void {
       })
       .catch(() => {});
   });
+
+  es.addEventListener('secrets.updated', () => {
+    void fetchSecrets();
+  });
 }
 
 if (import.meta.hot) {
@@ -1109,7 +1120,10 @@ export async function loadInitialData(): Promise<void> {
       setWorkspacePanes([currentMain]);
     }
 
-    await Promise.allSettled(agents.map((a) => hydrateAgentReviewData(a.id)));
+    await Promise.allSettled([
+      ...agents.map((a) => hydrateAgentReviewData(a.id)),
+      fetchSecrets(),
+    ]);
   } catch (err) {
     console.warn('Unable to reach Harbor API:', err);
   }
@@ -1129,6 +1143,7 @@ export function openAgentInSplit(
 ): void {
   if (!hasAgent(agentId)) return;
   setOverviewOpen(false);
+  setSecretsOpen(false);
   const cur = normalizedWorkspacePanes();
 
   if (zone === 'center') {
@@ -1232,6 +1247,7 @@ export function toggleSplitNextAgent(): void {
 
 export function selectAgent(id: string): void {
   setOverviewOpen(false);
+  setSecretsOpen(false);
   const previousMain = activeAgentId();
   const cur = workspacePanes().filter((paneId) => hasAgent(paneId));
   if (!cur.includes(id)) {
@@ -2987,11 +3003,11 @@ export async function generateTestsWithAgent(): Promise<void> {
   }
 
   const prompt = [
-    'Review the current diff, open/resolved issues, and active plan for this session, and publish a concise test checklist via mcp__harbor__harbor_upsert_tests:',
-    '- Put runnable CLI/unit/integration/curl checks under owner="agent" with command + expected.',
-    '- Put visual/browser/external checks needing human QA under owner="user" with concrete steps + expected.',
+    'Review the current diff, open/resolved issues, and active plan for this session, check mcp__harbor__harbor_list_secrets for available dev/staging credentials and URLs, and publish a concise test checklist via mcp__harbor__harbor_upsert_tests:',
+    '- Put runnable CLI/unit/integration/curl checks AND Playwright/Chrome browser/login flows runnable with available Harbor Secrets (or localhost) under owner="agent" with command or concrete steps + expected.',
+    '- Put checks requiring subjective human visual judgment, external 2FA/email inboxes, or missing credentials under owner="user" with concrete steps + expected.',
     '- Tag pre-PR checks stage="local" and checks requiring staging/dev deployment stage="post_deploy".',
-    '- Run any safe local agent checks you can now and report results via mcp__harbor__harbor_update_test.',
+    '- Run any safe local agent checks you can now (pulling enabled secrets via mcp__harbor__harbor_get_secret if needed) and report results via mcp__harbor__harbor_update_test.',
   ].join('\n');
   await api.sendFeedback(id, [], prompt);
   announce('Requested test generation from agent');
@@ -3060,7 +3076,7 @@ export async function delegateTestToAgent(
     tc.expected ? `Expected: ${tc.expected}` : '',
     tc.command ? `Command: \`${tc.command}\`` : '',
     extra ? `Provided input / context:\n${extra}` : '',
-    'Execute what you can using the provided context (and existing repo/env), then update the test result via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence).',
+    'Check mcp__harbor__harbor_list_secrets / mcp__harbor__harbor_get_secret for any dev/staging logins, tokens, or URLs you need in addition to the provided context, execute via CLI/curl or Playwright/Chrome, and update the test result via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence).',
   ].filter(Boolean);
   await api.sendFeedback(id, [], lines.join('\n\n'));
   announce('Sent test case to Claude');
@@ -3068,6 +3084,7 @@ export async function delegateTestToAgent(
 
 export function openPostDeployTests(): void {
   setOverviewOpen(false);
+  setSecretsOpen(false);
   setTestsStageFilter('post_deploy');
   setReviewTab('tests');
 }
@@ -3088,6 +3105,7 @@ export async function fetchGlobalStats(refresh = false): Promise<void> {
 }
 
 export function openOverview(): void {
+  setSecretsOpen(false);
   setOverviewOpen(true);
   void fetchGlobalStats(false);
 }
@@ -3100,11 +3118,78 @@ export function refreshOverview(): void {
   void fetchGlobalStats(true);
 }
 
+export async function fetchSecrets(): Promise<void> {
+  setSecretsLoading(true);
+  setSecretsError(null);
+  try {
+    const res = await api.listSecrets();
+    setSecrets(res.secrets ?? []);
+    if (res.keyBackend) {
+      setSecretsKeyBackend(res.keyBackend);
+    }
+  } catch (err) {
+    setSecretsError(
+      err instanceof Error ? err.message : 'Unable to load secrets',
+    );
+  } finally {
+    setSecretsLoading(false);
+  }
+}
+
+export function openSecrets(): void {
+  setOverviewOpen(false);
+  setSecretsOpen(true);
+  void fetchSecrets();
+}
+
+export function closeSecrets(): void {
+  setSecretsOpen(false);
+}
+
+export async function addSecret(input: UpsertSecretInput): Promise<void> {
+  const created = await api.createSecret(input);
+  setSecrets((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+  announce(`Added secret ${created.key}`);
+}
+
+export async function updateSecret(
+  id: string,
+  input: UpsertSecretInput,
+): Promise<void> {
+  const updated = await api.updateSecret(id, input);
+  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
+  announce(`Updated secret ${updated.key}`);
+}
+
+export async function deleteSecret(id: string): Promise<void> {
+  const target = secrets().find((s) => s.id === id);
+  await api.deleteSecret(id);
+  setSecrets((prev) => prev.filter((s) => s.id !== id));
+  if (target) announce(`Deleted secret ${target.key}`);
+}
+
+export async function toggleSecretMcp(id: string): Promise<void> {
+  const target = secrets().find((s) => s.id === id);
+  if (!target) return;
+  const updated = await api.updateSecret(id, { allowMcp: !target.allowMcp });
+  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
+}
+
+export async function revealSecretValue(id: string): Promise<string> {
+  return api.revealSecret(id);
+}
+
 export {
   state,
   activeAgentId,
   overviewOpen,
   setOverviewOpen,
+  secretsOpen,
+  setSecretsOpen,
+  secrets,
+  secretsKeyBackend,
+  secretsLoading,
+  secretsError,
   globalStats,
   globalStatsLoading,
   globalStatsError,

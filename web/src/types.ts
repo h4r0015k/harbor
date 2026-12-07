@@ -463,3 +463,27 @@ export interface GlobalStats {
   mergedToday: GlobalPRSummary[];
   reviewedToday: GlobalPRSummary[];
 }
+
+export interface SecretEntry {
+  id: string;
+  key: string;
+  env: string;
+  url?: string;
+  username?: string;
+  description?: string;
+  allowMcp: boolean;
+  hasValue: boolean;
+  updatedAt: string;
+  lastUsedAt?: string;
+  lastUsedBy?: string;
+}
+
+export interface UpsertSecretInput {
+  key: string;
+  value?: string;
+  env: string;
+  url?: string;
+  username?: string;
+  description?: string;
+  allowMcp: boolean;
+}

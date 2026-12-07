@@ -375,3 +375,31 @@ export function IconOverview(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconKey(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <circle cx="5.25" cy="8" r="2.75" />
+      <path d="M8 8h5.75M11.75 8v2.25M13.75 8v1.5" />
+    </SvgIcon>
+  );
+}
+
+export function IconEye(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M1.75 8s2.25-4 6.25-4 6.25 4 6.25 4-2.25 4-6.25 4-6.25-4-6.25-4z" />
+      <circle cx="8" cy="8" r="1.75" />
+    </SvgIcon>
+  );
+}
+
+export function IconEyeOff(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M2.25 2.25l11.5 11.5" />
+      <path d="M6.75 4.2A6.6 6.6 0 018 4c4 0 6.25 4 6.25 4a11.3 11.3 0 01-2.1 2.65" />
+      <path d="M4.2 5.4A11.3 11.3 0 001.75 8s2.25 4 6.25 4c1.05 0 2-.27 2.8-.7" />
+    </SvgIcon>
+  );
+}

@@ -9,6 +9,7 @@ import type {
   PullRequest,
   RepoDeployments,
   ReviewIssue,
+  SecretEntry,
   TestCase,
   GlobalStats,
 } from '../types';
@@ -1325,7 +1326,6 @@ export const INITIAL_DEPLOYMENTS: Record<string, RepoDeployments[]> = {
   ],
 };
 
-
 const DEFAULT_MOCK_TESTS: TestCase[] = [
   {
     id: 'tc-token-rotate',
@@ -1642,3 +1642,60 @@ export const MOCK_GLOBAL_STATS: GlobalStats = {
     },
   ],
 };
+
+export const MOCK_SECRETS: SecretEntry[] = [
+  {
+    id: 'sec-dev3-customer',
+    key: 'DEV3_TEST_CUSTOMER',
+    env: 'dev3',
+    url: 'https://app.dev3.acme-test.example/login',
+    username: 'qa.reset+dev3@acme-test.example',
+    description:
+      'QA customer login with readable inbox for forgot-password tests',
+    allowMcp: true,
+    hasValue: true,
+    updatedAt: 'Today',
+    lastUsedAt: '12m ago',
+    lastUsedBy: 'JUNO-3444',
+  },
+  {
+    id: 'sec-dev3-admin-token',
+    key: 'DEV3_ADMIN_TOKEN',
+    env: 'dev3',
+    url: 'https://admin.dev3.acme-test.example',
+    description: 'Bearer token for dev3 admin REST endpoints',
+    allowMcp: true,
+    hasValue: true,
+    updatedAt: '2h ago',
+    lastUsedAt: '2h ago',
+    lastUsedBy: 'rate limit',
+  },
+  {
+    id: 'sec-dev1-api-base',
+    key: 'DEV1_API_BASE',
+    env: 'dev1',
+    url: 'https://api.dev1.acme-internal.example/restapi',
+    description: 'Base URL for dev1 API gateway',
+    allowMcp: true,
+    hasValue: true,
+    updatedAt: 'Yesterday',
+  },
+  {
+    id: 'sec-staging-stripe',
+    key: 'STAGING_STRIPE_WEBHOOK_SECRET',
+    env: 'staging',
+    description: 'Manual QA only — keep hidden from MCP agents',
+    allowMcp: false,
+    hasValue: true,
+    updatedAt: '3d ago',
+  },
+];
+
+export const MOCK_SECRET_VALUES: Record<string, string> = {
+  'sec-dev3-customer': 'V4lid-Passw0rd!dev3',
+  'sec-dev3-admin-token': 'hbr_dev3_adm_8f91c2a7d4e0b631',
+  'sec-dev1-api-base': 'https://api.dev1.acme-internal.example/restapi',
+  'sec-staging-stripe': 'whsec_test_51P9xKqL2mN8rT4vY9',
+};
+
+
