@@ -694,6 +694,9 @@ func (s *Server) handleUpdateIssueStatus(w http.ResponseWriter, r *http.Request)
 	if resolution == "" {
 		resolution = normRes
 	}
+	if normStatus == model.IssueStatusDismissed && resolution == "" {
+		resolution = "dismissed by user"
+	}
 	all, _, err := s.store.UpdateIssuesBatch(id, []model.IssueUpdateInput{{
 		IssueID:    issueID,
 		Status:     string(normStatus),

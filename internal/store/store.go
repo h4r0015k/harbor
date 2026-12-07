@@ -1001,17 +1001,23 @@ func (s *Store) UpsertIssuesScoped(agentID string, incoming []model.ReviewIssue,
 	preserveOtherPRs := !replaceAll && len(incomingScopes) > 0
 
 	agent := s.snap.Agents[idx]
-	type prevIssueState struct {
+	type prevIssueEntry struct {
+		id         string
+		filePath   string
+		title      string
+		scope      string
 		status     model.IssueStatus
 		resolution string
 		commentID  int64
 		commentURL string
+		raw        model.ReviewIssue
 	}
-	existingByID := make(map[string]prevIssueState, len(s.snap.Issues[agentID]))
-	existingByKey := make(map[string]prevIssueState, len(s.snap.Issues[agentID]))
+	existingByID := make(map[string]prevIssueEntry, len(s.snap.Issues[agentID]))
+	existingByKey := make(map[string]prevIssueEntry, len(s.snap.Issues[agentID]))
+	prevList := make([]prevIssueEntry, 0, len(s.snap.Issues[agentID]))
 	issueKey := func(iss model.ReviewIssue) string {
 		cleanTitle := strings.ToLower(strings.TrimSpace(iss.Title))
-		return fmt.Sprintf("%s|%d|%s|%d|%s", strings.ToLower(strings.TrimSpace(iss.PRRepo)), iss.PRNumber, iss.FilePath, iss.LineNumber, cleanTitle)
+		return fmt.Sprintf("%s|%d|%s|%d|%s", strings.ToLower(strings.TrimSpace(iss.PRRepo)), iss.PRNumber, normalizeIssueMatchPath(iss.FilePath), iss.LineNumber, cleanTitle)
 	}
 	var kept []model.ReviewIssue
 	usedIDs := make(map[string]bool, len(s.snap.Issues[agentID]))
@@ -1026,16 +1032,25 @@ func (s *Store) UpsertIssuesScoped(agentID string, incoming []model.ReviewIssue,
 			}
 			continue
 		}
-		st := prevIssueState{
+		entry := prevIssueEntry{
+			id:         normOld.ID,
+			filePath:   normOld.FilePath,
+			title:      strings.TrimSpace(normOld.Title),
+			scope:      oldScope,
 			status:     normOld.Status,
 			resolution: normOld.Resolution,
 			commentID:  normOld.GitHubCommentID,
 			commentURL: normOld.GitHubCommentURL,
+			raw:        normOld,
 		}
-		existingByID[normOld.ID] = st
-		existingByKey[issueKey(normOld)] = st
+		if normOld.ID != "" {
+			existingByID[normOld.ID] = entry
+		}
+		existingByKey[issueKey(normOld)] = entry
+		prevList = append(prevList, entry)
 	}
 
+	matchedPrevIDs := make(map[string]bool, len(prevList))
 	resolved := make([]model.ReviewIssue, 0, len(incoming))
 	for i, iss := range incoming {
 		iss, _ = model.SanitizeRaisedIssue(iss)
@@ -1052,6 +1067,40 @@ func (s *Store) UpsertIssuesScoped(agentID string, incoming []model.ReviewIssue,
 		}
 		iss.AgentID = agentID
 		iss.PRRepo, iss.PRNumber, iss.PRURL = model.NormalizePRContext(iss.PRRepo, iss.PRNumber, iss.PRURL)
+
+		var prev prevIssueEntry
+		hasPrev := false
+		if iss.ID != "" {
+			prev, hasPrev = existingByID[iss.ID]
+		}
+		if !hasPrev {
+			prev, hasPrev = existingByKey[issueKey(iss)]
+		}
+		if !hasPrev {
+			issScope := issuePRScope(iss.PRRepo, iss.PRNumber)
+			cleanTitle := strings.TrimSpace(iss.Title)
+			for _, candidate := range prevList {
+				if !strings.EqualFold(candidate.title, cleanTitle) {
+					continue
+				}
+				if !issuePathsMatch(candidate.filePath, iss.FilePath) {
+					continue
+				}
+				if candidate.scope != "" && issScope != "" && candidate.scope != issScope {
+					continue
+				}
+				prev = candidate
+				hasPrev = true
+				break
+			}
+		}
+
+		if hasPrev && prev.id != "" {
+			matchedPrevIDs[prev.id] = true
+			if iss.ID == "" && !usedIDs[prev.id] {
+				iss.ID = prev.id
+			}
+		}
 		if iss.ID == "" {
 			iss.ID = fmt.Sprintf("iss-%s-%d", shortRand(), i+1)
 		}
@@ -1093,10 +1142,6 @@ func (s *Store) UpsertIssuesScoped(agentID string, incoming []model.ReviewIssue,
 		if iss.Category == "" {
 			iss.Category = "bug"
 		}
-		prev, hasPrev := existingByID[iss.ID]
-		if !hasPrev {
-			prev, hasPrev = existingByKey[issueKey(iss)]
-		}
 		if hasPrev {
 			if iss.Status == "" {
 				if prev.status != model.IssueStatusOpen && prev.status != "" {
@@ -1121,6 +1166,16 @@ func (s *Store) UpsertIssuesScoped(agentID string, incoming []model.ReviewIssue,
 			iss.CreatedAt = "just now"
 		}
 		resolved = append(resolved, iss)
+	}
+
+	if !replaceAll {
+		for _, entry := range prevList {
+			if entry.status == model.IssueStatusDismissed &&
+				!matchedPrevIDs[entry.id] &&
+				strings.EqualFold(strings.TrimSpace(entry.resolution), "dismissed by user") {
+				kept = append(kept, entry.raw)
+			}
+		}
 	}
 
 	merged := make([]model.ReviewIssue, 0, len(kept)+len(resolved))
@@ -1191,8 +1246,13 @@ func issuePathsMatch(a, b string) bool {
 }
 
 func (s *Store) UpdateIssuesBatch(agentID string, updates []model.IssueUpdateInput) ([]model.ReviewIssue, int, error) {
+	issues, matched, _, err := s.UpdateIssuesBatchOpts(agentID, updates, false)
+	return issues, matched, err
+}
+
+func (s *Store) UpdateIssuesBatchOpts(agentID string, updates []model.IssueUpdateInput, protectUserDismissed bool) ([]model.ReviewIssue, int, int, error) {
 	if len(updates) == 0 {
-		return nil, 0, fmt.Errorf("%w: updates cannot be empty", ErrInvalidInput)
+		return nil, 0, 0, fmt.Errorf("%w: updates cannot be empty", ErrInvalidInput)
 	}
 
 	type parsedUpdate struct {
@@ -1204,7 +1264,7 @@ func (s *Store) UpdateIssuesBatch(agentID string, updates []model.IssueUpdateInp
 	for _, u := range updates {
 		status, label, ok := model.NormalizeIssueStatus(u.Status)
 		if !ok {
-			return nil, 0, fmt.Errorf("%w: invalid issue status %q", ErrInvalidInput, u.Status)
+			return nil, 0, 0, fmt.Errorf("%w: invalid issue status %q", ErrInvalidInput, u.Status)
 		}
 		resLabel := strings.TrimSpace(u.Resolution)
 		if status == model.IssueStatusOpen {
@@ -1223,11 +1283,12 @@ func (s *Store) UpdateIssuesBatch(agentID string, updates []model.IssueUpdateInp
 	defer s.mu.Unlock()
 
 	if s.agentIndexLocked(agentID) == -1 {
-		return nil, 0, ErrNotFound
+		return nil, 0, 0, ErrNotFound
 	}
 
 	issues := s.snap.Issues[agentID]
 	matchedCount := 0
+	skippedUserDismissed := 0
 	for _, item := range parsed {
 		u := item.upd
 		matchIdx := -1
@@ -1275,19 +1336,30 @@ func (s *Store) UpdateIssuesBatch(agentID string, updates []model.IssueUpdateInp
 			continue
 		}
 
+		if protectUserDismissed &&
+			item.status == model.IssueStatusOpen &&
+			issues[matchIdx].Status == model.IssueStatusDismissed &&
+			strings.EqualFold(strings.TrimSpace(issues[matchIdx].Resolution), "dismissed by user") {
+			skippedUserDismissed++
+			continue
+		}
+
 		issues[matchIdx].Status = item.status
 		issues[matchIdx].Resolution = item.resolution
 		matchedCount++
 	}
 
+	if matchedCount == 0 && skippedUserDismissed == 0 {
+		return nil, 0, 0, fmt.Errorf("%w: no matching issues found", ErrNotFound)
+	}
 	if matchedCount == 0 {
-		return nil, 0, fmt.Errorf("%w: no matching issues found", ErrNotFound)
+		return cloneIssues(issues), 0, skippedUserDismissed, nil
 	}
 
 	if err := s.saveLocked(); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	return cloneIssues(issues), matchedCount, nil
+	return cloneIssues(issues), matchedCount, skippedUserDismissed, nil
 }
 
 func (s *Store) GetPRs(agentID string) ([]model.PullRequest, error) {

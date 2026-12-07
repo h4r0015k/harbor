@@ -1369,3 +1369,153 @@ func TestServerAuthTokenGate(t *testing.T) {
 		t.Fatalf("expected loopback hook request not to return 401")
 	}
 }
+
+func TestUserDismissedIssuesStayDismissedAcrossReopenAndUpsert(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	rec := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{Name: "dismiss-guard"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create agent = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var agent model.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &agent); err != nil {
+		t.Fatalf("unmarshal agent: %v", err)
+	}
+
+	// 1. Raise 2 issues via MCP harbor_raise_issues.
+	mcpRaise := func(issues []map[string]any) {
+		r := doJSON(t, srv, http.MethodPost, "/mcp/agents/"+agent.ID, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "harbor_raise_issues",
+				"arguments": map[string]any{"issues": issues},
+			},
+		})
+		if r.Code != http.StatusOK {
+			t.Fatalf("MCP harbor_raise_issues = %d, body = %s", r.Code, r.Body.String())
+		}
+	}
+	mcpRaise([]map[string]any{
+		{
+			"filePath":   "services/paymentProviderClientService.js",
+			"lineNumber": 679,
+			"severity":   "high",
+			"title":      "Anyone who knows a customer's email can kill their reset link",
+			"detail":     "Junk tokens count toward mismatch limit.",
+		},
+		{
+			"filePath":   "middleware/rateLimiter.js",
+			"lineNumber": 228,
+			"severity":   "medium",
+			"title":      "Count-only flag turns off IP limiter",
+			"detail":     "Shared flag turns off prod limit.",
+		},
+	})
+
+	getRec := doJSON(t, srv, http.MethodGet, "/api/agents/"+agent.ID+"/issues", nil)
+	var issues []model.ReviewIssue
+	if err := json.Unmarshal(getRec.Body.Bytes(), &issues); err != nil {
+		t.Fatalf("unmarshal issues: %v", err)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("expected 2 issues, got %d", len(issues))
+	}
+	dismissedID := issues[0].ID
+
+	// 2. User dismisses issue #1 via REST PATCH.
+	dismissRec := doJSON(t, srv, http.MethodPatch, "/api/agents/"+agent.ID+"/issues/"+dismissedID, map[string]any{
+		"status": "dismissed",
+	})
+	if dismissRec.Code != http.StatusOK {
+		t.Fatalf("PATCH dismiss = %d, body = %s", dismissRec.Code, dismissRec.Body.String())
+	}
+	var dismissedIssue model.ReviewIssue
+	if err := json.Unmarshal(dismissRec.Body.Bytes(), &dismissedIssue); err != nil {
+		t.Fatalf("unmarshal dismissed: %v", err)
+	}
+	if dismissedIssue.Status != model.IssueStatusDismissed || dismissedIssue.Resolution != "dismissed by user" {
+		t.Fatalf("expected dismissed by user resolution, got %+v", dismissedIssue)
+	}
+
+	// 3. Claude tries to reopen issue #1 via MCP harbor_update_issue -> blocked and kept dismissed.
+	reopenAttempt := doJSON(t, srv, http.MethodPost, "/mcp/agents/"+agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_update_issue",
+			"arguments": map[string]any{
+				"issueId": dismissedID,
+				"status":  "open",
+			},
+		},
+	})
+	if reopenAttempt.Code != http.StatusOK {
+		t.Fatalf("MCP harbor_update_issue = %d, body = %s", reopenAttempt.Code, reopenAttempt.Body.String())
+	}
+	if !strings.Contains(reopenAttempt.Body.String(), "dismissed by user") {
+		t.Fatalf("expected MCP response to mention dismissed by user, got %s", reopenAttempt.Body.String())
+	}
+
+	// 4. Re-raising issue #1 with a shifted line number (+6 lines) keeps it dismissed.
+	mcpRaise([]map[string]any{
+		{
+			"filePath":   "services/paymentProviderClientService.js",
+			"lineNumber": 685,
+			"severity":   "high",
+			"title":      "Anyone who knows a customer's email can kill their reset link",
+			"detail":     "Updated detail.",
+		},
+	})
+
+	getRec = doJSON(t, srv, http.MethodGet, "/api/agents/"+agent.ID+"/issues", nil)
+	if err := json.Unmarshal(getRec.Body.Bytes(), &issues); err != nil {
+		t.Fatalf("unmarshal issues after shifted re-raise: %v", err)
+	}
+	if len(issues) != 1 || issues[0].ID != dismissedID || issues[0].Status != model.IssueStatusDismissed {
+		t.Fatalf("expected shifted re-raise to stay dismissed with stable ID %q, got %+v", dismissedID, issues)
+	}
+
+	// 5. Raising a brand-new issue #3 preserves omitted dismissed issue #1.
+	mcpRaise([]map[string]any{
+		{
+			"filePath":   "routes/route.js",
+			"lineNumber": 12,
+			"severity":   "low",
+			"title":      "New minor finding",
+			"detail":     "Separate issue.",
+		},
+	})
+	getRec = doJSON(t, srv, http.MethodGet, "/api/agents/"+agent.ID+"/issues", nil)
+	if err := json.Unmarshal(getRec.Body.Bytes(), &issues); err != nil {
+		t.Fatalf("unmarshal issues after new issue: %v", err)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("expected dismissed issue preserved alongside new issue (len 2), got %+v", issues)
+	}
+	foundDismissed := false
+	for _, iss := range issues {
+		if iss.ID == dismissedID && iss.Status == model.IssueStatusDismissed {
+			foundDismissed = true
+		}
+	}
+	if !foundDismissed {
+		t.Fatalf("dismissed issue %q missing or reopened: %+v", dismissedID, issues)
+	}
+
+	// 6. Explicit REST UI Reopen still works.
+	uiReopen := doJSON(t, srv, http.MethodPatch, "/api/agents/"+agent.ID+"/issues/"+dismissedID, map[string]any{
+		"status": "open",
+	})
+	if uiReopen.Code != http.StatusOK {
+		t.Fatalf("REST reopen = %d, body = %s", uiReopen.Code, uiReopen.Body.String())
+	}
+	var reopened model.ReviewIssue
+	if err := json.Unmarshal(uiReopen.Body.Bytes(), &reopened); err != nil {
+		t.Fatalf("unmarshal reopened: %v", err)
+	}
+	if reopened.Status != model.IssueStatusOpen || reopened.Resolution != "" {
+		t.Fatalf("expected reopened open issue with empty resolution, got %+v", reopened)
+	}
+}

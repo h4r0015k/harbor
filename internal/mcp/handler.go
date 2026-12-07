@@ -439,6 +439,23 @@ func (h *Handler) toolGetDeployments(agent model.Agent, rawArgs json.RawMessage)
 	return string(encoded), false
 }
 
+func summarizeIssueCounts(saved []model.ReviewIssue) (openCount, fixedCount, dismissedCount, userDismissedCount int) {
+	for _, iss := range saved {
+		switch iss.Status {
+		case model.IssueStatusOpen:
+			openCount++
+		case model.IssueStatusFixed:
+			fixedCount++
+		case model.IssueStatusDismissed:
+			dismissedCount++
+			if strings.EqualFold(strings.TrimSpace(iss.Resolution), "dismissed by user") {
+				userDismissedCount++
+			}
+		}
+	}
+	return openCount, fixedCount, dismissedCount, userDismissedCount
+}
+
 func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	var args struct {
 		PR         *model.PRReviewContext `json:"pr"`
@@ -460,15 +477,9 @@ func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (s
 		AgentID: agent.ID,
 		Payload: saved,
 	})
-	openCount := 0
-	resolvedCount := 0
+	openCount, fixedCount, dismissedCount, userDismissedCount := summarizeIssueCounts(saved)
 	summaryParts := make([]string, 0, len(saved))
 	for _, iss := range saved {
-		if iss.Status == model.IssueStatusOpen {
-			openCount++
-		} else {
-			resolvedCount++
-		}
 		if len(summaryParts) < 20 {
 			summaryParts = append(summaryParts, fmt.Sprintf("%s (%s:%d [%s])", iss.ID, iss.FilePath, iss.LineNumber, iss.Status))
 		}
@@ -476,7 +487,11 @@ func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (s
 	if len(saved) == 0 {
 		return "Recorded 0 review issues", false
 	}
-	return fmt.Sprintf("Recorded %d review issue(s) (%d open, %d resolved): %s", len(saved), openCount, resolvedCount, strings.Join(summaryParts, ", ")), false
+	userNote := ""
+	if userDismissedCount > 0 {
+		userNote = fmt.Sprintf(", %d dismissed by user in Harbor UI", userDismissedCount)
+	}
+	return fmt.Sprintf("Recorded %d review issue(s) (%d open, %d fixed, %d dismissed%s): %s", len(saved), openCount, fixedCount, dismissedCount, userNote, strings.Join(summaryParts, ", ")), false
 }
 
 func (h *Handler) toolUpdateIssue(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
@@ -508,26 +523,30 @@ func (h *Handler) toolUpdateIssue(agent model.Agent, rawArgs json.RawMessage) (s
 		return "provide either updates array or status with issueId/filePath/title", true
 	}
 
-	saved, matched, err := h.store.UpdateIssuesBatch(agent.ID, updates)
+	saved, matched, skippedUserDismissed, err := h.store.UpdateIssuesBatchOpts(agent.ID, updates, true)
 	if err != nil {
 		return fmt.Sprintf("failed to update issues: %v", err), true
 	}
 
-	h.broker.Publish(events.Event{
-		Type:    "issues.updated",
-		AgentID: agent.ID,
-		Payload: saved,
-	})
-
-	openCount, resolvedCount := 0, 0
-	for _, iss := range saved {
-		if iss.Status == model.IssueStatusOpen {
-			openCount++
-		} else {
-			resolvedCount++
-		}
+	if matched > 0 {
+		h.broker.Publish(events.Event{
+			Type:    "issues.updated",
+			AgentID: agent.ID,
+			Payload: saved,
+		})
 	}
-	return fmt.Sprintf("Updated %d issue(s); %d open, %d resolved", matched, openCount, resolvedCount), false
+
+	openCount, fixedCount, dismissedCount, userDismissedCount := summarizeIssueCounts(saved)
+	var b strings.Builder
+	if skippedUserDismissed > 0 {
+		fmt.Fprintf(&b, "Kept %d user-dismissed issue(s) dismissed (dismissed by user in Harbor UI). ", skippedUserDismissed)
+	}
+	userNote := ""
+	if userDismissedCount > 0 {
+		userNote = fmt.Sprintf(" (%d dismissed by user in Harbor UI — do not reopen user-dismissed issues)", userDismissedCount)
+	}
+	fmt.Fprintf(&b, "Updated %d issue(s); %d open, %d fixed, %d dismissed%s", matched, openCount, fixedCount, dismissedCount, userNote)
+	return b.String(), false
 }
 
 func (h *Handler) toolSetStatus(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
