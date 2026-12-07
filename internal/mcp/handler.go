@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"harbor/internal/events"
 	"harbor/internal/git"
 	"harbor/internal/model"
+	"harbor/internal/secrets"
 	"harbor/internal/store"
 	"harbor/internal/watcher"
 )
@@ -27,6 +29,7 @@ type DeploymentsFetcher func(ctx context.Context, agentID string, refresh bool) 
 
 type Handler struct {
 	store            *store.Store
+	vault            *secrets.Vault
 	broker           *events.Broker
 	watcher          *watcher.Manager
 	refreshDiff      func(agentID string)
@@ -44,6 +47,10 @@ func NewHandler(st *store.Store, broker *events.Broker, watch *watcher.Manager, 
 
 func (h *Handler) SetDeploymentsFetcher(fn DeploymentsFetcher) {
 	h.fetchDeployments = fn
+}
+
+func (h *Handler) SetSecretsVault(v *secrets.Vault) {
+	h.vault = v
 }
 
 type rpcRequest struct {
@@ -190,6 +197,10 @@ func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessa
 		return h.toolUpsertTests(agent, rawArgs)
 	case "harbor_update_test":
 		return h.toolUpdateTest(agent, rawArgs)
+	case "harbor_list_secrets":
+		return h.toolListSecrets(rawArgs)
+	case "harbor_get_secret":
+		return h.toolGetSecret(agent, rawArgs)
 	case "harbor_set_status":
 		return h.toolSetStatus(agent, rawArgs)
 	default:
@@ -677,6 +688,99 @@ func (h *Handler) toolSetStatus(agent model.Agent, rawArgs json.RawMessage) (str
 	return fmt.Sprintf("Agent status updated: %s (%s)", updated.Status, updated.StatusDetail), false
 }
 
+func (h *Handler) toolListSecrets(rawArgs json.RawMessage) (string, bool) {
+	if h.vault == nil {
+		return "secrets vault is unavailable", true
+	}
+	var args struct {
+		Env string `json:"env"`
+	}
+	if len(strings.TrimSpace(string(rawArgs))) > 0 {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return fmt.Sprintf("invalid arguments: %v", err), true
+		}
+	}
+
+	entries := h.vault.List(args.Env)
+	type secretMeta struct {
+		Key         string `json:"key"`
+		Env         string `json:"env"`
+		URL         string `json:"url,omitempty"`
+		Username    string `json:"username,omitempty"`
+		Description string `json:"description,omitempty"`
+		AllowMCP    bool   `json:"allowMcp"`
+		LastUsedAt  string `json:"lastUsedAt,omitempty"`
+		LastUsedBy  string `json:"lastUsedBy,omitempty"`
+	}
+	items := make([]secretMeta, 0, len(entries))
+	for _, e := range entries {
+		items = append(items, secretMeta{
+			Key:         e.Key,
+			Env:         e.Env,
+			URL:         e.URL,
+			Username:    e.Username,
+			Description: e.Description,
+			AllowMCP:    e.AllowMCP,
+			LastUsedAt:  e.LastUsedAt,
+			LastUsedBy:  e.LastUsedBy,
+		})
+	}
+	b, err := json.MarshalIndent(map[string]any{
+		"secrets": items,
+	}, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("failed to encode secrets list: %v", err), true
+	}
+	return string(b), false
+}
+
+func (h *Handler) toolGetSecret(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	if h.vault == nil {
+		return "secrets vault is unavailable", true
+	}
+	var args struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid arguments: %v", err), true
+	}
+
+	val, meta, err := h.vault.GetForMCP(args.Key, agent.Name)
+	if err != nil {
+		switch {
+		case errors.Is(err, secrets.ErrMCPDenied):
+			return fmt.Sprintf("MCP access is disabled for %s; enable 'MCP On' in Harbor Secrets to share it.", meta.Key), true
+		case errors.Is(err, secrets.ErrNotFound):
+			return fmt.Sprintf("secret %q not found in Harbor Secrets", args.Key), true
+		default:
+			return fmt.Sprintf("failed to get secret: %v", err), true
+		}
+	}
+
+	if h.broker != nil {
+		h.broker.Publish(events.Event{
+			Type: "secrets.updated",
+		})
+	}
+
+	resp := map[string]string{
+		"key":   meta.Key,
+		"env":   meta.Env,
+		"value": val,
+	}
+	if meta.URL != "" {
+		resp["url"] = meta.URL
+	}
+	if meta.Username != "" {
+		resp["username"] = meta.Username
+	}
+	b, err := json.MarshalIndent(resp, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("failed to encode secret: %v", err), true
+	}
+	return string(b), false
+}
+
 func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
@@ -895,7 +999,7 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_upsert_tests",
-			Description: "Publish or update test cases in Harbor's Tests tab, split between Claude-verifiable checks (owner: agent) and manual QA checks (owner: user), tagged local (pre-PR) or post_deploy (staging/dev).",
+			Description: "Publish or update test cases in Harbor's Tests tab, split between Claude-verifiable checks (owner: agent — includes CLI/unit/API checks and Playwright/Chrome browser/login flows runnable with credentials/URLs from harbor_list_secrets / harbor_get_secret) and manual QA checks (owner: user — subjective visual QA, external 2FA/inboxes, or flows without stored credentials), tagged local (pre-PR) or post_deploy (staging/dev).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -951,6 +1055,27 @@ func toolDefinitions() []toolDefinition {
 						},
 					},
 				},
+			},
+		},
+		{
+			Name:        "harbor_list_secrets",
+			Description: "List metadata (key, env, optional url, optional username, description, allowMcp, lastUsed) for credentials stored in Harbor Secrets without returning password/secret values.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"env": map[string]any{"type": "string", "description": "Optional environment filter (e.g. dev3, dev1, staging)."},
+				},
+			},
+		},
+		{
+			Name:        "harbor_get_secret",
+			Description: "Retrieve a single credential value from Harbor Secrets by key (only returns secrets marked MCP On and records audit last-used info).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key": map[string]any{"type": "string", "description": "Secret key name (e.g. DEV3_TEST_PASSWORD)."},
+				},
+				"required": []string{"key"},
 			},
 		},
 	}

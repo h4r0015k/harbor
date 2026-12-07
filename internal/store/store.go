@@ -132,6 +132,13 @@ func New(dataPath string) (*Store, error) {
 	return st, nil
 }
 
+// DataDir returns the directory containing the Harbor state file, or "" for in-memory stores.
+func (s *Store) DataDir() string {
+	if s.dataPath == "" {
+		return ""
+	}
+	return filepath.Dir(s.dataPath)
+}
 
 func (s *Store) planHistoryDir() string {
 	if s.dataPath == "" {

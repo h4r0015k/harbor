@@ -1035,3 +1035,37 @@ type GlobalStats struct {
 	MergedToday     []GlobalPRSummary `json:"mergedToday"`
 	ReviewedToday   []GlobalPRSummary `json:"reviewedToday"`
 }
+
+type SecretEntry struct {
+	ID          string `json:"id"`
+	Key         string `json:"key"`
+	Env         string `json:"env"`
+	URL         string `json:"url,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Description string `json:"description,omitempty"`
+	AllowMCP    bool   `json:"allowMcp"`
+	HasValue    bool   `json:"hasValue"`
+	UpdatedAt   string `json:"updatedAt"`
+	LastUsedAt  string `json:"lastUsedAt,omitempty"`
+	LastUsedBy  string `json:"lastUsedBy,omitempty"`
+}
+
+type UpsertSecretInput struct {
+	Key         string `json:"key"`
+	Value       string `json:"value,omitempty"`
+	Env         string `json:"env"`
+	URL         string `json:"url,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Description string `json:"description,omitempty"`
+	AllowMCP    *bool  `json:"allowMcp,omitempty"`
+}
+
+type UpdateSecretInput struct {
+	Key         *string `json:"key,omitempty"`
+	Value       *string `json:"value,omitempty"`
+	Env         *string `json:"env,omitempty"`
+	URL         *string `json:"url,omitempty"`
+	Username    *string `json:"username,omitempty"`
+	Description *string `json:"description,omitempty"`
+	AllowMCP    *bool   `json:"allowMcp,omitempty"`
+}

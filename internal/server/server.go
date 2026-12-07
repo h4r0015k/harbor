@@ -17,6 +17,7 @@ import (
 	"harbor/internal/events"
 	"harbor/internal/github"
 	"harbor/internal/mcp"
+	"harbor/internal/secrets"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
 	"harbor/internal/watcher"
@@ -33,6 +34,7 @@ type bashSnapEntry struct {
 
 type Server struct {
 	store       *store.Store
+	vault       *secrets.Vault
 	broker      *events.Broker
 	term        *terminal.Manager
 	watcher     *watcher.Manager
@@ -56,8 +58,14 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 	if term == nil {
 		term = terminal.NewManager(terminal.Options{})
 	}
+	vault, err := secrets.NewVault(st.DataDir())
+	if err != nil {
+		log.Printf("warning: failed to initialize persistent secrets vault (%v); falling back to memory", err)
+		vault, _ = secrets.NewVault("")
+	}
 	s := &Server{
 		store:       st,
+		vault:       vault,
 		broker:      broker,
 		term:        term,
 		watcher:     watch,
@@ -70,6 +78,7 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 	}
 	s.mcpHandler = mcp.NewHandler(st, broker, watch, s.refreshAgentDiff)
 	s.mcpHandler.SetDeploymentsFetcher(s.fetchAgentDeploymentsForMCP)
+	s.mcpHandler.SetSecretsVault(vault)
 	s.registerRoutes()
 	return s
 }
@@ -81,6 +90,11 @@ func (s *Server) SetAuthToken(token string) {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/stats", s.handleGetStats)
+	s.mux.HandleFunc("GET /api/secrets", s.handleListSecrets)
+	s.mux.HandleFunc("POST /api/secrets", s.handleCreateSecret)
+	s.mux.HandleFunc("PATCH /api/secrets/{id}", s.handleUpdateSecret)
+	s.mux.HandleFunc("DELETE /api/secrets/{id}", s.handleDeleteSecret)
+	s.mux.HandleFunc("GET /api/secrets/{id}/reveal", s.handleRevealSecret)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.HandleFunc("GET /ws/agents/{id}/terminal", s.handleTerminalWS)
 

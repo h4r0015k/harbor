@@ -14,6 +14,7 @@ import (
 
 	"harbor/internal/events"
 	"harbor/internal/model"
+	"harbor/internal/secrets"
 	"harbor/internal/store"
 )
 
@@ -108,7 +109,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("notification status=%d, want 202", rec.Code)
 	}
 
-	// 3. tools/list -> 10 tools
+	// 3. tools/list -> 12 tools
 	rec = postRPC(t, mux, agent.ID, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -124,8 +125,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 10 {
-		t.Fatalf("len(tools) = %d, want 10", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 12 {
+		t.Fatalf("len(tools) = %d, want 12", len(listResp.Result.Tools))
 	}
 
 	// 4. harbor_report_changes on external repo file
@@ -525,5 +526,127 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	afterPR2Clear, err := st.GetIssues(agent.ID)
 	if err != nil || len(afterPR2Clear) != 1 || afterPR2Clear[0].PRNumber != 412 {
 		t.Fatalf("expected only PR #412 remaining after clearing PR #99, got %+v err=%v", afterPR2Clear, err)
+	}
+}
+
+func TestMCPSecretsTools(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	st, err := store.New("")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	ag, err := st.CreateAgent(model.CreateAgentInput{
+		Name:    "JUNO-3444",
+		Targets: []model.CreateTargetInput{{Name: "ws", Path: t.TempDir(), Kind: model.TargetKindFolder}},
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	vault, err := secrets.NewVault(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+	allowTrue, allowFalse := true, false
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:         "DEV3_TEST_PASSWORD",
+		Value:       "super-secret-value-123",
+		Env:         "dev3",
+		URL:         "https://app.dev3.acme.example/login",
+		Username:    "qa.user@acme.example",
+		Description: "QA user login",
+		AllowMCP:    &allowTrue,
+	}); err != nil {
+		t.Fatalf("Create enabled secret: %v", err)
+	}
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:      "PRIVATE_MANUAL_KEY",
+		Value:    "should-never-leak",
+		Env:      "staging",
+		AllowMCP: &allowFalse,
+	}); err != nil {
+		t.Fatalf("Create disabled secret: %v", err)
+	}
+
+	h := NewHandler(st, events.NewBroker(), nil, nil)
+	h.SetSecretsVault(vault)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/agents/{id}", h)
+
+	// List returns metadata + URL without any secret values.
+	listRec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "harbor_list_secrets",
+			"arguments": map[string]any{"env": "dev3"},
+		},
+	})
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("harbor_list_secrets status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	listBody := listRec.Body.String()
+	if strings.Contains(listBody, "super-secret-value-123") || strings.Contains(listBody, "should-never-leak") {
+		t.Fatalf("harbor_list_secrets leaked plaintext secret value: %s", listBody)
+	}
+	if !strings.Contains(listBody, "DEV3_TEST_PASSWORD") || !strings.Contains(listBody, "https://app.dev3.acme.example/login") || !strings.Contains(listBody, "qa.user@acme.example") {
+		t.Fatalf("harbor_list_secrets missing expected metadata: %s", listBody)
+	}
+
+	// Get returns enabled secret value + URL and records LastUsedBy.
+	getRec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "harbor_get_secret",
+			"arguments": map[string]any{"key": "DEV3_TEST_PASSWORD"},
+		},
+	})
+	var toolResp struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &toolResp); err != nil {
+		t.Fatalf("decode harbor_get_secret: %v", err)
+	}
+	if toolResp.Result.IsError || len(toolResp.Result.Content) == 0 {
+		t.Fatalf("unexpected harbor_get_secret result: %s", getRec.Body.String())
+	}
+	text := toolResp.Result.Content[0].Text
+	if !strings.Contains(text, "super-secret-value-123") || !strings.Contains(text, "https://app.dev3.acme.example/login") || !strings.Contains(text, "qa.user@acme.example") {
+		t.Fatalf("expected secret value, URL, and username in response, got %s", text)
+	}
+
+	entries := vault.List("dev3")
+	if len(entries) != 1 || entries[0].LastUsedBy != "JUNO-3444" || entries[0].LastUsedAt == "" {
+		t.Fatalf("expected LastUsedBy=JUNO-3444, got %+v", entries)
+	}
+
+	// Disabled secret must be denied cleanly.
+	deniedRec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "harbor_get_secret",
+			"arguments": map[string]any{"key": "PRIVATE_MANUAL_KEY"},
+		},
+	})
+	var deniedResp struct {
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(deniedRec.Body.Bytes(), &deniedResp); err != nil {
+		t.Fatalf("decode denied response: %v", err)
+	}
+	if !deniedResp.Result.IsError {
+		t.Fatalf("expected isError=true for MCP-disabled secret, got %s", deniedRec.Body.String())
 	}
 }

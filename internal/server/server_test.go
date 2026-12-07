@@ -1711,3 +1711,120 @@ func TestGlobalStatsEndpoint(t *testing.T) {
 		t.Fatalf("expected cache bypass on refresh=1 (calls=2), got status=%d calls=%d", rec3.Code, calls)
 	}
 }
+
+func TestSecretsEndpointsAndMCP(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	dataPath := filepath.Join(t.TempDir(), "state.json")
+	srv, st := newTestServer(t, dataPath)
+
+	ag, err := st.CreateAgent(model.CreateAgentInput{
+		Name: "qa-agent",
+		Targets: []model.CreateTargetInput{
+			{Name: "repo", Path: t.TempDir(), Kind: model.TargetKindFolder},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// 1. POST /api/secrets creates encrypted entry with URL & Username.
+	createRec := doJSON(t, srv, http.MethodPost, "/api/secrets", map[string]any{
+		"key":         "dev3_admin_token",
+		"value":       "tok-987654",
+		"env":         "dev3",
+		"url":         "https://admin.dev3.example",
+		"username":    "admin@dev3.example",
+		"description": "Dev3 admin bearer token",
+		"allowMcp":    true,
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/secrets = %d, body = %s", createRec.Code, createRec.Body.String())
+	}
+	if cc := createRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cc)
+	}
+	var created model.SecretEntry
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created secret: %v", err)
+	}
+	if created.Key != "DEV3_ADMIN_TOKEN" || created.URL != "https://admin.dev3.example" || created.Username != "admin@dev3.example" || !created.AllowMCP {
+		t.Fatalf("unexpected created secret: %+v", created)
+	}
+
+	// Duplicate key returns 409 Conflict.
+	dupRec := doJSON(t, srv, http.MethodPost, "/api/secrets", map[string]any{
+		"key":   "DEV3_ADMIN_TOKEN",
+		"value": "other",
+	})
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("duplicate POST /api/secrets = %d, want 409", dupRec.Code)
+	}
+
+	// 2. GET /api/secrets lists metadata without plaintext value.
+	listRec := doJSON(t, srv, http.MethodGet, "/api/secrets", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/secrets = %d, body = %s", listRec.Code, listRec.Body.String())
+	}
+	if strings.Contains(listRec.Body.String(), "tok-987654") {
+		t.Fatalf("GET /api/secrets leaked secret value: %s", listRec.Body.String())
+	}
+	var listBody struct {
+		Secrets    []model.SecretEntry `json:"secrets"`
+		KeyBackend string              `json:"keyBackend"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listBody); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if listBody.KeyBackend != "keyfile" || len(listBody.Secrets) != 1 {
+		t.Fatalf("unexpected list response: %+v", listBody)
+	}
+
+	// 3. GET /api/secrets/{id}/reveal returns value with Cache-Control: no-store.
+	revealRec := doJSON(t, srv, http.MethodGet, "/api/secrets/"+created.ID+"/reveal", nil)
+	if revealRec.Code != http.StatusOK || revealRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("reveal status=%d cc=%q body=%s", revealRec.Code, revealRec.Header().Get("Cache-Control"), revealRec.Body.String())
+	}
+	var revealBody struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(revealRec.Body.Bytes(), &revealBody); err != nil || revealBody.Value != "tok-987654" {
+		t.Fatalf("reveal value = %q err=%v", revealBody.Value, err)
+	}
+
+	// 4. MCP harbor_get_secret succeeds and records LastUsedBy.
+	mcpRec := doJSON(t, srv, http.MethodPost, "/mcp/agents/"+ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "harbor_get_secret",
+			"arguments": map[string]any{"key": "DEV3_ADMIN_TOKEN"},
+		},
+	})
+	if mcpRec.Code != http.StatusOK || !strings.Contains(mcpRec.Body.String(), "tok-987654") {
+		t.Fatalf("MCP harbor_get_secret = %d body=%s", mcpRec.Code, mcpRec.Body.String())
+	}
+
+	// 5. PATCH toggles allowMcp off and preserves value.
+	patchRec := doJSON(t, srv, http.MethodPatch, "/api/secrets/"+created.ID, map[string]any{
+		"allowMcp": false,
+		"url":      "https://admin2.dev3.example",
+		"username": "admin2@dev3.example",
+	})
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/secrets = %d body=%s", patchRec.Code, patchRec.Body.String())
+	}
+	var patched model.SecretEntry
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("unmarshal patched: %v", err)
+	}
+	if patched.AllowMCP || patched.URL != "https://admin2.dev3.example" || patched.Username != "admin2@dev3.example" || patched.LastUsedBy != "qa-agent" {
+		t.Fatalf("unexpected patched secret: %+v", patched)
+	}
+
+	// 6. DELETE removes entry.
+	delRec := doJSON(t, srv, http.MethodDelete, "/api/secrets/"+created.ID, nil)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/secrets = %d", delRec.Code)
+	}
+}
