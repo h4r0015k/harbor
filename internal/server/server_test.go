@@ -19,6 +19,7 @@ import (
 
 	"harbor/internal/events"
 	"harbor/internal/git"
+	"harbor/internal/github"
 	"harbor/internal/model"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
@@ -1636,5 +1637,77 @@ func TestUserDismissedIssuesStayDismissedAcrossReopenAndUpsert(t *testing.T) {
 	}
 	if reopened.Status != model.IssueStatusOpen || reopened.Resolution != "" {
 		t.Fatalf("expected reopened open issue with empty resolution, got %+v", reopened)
+	}
+}
+
+func TestGlobalStatsEndpoint(t *testing.T) {
+	srv, st := newTestServer(t, "")
+
+	ag, err := st.CreateAgent(model.CreateAgentInput{
+		Name: "auth-refresh",
+		Targets: []model.CreateTargetInput{
+			{Name: "api-server", Path: t.TempDir(), Kind: model.TargetKindRepo, Branch: "feat/auth"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	st.RecordActivity(store.ActivityPlanApproved, ag.ID)
+	st.RecordActivity(store.ActivityTestPassed, ag.ID)
+
+	calls := 0
+	srv.statsFetcher = func(_ context.Context, _ time.Time) (github.GlobalStatsResult, error) {
+		calls++
+		return github.GlobalStatsResult{
+			ViewerLogin:        "h4r0015k",
+			OpenedToday:        calls,
+			MergedTodayCount:   2,
+			ReviewedTodayCount: 1,
+			OpenPRs: []model.GlobalPRSummary{
+				{
+					Repo:       "acme/api-server",
+					Number:     412,
+					Title:      "Refresh flow",
+					URL:        "https://github.com/acme/api-server/pull/412",
+					State:      "open",
+					HeadBranch: "feat/auth",
+					Author:     "h4r0015k",
+				},
+			},
+			ReviewRequested: []model.GlobalPRSummary{},
+			MergedToday:     []model.GlobalPRSummary{},
+			ReviewedToday:   []model.GlobalPRSummary{},
+		}, nil
+	}
+
+	// First request hits statsFetcher and links PR #412 to auth-refresh agent.
+	rec := doJSON(t, srv, http.MethodGet, "/api/stats", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/stats = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var stats model.GlobalStats
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("unmarshal stats: %v", err)
+	}
+	if calls != 1 || stats.ViewerLogin != "h4r0015k" || stats.Today.PRsOpened != 1 {
+		t.Fatalf("unexpected stats on first fetch: %+v calls=%d", stats, calls)
+	}
+	if stats.Today.SessionsStarted != 1 || stats.Today.PlansApproved != 1 || stats.Today.TestsPassed != 1 {
+		t.Fatalf("unexpected Harbor Today counts: %+v", stats.Today)
+	}
+	if len(stats.OpenPRs) != 1 || stats.OpenPRs[0].LinkedAgentID != ag.ID || stats.OpenPRs[0].LinkedAgentName != "auth-refresh" {
+		t.Fatalf("expected PR linked to agent %q, got %+v", ag.ID, stats.OpenPRs)
+	}
+
+	// Second request within TTL uses cache (calls stays 1).
+	rec2 := doJSON(t, srv, http.MethodGet, "/api/stats", nil)
+	if rec2.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("expected cached response (calls=1), got status=%d calls=%d", rec2.Code, calls)
+	}
+
+	// ?refresh=1 bypasses cache (calls increments to 2).
+	rec3 := doJSON(t, srv, http.MethodGet, "/api/stats?refresh=1", nil)
+	if rec3.Code != http.StatusOK || calls != 2 {
+		t.Fatalf("expected cache bypass on refresh=1 (calls=2), got status=%d calls=%d", rec3.Code, calls)
 	}
 }

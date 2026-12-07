@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"harbor/internal/events"
+	"harbor/internal/github"
 	"harbor/internal/mcp"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
@@ -39,9 +41,12 @@ type Server struct {
 	bashSnaps   map[string]bashSnapEntry
 	deployMu    sync.Mutex
 	deployCache map[string]deployCacheEntry
-	prMu        sync.Mutex
-	prCache     map[string]prCacheEntry
-	deployAPI   deployClient
+	prMu         sync.Mutex
+	prCache      map[string]prCacheEntry
+	statsMu      sync.Mutex
+	statsCache   statsCacheEntry
+	statsFetcher func(ctx context.Context, now time.Time) (github.GlobalStatsResult, error)
+	deployAPI    deployClient
 	uiFS        fs.FS
 	authToken   string
 	mux         *http.ServeMux
@@ -57,9 +62,10 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 		term:        term,
 		watcher:     watch,
 		bashSnaps:   make(map[string]bashSnapEntry),
-		deployCache: make(map[string]deployCacheEntry),
-		prCache:     make(map[string]prCacheEntry),
-		deployAPI:   defaultDeployClient{},
+		deployCache:  make(map[string]deployCacheEntry),
+		prCache:      make(map[string]prCacheEntry),
+		statsFetcher: github.FetchGlobalStats,
+		deployAPI:    defaultDeployClient{},
 		mux:         http.NewServeMux(),
 	}
 	s.mcpHandler = mcp.NewHandler(st, broker, watch, s.refreshAgentDiff)
@@ -74,6 +80,7 @@ func (s *Server) SetAuthToken(token string) {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/stats", s.handleGetStats)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.HandleFunc("GET /ws/agents/{id}/terminal", s.handleTerminalWS)
 

@@ -44,9 +44,11 @@ type diskSnapshot struct {
 }
 
 type Store struct {
-	mu       sync.RWMutex
-	dataPath string
-	snap     snapshot
+	mu         sync.RWMutex
+	dataPath   string
+	snap       snapshot
+	activityMu sync.Mutex
+	activities []activityEvent
 }
 
 func New(dataPath string) (*Store, error) {
@@ -125,9 +127,11 @@ func New(dataPath string) (*Store, error) {
 	if loaded.Tests != nil {
 		st.snap.Tests = loaded.Tests
 	}
+	st.loadActivities()
 
 	return st, nil
 }
+
 
 func (s *Store) planHistoryDir() string {
 	if s.dataPath == "" {
@@ -353,6 +357,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 	if err := s.saveLocked(); err != nil {
 		return model.Agent{}, err
 	}
+	s.RecordActivity(ActivitySessionStarted, agent.ID)
 	return cloneAgent(agent), nil
 }
 
@@ -781,6 +786,7 @@ func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPla
 	}
 
 	stored := clonePlan(plan)
+	prevApproved := existing != nil && existing.Status == model.PlanStatusApproved
 	s.snap.Plans[agentID] = &stored
 
 	if plan.Status == model.PlanStatusDraft {
@@ -794,6 +800,9 @@ func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPla
 
 	if err := s.saveLocked(); err != nil {
 		return model.AgentPlan{}, err
+	}
+	if plan.Status == model.PlanStatusApproved && !prevApproved {
+		s.RecordActivity(ActivityPlanApproved, agentID)
 	}
 	return clonePlan(stored), nil
 }
@@ -1489,6 +1498,7 @@ func (s *Store) UpdateTestsBatch(agentID string, updates []model.TestUpdateInput
 
 	tests := s.snap.Tests[agentID]
 	matchedCount := 0
+	newlyPassed := 0
 	for _, u := range updates {
 		status := model.TestStatus(strings.ToLower(strings.TrimSpace(string(u.Status))))
 		matchIdx := -1
@@ -1521,6 +1531,9 @@ func (s *Store) UpdateTestsBatch(agentID string, updates []model.TestUpdateInput
 		if matchIdx == -1 {
 			continue
 		}
+		if status == model.TestStatusPassed && tests[matchIdx].Status != model.TestStatusPassed {
+			newlyPassed++
+		}
 		tests[matchIdx].Status = status
 		if u.Evidence != nil {
 			tests[matchIdx].Evidence = strings.TrimSpace(*u.Evidence)
@@ -1535,6 +1548,9 @@ func (s *Store) UpdateTestsBatch(agentID string, updates []model.TestUpdateInput
 
 	if err := s.saveLocked(); err != nil {
 		return nil, 0, err
+	}
+	for i := 0; i < newlyPassed; i++ {
+		s.RecordActivity(ActivityTestPassed, agentID)
 	}
 	return cloneTests(tests), matchedCount, nil
 }

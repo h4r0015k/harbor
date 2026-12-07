@@ -975,3 +975,63 @@ type DispatchDeploymentInput struct {
 	Inputs       map[string]string `json:"inputs,omitempty"`
 	Description  string            `json:"description,omitempty"`
 }
+
+type GlobalPRSummary struct {
+	Repo              string   `json:"repo"`
+	Number            int      `json:"number"`
+	Title             string   `json:"title"`
+	URL               string   `json:"url"`
+	State             string   `json:"state"`
+	HeadBranch        string   `json:"headBranch"`
+	Author            string   `json:"author"`
+	ReviewDecision    string   `json:"reviewDecision,omitempty"`
+	Approvals         []string `json:"approvals,omitempty"`
+	ChecksState       string   `json:"checksState"`
+	UnresolvedThreads int      `json:"unresolvedThreads"`
+	Additions         int      `json:"additions"`
+	Deletions         int      `json:"deletions"`
+	UpdatedAt         string   `json:"updatedAt"`
+	CreatedAt         string   `json:"createdAt,omitempty"`
+	MergedAt          string   `json:"mergedAt,omitempty"`
+	LinkedAgentID     string   `json:"linkedAgentId,omitempty"`
+	LinkedAgentName   string   `json:"linkedAgentName,omitempty"`
+}
+
+type TodayStats struct {
+	Date             string `json:"date"`
+	PRsOpened        int    `json:"prsOpened"`
+	PRsMerged        int    `json:"prsMerged"`
+	PRsReviewed      int    `json:"prsReviewed"`
+	PlansApproved    int    `json:"plansApproved"`
+	TestsPassed      int    `json:"testsPassed"`
+	CommentsPosted   int    `json:"commentsPosted"`
+	DeploysTriggered int    `json:"deploysTriggered"`
+	SessionsStarted  int    `json:"sessionsStarted"`
+}
+
+type WorkspaceStats struct {
+	ActiveSessions         int `json:"activeSessions"`
+	WorkingSessions        int `json:"workingSessions"`
+	NeedsAttention         int `json:"needsAttention"`
+	IdleSessions           int `json:"idleSessions"`
+	ArchivedSessions       int `json:"archivedSessions"`
+	TotalAdditions         int `json:"totalAdditions"`
+	TotalDeletions         int `json:"totalDeletions"`
+	TotalFilesChanged      int `json:"totalFilesChanged"`
+	PendingPlans           int `json:"pendingPlans"`
+	OpenIssues             int `json:"openIssues"`
+	PendingTests           int `json:"pendingTests"`
+	PendingPostDeployTests int `json:"pendingPostDeployTests"`
+}
+
+type GlobalStats struct {
+	ViewerLogin     string            `json:"viewerLogin"`
+	GeneratedAt     string            `json:"generatedAt"`
+	GitHubError     string            `json:"githubError,omitempty"`
+	Today           TodayStats        `json:"today"`
+	Workspace       WorkspaceStats    `json:"workspace"`
+	OpenPRs         []GlobalPRSummary `json:"openPRs"`
+	ReviewRequested []GlobalPRSummary `json:"reviewRequested"`
+	MergedToday     []GlobalPRSummary `json:"mergedToday"`
+	ReviewedToday   []GlobalPRSummary `json:"reviewedToday"`
+}

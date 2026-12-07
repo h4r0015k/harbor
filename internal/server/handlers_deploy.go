@@ -16,6 +16,7 @@ import (
 	"harbor/internal/git"
 	"harbor/internal/github"
 	"harbor/internal/model"
+	"harbor/internal/store"
 )
 
 const (
@@ -338,6 +339,7 @@ func (s *Server) handleDispatchDeployment(w http.ResponseWriter, r *http.Request
 			return
 		}
 		s.invalidateDeployCache(id)
+		s.store.RecordActivity(store.ActivityDeployTriggered, id)
 		writeJSON(w, http.StatusOK, run)
 		return
 	}
@@ -351,6 +353,7 @@ func (s *Server) handleDispatchDeployment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.invalidateDeployCache(id)
+	s.store.RecordActivity(store.ActivityDeployTriggered, id)
 
 	envName := in.Environment
 	if envName == "" && in.Inputs != nil {

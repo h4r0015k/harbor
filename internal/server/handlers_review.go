@@ -19,6 +19,7 @@ import (
 	"harbor/internal/git"
 	"harbor/internal/github"
 	"harbor/internal/model"
+	"harbor/internal/store"
 )
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -528,6 +529,7 @@ func (s *Server) handlePostIssueGitHubComment(w http.ResponseWriter, r *http.Req
 		writeStoreError(w, err)
 		return
 	}
+	s.store.RecordActivity(store.ActivityCommentPosted, id)
 	updated := target
 	for _, iss := range all {
 		if iss.ID == issueID {
@@ -661,6 +663,7 @@ func (s *Server) handlePostIssuesGitHubReview(w http.ResponseWriter, r *http.Req
 		writeStoreError(w, err)
 		return
 	}
+	s.store.RecordActivity(store.ActivityCommentPosted, id)
 	s.broker.Publish(events.Event{
 		Type:    "issues.updated",
 		AgentID: id,
