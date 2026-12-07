@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"harbor/internal/events"
@@ -22,6 +28,7 @@ import (
 const (
 	protocolVersionDefault = "2025-03-26"
 	maxMCPBodyBytes        = 2 << 20
+	maxRunOutputBytes      = 64 << 10
 	harborMCPInstructions  = `Harbor session MCP server. Harbor system instructions are already provided via --append-system-prompt; if any Harbor MCP tool is deferred, load it via ToolSearch first (e.g. "select:mcp__harbor__harbor_submit_plan").`
 )
 
@@ -201,6 +208,8 @@ func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessa
 		return h.toolListSecrets(rawArgs)
 	case "harbor_get_secret":
 		return h.toolGetSecret(agent, rawArgs)
+	case "harbor_run_with_secrets":
+		return h.toolRunWithSecrets(agent, rawArgs)
 	case "harbor_set_status":
 		return h.toolSetStatus(agent, rawArgs)
 	default:
@@ -280,10 +289,42 @@ func (h *Handler) toolReportChanges(agent model.Agent, rawArgs json.RawMessage) 
 	return msg, false
 }
 
+func (h *Handler) redact(s string) string {
+	if h.vault == nil || s == "" {
+		return s
+	}
+	return h.vault.Redact(s)
+}
+
 func (h *Handler) toolSubmitPlan(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	plan, err := model.DecodeAgentPlan(rawArgs)
 	if err != nil {
 		return fmt.Sprintf("invalid plan arguments: %v", err), true
+	}
+
+	plan.Title = h.redact(plan.Title)
+	plan.Summary = h.redact(plan.Summary)
+	for i := range plan.Steps {
+		plan.Steps[i].Title = h.redact(plan.Steps[i].Title)
+		plan.Steps[i].Detail = h.redact(plan.Steps[i].Detail)
+	}
+	for i := range plan.Questions {
+		plan.Questions[i] = h.redact(plan.Questions[i])
+	}
+	for i := range plan.DecisionOptions {
+		plan.DecisionOptions[i].Question = h.redact(plan.DecisionOptions[i].Question)
+		plan.DecisionOptions[i].Recommended = h.redact(plan.DecisionOptions[i].Recommended)
+		for j := range plan.DecisionOptions[i].Options {
+			plan.DecisionOptions[i].Options[j] = h.redact(plan.DecisionOptions[i].Options[j])
+		}
+	}
+	for i := range plan.Risks {
+		plan.Risks[i] = h.redact(plan.Risks[i])
+	}
+	for i := range plan.Verification {
+		plan.Verification[i].Label = h.redact(plan.Verification[i].Label)
+		plan.Verification[i].Command = h.redact(plan.Verification[i].Command)
+		plan.Verification[i].Note = h.redact(plan.Verification[i].Note)
 	}
 
 	saved, err := h.store.UpsertPlan(agent.ID, plan)
@@ -351,6 +392,9 @@ func (h *Handler) toolUpdateVerification(agent model.Agent, rawArgs json.RawMess
 	}
 	if len(updates) == 0 {
 		return "provide either updates array or status with id/label", true
+	}
+	for i := range updates {
+		updates[i].Note = h.redact(updates[i].Note)
 	}
 
 	saved, matched, err := h.store.UpdatePlanVerificationBatch(agent.ID, updates)
@@ -482,6 +526,12 @@ func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (s
 	}
 
 	issues := model.ApplyPRContextToIssues(args.PR, args.Issues)
+	for i := range issues {
+		issues[i].Title = h.redact(issues[i].Title)
+		issues[i].Detail = h.redact(issues[i].Detail)
+		issues[i].Suggestion = h.redact(issues[i].Suggestion)
+		issues[i].Resolution = h.redact(issues[i].Resolution)
+	}
 	saved, err := h.store.UpsertIssuesScoped(agent.ID, issues, args.PR, args.ReplaceAll)
 	if err != nil {
 		return fmt.Sprintf("failed to raise issues: %v", err), true
@@ -537,6 +587,9 @@ func (h *Handler) toolUpdateIssue(agent model.Agent, rawArgs json.RawMessage) (s
 	if len(updates) == 0 {
 		return "provide either updates array or status with issueId/filePath/title", true
 	}
+	for i := range updates {
+		updates[i].Resolution = h.redact(updates[i].Resolution)
+	}
 
 	saved, matched, skippedUserDismissed, err := h.store.UpdateIssuesBatchOpts(agent.ID, updates, true)
 	if err != nil {
@@ -571,6 +624,16 @@ func (h *Handler) toolUpsertTests(agent model.Agent, rawArgs json.RawMessage) (s
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return fmt.Sprintf("invalid tests arguments: %v", err), true
+	}
+
+	for i := range args.Tests {
+		args.Tests[i].Title = h.redact(args.Tests[i].Title)
+		args.Tests[i].Expected = h.redact(args.Tests[i].Expected)
+		args.Tests[i].Command = h.redact(args.Tests[i].Command)
+		args.Tests[i].Evidence = h.redact(args.Tests[i].Evidence)
+		for j := range args.Tests[i].Steps {
+			args.Tests[i].Steps[j] = h.redact(args.Tests[i].Steps[j])
+		}
 	}
 
 	saved, err := h.store.UpsertTests(agent.ID, args.Tests, args.Replace)
@@ -626,6 +689,12 @@ func (h *Handler) toolUpdateTest(agent model.Agent, rawArgs json.RawMessage) (st
 	if len(updates) == 0 {
 		return "provide either updates array or status with testId/title", true
 	}
+	for i := range updates {
+		if updates[i].Evidence != nil {
+			redacted := h.redact(*updates[i].Evidence)
+			updates[i].Evidence = &redacted
+		}
+	}
 
 	saved, matched, err := h.store.UpdateTestsBatch(agent.ID, updates)
 	if err != nil {
@@ -668,7 +737,7 @@ func (h *Handler) toolSetStatus(agent model.Agent, rawArgs json.RawMessage) (str
 	if args.Status != "" {
 		update.Status = &args.Status
 	}
-	if detail := strings.TrimSpace(args.Detail); detail != "" {
+	if detail := h.redact(strings.TrimSpace(args.Detail)); detail != "" {
 		update.StatusDetail = &detail
 	}
 	if update.Status == nil && update.StatusDetail == nil {
@@ -764,9 +833,10 @@ func (h *Handler) toolGetSecret(agent model.Agent, rawArgs json.RawMessage) (str
 	}
 
 	resp := map[string]string{
-		"key":   meta.Key,
-		"env":   meta.Env,
-		"value": val,
+		"key":     meta.Key,
+		"env":     meta.Env,
+		"value":   val,
+		"warning": "Do not echo, print, or quote this secret value in terminal output, chat replies, test evidence, or comments; refer to it only by key name. Prefer harbor_run_with_secrets for shell/curl commands.",
 	}
 	if meta.URL != "" {
 		resp["url"] = meta.URL
@@ -779,6 +849,203 @@ func (h *Handler) toolGetSecret(agent model.Agent, rawArgs json.RawMessage) (str
 		return fmt.Sprintf("failed to encode secret: %v", err), true
 	}
 	return string(b), false
+}
+
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.limit <= 0 {
+		return len(p), nil
+	}
+	remain := c.limit - c.buf.Len()
+	if remain > 0 {
+		if len(p) <= remain {
+			_, _ = c.buf.Write(p)
+		} else {
+			_, _ = c.buf.Write(p[:remain])
+			c.truncated = true
+		}
+	} else {
+		c.truncated = true
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	s := c.buf.String()
+	if c.truncated {
+		s += "\n... (output truncated)"
+	}
+	return s
+}
+
+func scrubInjectedOutput(text string, vault *secrets.Vault, envVars map[string]string, entries []model.SecretEntry) string {
+	out := vault.Redact(text)
+	type pair struct {
+		key string
+		val string
+	}
+	pairs := make([]pair, 0, len(entries))
+	for _, entry := range entries {
+		val := envVars[entry.Key]
+		if len(val) < 4 {
+			continue
+		}
+		lower := strings.ToLower(val)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			continue
+		}
+		pairs = append(pairs, pair{key: entry.Key, val: val})
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if len(pairs[i].val) != len(pairs[j].val) {
+			return len(pairs[i].val) > len(pairs[j].val)
+		}
+		return pairs[i].key < pairs[j].key
+	})
+	for _, p := range pairs {
+		if strings.Contains(out, p.val) {
+			out = strings.ReplaceAll(out, p.val, "[REDACTED:"+p.key+"]")
+		}
+	}
+	return out
+}
+
+func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	if h.vault == nil {
+		return "secrets vault is unavailable", true
+	}
+	var args struct {
+		SecretKeys     []string `json:"secretKeys"`
+		Command        string   `json:"command"`
+		Cwd            string   `json:"cwd"`
+		TimeoutSeconds int      `json:"timeoutSeconds"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid arguments: %v", err), true
+	}
+	command := strings.TrimSpace(args.Command)
+	if command == "" {
+		return "command is required", true
+	}
+
+	cwd := model.ExpandHome(strings.TrimSpace(args.Cwd))
+	if cwd == "" {
+		cwd = agent.Cwd
+	} else if !filepath.IsAbs(cwd) && agent.Cwd != "" {
+		cwd = filepath.Join(agent.Cwd, cwd)
+	}
+	if cwd != "" {
+		info, err := os.Stat(cwd)
+		if err != nil || !info.IsDir() {
+			return fmt.Sprintf("invalid working directory %q", cwd), true
+		}
+	}
+
+	envVars, entries, err := h.vault.ResolveForMCP(args.SecretKeys, agent.Name)
+	if err != nil {
+		switch {
+		case errors.Is(err, secrets.ErrMCPDenied):
+			keyName := ""
+			if len(entries) > 0 {
+				keyName = entries[0].Key
+			}
+			return fmt.Sprintf("MCP access is disabled for %s; enable 'MCP On' in Harbor Secrets to share it.", keyName), true
+		case errors.Is(err, secrets.ErrNotFound):
+			return fmt.Sprintf("%v in Harbor Secrets", err), true
+		default:
+			return fmt.Sprintf("failed to resolve secrets: %v", err), true
+		}
+	}
+
+	if h.broker != nil {
+		h.broker.Publish(events.Event{
+			Type: "secrets.updated",
+		})
+	}
+
+	timeoutSec := args.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = 30
+	} else if timeoutSec > 120 {
+		timeoutSec = 120
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	if cwd != "" {
+		cmd.Dir = cwd
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
+
+	rawEnv := os.Environ()
+	envList := make([]string, 0, len(rawEnv)+len(envVars))
+	for _, kv := range rawEnv {
+		if key, _, ok := strings.Cut(kv, "="); ok {
+			if _, override := envVars[key]; override {
+				continue
+			}
+		}
+		envList = append(envList, kv)
+	}
+	envKeys := make([]string, 0, len(envVars))
+	for k := range envVars {
+		envKeys = append(envKeys, k)
+	}
+	sort.Strings(envKeys)
+	for _, k := range envKeys {
+		envList = append(envList, k+"="+envVars[k])
+	}
+	cmd.Env = envList
+
+	stdoutBuf := &cappedBuffer{limit: maxRunOutputBytes}
+	stderrBuf := &cappedBuffer{limit: maxRunOutputBytes}
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	runErr := cmd.Run()
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	exitCode := 0
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else if timedOut {
+			exitCode = 124
+		} else {
+			return fmt.Sprintf("failed to execute command: %v", runErr), true
+		}
+	}
+
+	injectedKeys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		injectedKeys = append(injectedKeys, entry.Key)
+	}
+
+	outPayload, err := json.MarshalIndent(map[string]any{
+		"exitCode":     exitCode,
+		"timedOut":     timedOut,
+		"stdout":       scrubInjectedOutput(stdoutBuf.String(), h.vault, envVars, entries),
+		"stderr":       scrubInjectedOutput(stderrBuf.String(), h.vault, envVars, entries),
+		"injectedKeys": injectedKeys,
+	}, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("failed to encode command output: %v", err), true
+	}
+	return string(outPayload), false
 }
 
 func toolDefinitions() []toolDefinition {
@@ -1069,13 +1336,31 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_get_secret",
-			Description: "Retrieve a single credential value from Harbor Secrets by key (only returns secrets marked MCP On and records audit last-used info).",
+			Description: "Retrieve a single credential value from Harbor Secrets by key when non-shell tools (e.g. Playwright/browser) require it (only returns secrets marked MCP On and records audit last-used info). Never echo or quote secret values; prefer harbor_run_with_secrets for shell/curl commands.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"key": map[string]any{"type": "string", "description": "Secret key name (e.g. DEV3_TEST_PASSWORD)."},
 				},
 				"required": []string{"key"},
+			},
+		},
+		{
+			Name:        "harbor_run_with_secrets",
+			Description: "Run a shell command with MCP-enabled Harbor Secrets injected as subprocess environment variables ($KEY, plus $KEY_USERNAME and $KEY_URL when set) so raw passwords/tokens never enter chat or terminal output. Any leaked secret values in stdout/stderr are redacted.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"secretKeys": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Vault secret keys to inject as environment variables (e.g. [\"DEV3_ADMIN_NIKHIL\"]).",
+					},
+					"command":        map[string]any{"type": "string", "description": "Shell command referencing injected env vars (e.g. curl using $KEY)."},
+					"cwd":            map[string]any{"type": "string", "description": "Optional working directory (defaults to session cwd)."},
+					"timeoutSeconds": map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 30, max 120)."},
+				},
+				"required": []string{"secretKeys", "command"},
 			},
 		},
 	}

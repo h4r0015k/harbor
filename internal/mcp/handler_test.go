@@ -109,7 +109,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("notification status=%d, want 202", rec.Code)
 	}
 
-	// 3. tools/list -> 12 tools
+	// 3. tools/list -> 13 tools
 	rec = postRPC(t, mux, agent.ID, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -125,8 +125,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 12 {
-		t.Fatalf("len(tools) = %d, want 12", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 13 {
+		t.Fatalf("len(tools) = %d, want 13", len(listResp.Result.Tools))
 	}
 
 	// 4. harbor_report_changes on external repo file
@@ -622,6 +622,9 @@ func TestMCPSecretsTools(t *testing.T) {
 	if !strings.Contains(text, "super-secret-value-123") || !strings.Contains(text, "https://app.dev3.acme.example/login") || !strings.Contains(text, "qa.user@acme.example") {
 		t.Fatalf("expected secret value, URL, and username in response, got %s", text)
 	}
+	if !strings.Contains(text, "Do not echo, print, or quote") {
+		t.Fatalf("expected non-echo warning in harbor_get_secret response, got %s", text)
+	}
 
 	entries := vault.List("dev3")
 	if len(entries) != 1 || entries[0].LastUsedBy != "JUNO-3444" || entries[0].LastUsedAt == "" {
@@ -648,5 +651,106 @@ func TestMCPSecretsTools(t *testing.T) {
 	}
 	if !deniedResp.Result.IsError {
 		t.Fatalf("expected isError=true for MCP-disabled secret, got %s", deniedRec.Body.String())
+	}
+
+	// harbor_run_with_secrets injects env vars ($KEY, $KEY_USERNAME, $KEY_URL) overriding stale env and redacts leaked stdout/stderr.
+	t.Setenv("DEV3_TEST_PASSWORD", "stale-inherited-value")
+	runRec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_run_with_secrets",
+			"arguments": map[string]any{
+				"secretKeys": []string{"DEV3_TEST_PASSWORD"},
+				"command":    `printf "user=%s url=%s pass=%s\n" "$DEV3_TEST_PASSWORD_USERNAME" "$DEV3_TEST_PASSWORD_URL" "$DEV3_TEST_PASSWORD"; printf "err=%s\n" "$DEV3_TEST_PASSWORD" >&2`,
+			},
+		},
+	})
+	if err := json.Unmarshal(runRec.Body.Bytes(), &toolResp); err != nil {
+		t.Fatalf("decode harbor_run_with_secrets: %v", err)
+	}
+	if toolResp.Result.IsError || len(toolResp.Result.Content) == 0 {
+		t.Fatalf("unexpected harbor_run_with_secrets result: %s", runRec.Body.String())
+	}
+	runText := toolResp.Result.Content[0].Text
+	if strings.Contains(runText, "super-secret-value-123") || strings.Contains(runText, "stale-inherited-value") {
+		t.Fatalf("harbor_run_with_secrets leaked secret value or used stale env in output: %s", runText)
+	}
+	if !strings.Contains(runText, "[REDACTED:DEV3_TEST_PASSWORD]") || !strings.Contains(runText, "qa.user@acme.example") || !strings.Contains(runText, "https://app.dev3.acme.example/login") {
+		t.Fatalf("harbor_run_with_secrets missing redacted marker or metadata: %s", runText)
+	}
+
+	// harbor_run_with_secrets refuses disabled secrets without running command.
+	deniedRunRec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_run_with_secrets",
+			"arguments": map[string]any{
+				"secretKeys": []string{"DEV3_TEST_PASSWORD", "PRIVATE_MANUAL_KEY"},
+				"command":    "echo should-not-run",
+			},
+		},
+	})
+	if err := json.Unmarshal(deniedRunRec.Body.Bytes(), &deniedResp); err != nil {
+		t.Fatalf("decode denied run response: %v", err)
+	}
+	if !deniedResp.Result.IsError {
+		t.Fatalf("expected isError=true for disabled secret in harbor_run_with_secrets, got %s", deniedRunRec.Body.String())
+	}
+
+	// MCP writes (issues & tests) scrub secret values before storing.
+	_ = postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_raise_issues",
+			"arguments": map[string]any{
+				"issues": []map[string]any{
+					{
+						"id":       "iss-sec-1",
+						"filePath": "auth.go",
+						"severity": "low",
+						"title":    "Note about super-secret-value-123",
+						"detail":   "password was super-secret-value-123",
+					},
+				},
+			},
+		},
+	})
+	savedIssues, err := st.GetIssues(ag.ID)
+	if err != nil || len(savedIssues) != 1 {
+		t.Fatalf("GetIssues = %+v err=%v", savedIssues, err)
+	}
+	if strings.Contains(savedIssues[0].Title, "super-secret-value-123") || !strings.Contains(savedIssues[0].Detail, "[REDACTED:DEV3_TEST_PASSWORD]") {
+		t.Fatalf("expected issue text to be redacted, got %+v", savedIssues[0])
+	}
+
+	_ = postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_upsert_tests",
+			"arguments": map[string]any{
+				"tests": []map[string]any{
+					{
+						"id":       "tc-sec-1",
+						"title":    "Login test",
+						"evidence": "logged in with super-secret-value-123",
+					},
+				},
+			},
+		},
+	})
+	savedTests, err := st.GetTests(ag.ID)
+	if err != nil || len(savedTests) != 1 {
+		t.Fatalf("GetTests = %+v err=%v", savedTests, err)
+	}
+	if strings.Contains(savedTests[0].Evidence, "super-secret-value-123") || !strings.Contains(savedTests[0].Evidence, "[REDACTED:DEV3_TEST_PASSWORD]") {
+		t.Fatalf("expected test evidence to be redacted, got %+v", savedTests[0])
 	}
 }

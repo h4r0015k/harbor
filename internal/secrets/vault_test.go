@@ -135,3 +135,91 @@ func TestVaultEncryptsPersistsAndAuditsMCP(t *testing.T) {
 		t.Fatalf("expected empty vault after Delete")
 	}
 }
+
+func TestVaultRedactAndResolveForMCP(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	v, err := NewVault(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:      "ADMIN_PASS",
+		Value:    "1234$AaG00",
+		Env:      "dev3",
+		URL:      "https://admin.dev3.example",
+		Username: "nikhil@acme.example",
+		AllowMCP: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("Create ADMIN_PASS: %v", err)
+	}
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:      "ADMIN_PASS_LONG",
+		Value:    "1234$AaG00_ext",
+		Env:      "dev3",
+		AllowMCP: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("Create ADMIN_PASS_LONG: %v", err)
+	}
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:      "API_URL",
+		Value:    "https://api.dev3.example/v1",
+		Env:      "dev3",
+		AllowMCP: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("Create API_URL: %v", err)
+	}
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:      "SHORT_PIN",
+		Value:    "1234",
+		Env:      "dev3",
+		AllowMCP: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("Create SHORT_PIN: %v", err)
+	}
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:      "DISABLED_KEY",
+		Value:    "never-allow-me",
+		Env:      "staging",
+		AllowMCP: boolPtr(false),
+	}); err != nil {
+		t.Fatalf("Create DISABLED_KEY: %v", err)
+	}
+
+	// Longest-first replacement; skips URLs and short strings (<6).
+	redacted := v.Redact("long=1234$AaG00_ext short=1234$AaG00 url=https://api.dev3.example/v1 pin=1234")
+	want := "long=[REDACTED:ADMIN_PASS_LONG] short=[REDACTED:ADMIN_PASS] url=https://api.dev3.example/v1 pin=1234"
+	if redacted != want {
+		t.Fatalf("Redact() = %q, want %q", redacted, want)
+	}
+
+	// If any key is disabled, ResolveForMCP fails atomically without recording LastUsedBy.
+	if _, _, err := v.ResolveForMCP([]string{"ADMIN_PASS", "DISABLED_KEY"}, "agent-1"); !errors.Is(err, ErrMCPDenied) {
+		t.Fatalf("ResolveForMCP denied = %v, want ErrMCPDenied", err)
+	}
+	for _, e := range v.List("dev3") {
+		if e.Key == "ADMIN_PASS" && e.LastUsedBy != "" {
+			t.Fatalf("expected atomic denial not to record LastUsedBy, got %+v", e)
+		}
+	}
+
+	// Resolving enabled keys injects value, _USERNAME, and _URL, and records audit.
+	envMap, entries, err := v.ResolveForMCP([]string{"admin_pass", "ADMIN_PASS", "API_URL"}, "JUNO-3454")
+	if err != nil {
+		t.Fatalf("ResolveForMCP() error = %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("len(entries) = %d, want 2 (deduplicated)", len(entries))
+	}
+	if envMap["ADMIN_PASS"] != "1234$AaG00" || envMap["ADMIN_PASS_USERNAME"] != "nikhil@acme.example" || envMap["ADMIN_PASS_URL"] != "https://admin.dev3.example" {
+		t.Fatalf("unexpected envMap: %+v", envMap)
+	}
+	if envMap["API_URL"] != "https://api.dev3.example/v1" {
+		t.Fatalf("missing API_URL in envMap: %+v", envMap)
+	}
+	for _, e := range v.List("dev3") {
+		if e.Key == "ADMIN_PASS" && e.LastUsedBy != "JUNO-3454" {
+			t.Fatalf("expected LastUsedBy=JUNO-3454, got %+v", e)
+		}
+	}
+}

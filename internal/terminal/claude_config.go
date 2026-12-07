@@ -18,7 +18,7 @@ const HarborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tool
 - As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
 - Whenever you run or check verification steps from the plan (especially when asked to test a flow), update matching checks via mcp__harbor__harbor_update_verification ("passed" / "failed" with a concise note).
 - Before checking what branch, commit, or run is live in staging/dev environments (dev1/dev2/dev3/etc.), call mcp__harbor__harbor_get_deployments first instead of running slow sequential gh commands.
-- When you need dev/staging credentials, test emails/passwords, tokens, or resource URLs, call mcp__harbor__harbor_list_secrets to discover available keys and mcp__harbor__harbor_get_secret to pull an enabled secret.
+- When you need dev/staging credentials, test emails/passwords, tokens, or resource URLs, call mcp__harbor__harbor_list_secrets to discover keys; prefer mcp__harbor__harbor_run_with_secrets for shell/curl commands so secrets stay in subprocess env vars ($KEY, $KEY_USERNAME, $KEY_URL) and never enter chat. Use mcp__harbor__harbor_get_secret only when non-shell tools (e.g. Playwright/browser) require the value directly, and NEVER echo, print, or quote secret values in terminal replies, test evidence, issues, or PR comments (refer to them only by key name).
 - File edits made with Edit/Write tools are tracked automatically; whenever you create a git worktree or modify files via Bash/shell commands (inside or outside your working directory), call mcp__harbor__harbor_report_changes with the modified file or worktree paths so Harbor attributes them to this session's Changes panel.`
 
 type mcpConfigFile struct {
@@ -120,6 +120,7 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 				"mcp__harbor__harbor_update_test",
 				"mcp__harbor__harbor_list_secrets",
 				"mcp__harbor__harbor_get_secret",
+				"mcp__harbor__harbor_run_with_secrets",
 				"mcp__harbor__harbor_report_changes",
 				"mcp__harbor__harbor_set_status",
 			},

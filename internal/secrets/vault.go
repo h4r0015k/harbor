@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -349,6 +350,123 @@ func (v *Vault) GetForMCP(key, agentName string) (string, model.SecretEntry, err
 		return "", model.SecretEntry{}, err
 	}
 	return rec.Value, rec.Entry, nil
+}
+
+// ResolveForMCP validates and resolves multiple MCP-enabled secrets for subprocess injection,
+// updating audit timestamps atomically only if every requested key is allowed.
+func (v *Vault) ResolveForMCP(keys []string, agentName string) (map[string]string, []model.SecretEntry, error) {
+	if len(keys) == 0 {
+		return nil, nil, fmt.Errorf("%w: secretKeys must contain at least one key", ErrInvalidInput)
+	}
+
+	seen := make(map[string]struct{}, len(keys))
+	normKeys := make([]string, 0, len(keys))
+	for _, raw := range keys {
+		norm := NormalizeKey(raw)
+		if norm == "" {
+			return nil, nil, fmt.Errorf("%w: invalid secret key %q", ErrInvalidInput, raw)
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		normKeys = append(normKeys, norm)
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	byKey := make(map[string]int, len(v.records))
+	for i := range v.records {
+		byKey[v.records[i].Entry.Key] = i
+	}
+
+	indices := make([]int, 0, len(normKeys))
+	for _, k := range normKeys {
+		idx, ok := byKey[k]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: %s", ErrNotFound, k)
+		}
+		rec := v.records[idx]
+		if !rec.Entry.AllowMCP {
+			return nil, []model.SecretEntry{rec.Entry}, fmt.Errorf("%w: %s", ErrMCPDenied, rec.Entry.Key)
+		}
+		indices = append(indices, idx)
+	}
+
+	prev := slices.Clone(v.records)
+	now := time.Now().UTC().Format(time.RFC3339)
+	cleanAgent := strings.TrimSpace(agentName)
+
+	envVars := make(map[string]string, len(indices)*3)
+	entries := make([]model.SecretEntry, 0, len(indices))
+	for _, idx := range indices {
+		rec := v.records[idx]
+		rec.Entry.LastUsedAt = now
+		rec.Entry.LastUsedBy = cleanAgent
+		v.records[idx] = rec
+
+		envVars[rec.Entry.Key] = rec.Value
+		if rec.Entry.Username != "" {
+			envVars[rec.Entry.Key+"_USERNAME"] = rec.Entry.Username
+		}
+		if rec.Entry.URL != "" {
+			envVars[rec.Entry.Key+"_URL"] = rec.Entry.URL
+		}
+		entries = append(entries, rec.Entry)
+	}
+
+	if err := v.saveLocked(); err != nil {
+		v.records = prev
+		return nil, nil, err
+	}
+	return envVars, entries, nil
+}
+
+// Redact replaces stored secret values (len >= 6, excluding http/https URLs) with [REDACTED:<KEY>].
+func (v *Vault) Redact(text string) string {
+	if v == nil || text == "" {
+		return text
+	}
+
+	type pair struct {
+		key string
+		val string
+	}
+
+	v.mu.RLock()
+	pairs := make([]pair, 0, len(v.records))
+	for _, rec := range v.records {
+		val := rec.Value
+		if len(val) < 6 {
+			continue
+		}
+		lower := strings.ToLower(val)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			continue
+		}
+		pairs = append(pairs, pair{key: rec.Entry.Key, val: val})
+	}
+	v.mu.RUnlock()
+
+	if len(pairs) == 0 {
+		return text
+	}
+
+	sort.Slice(pairs, func(i, j int) bool {
+		if len(pairs[i].val) != len(pairs[j].val) {
+			return len(pairs[i].val) > len(pairs[j].val)
+		}
+		return pairs[i].key < pairs[j].key
+	})
+
+	out := text
+	for _, p := range pairs {
+		if strings.Contains(out, p.val) {
+			out = strings.ReplaceAll(out, p.val, "[REDACTED:"+p.key+"]")
+		}
+	}
+	return out
 }
 
 func (v *Vault) loadFromDisk() error {
