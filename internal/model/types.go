@@ -532,6 +532,8 @@ type PRThreadReply struct {
 
 type PRThread struct {
 	ID          string          `json:"id"`
+	Kind        string          `json:"kind,omitempty"`
+	ReviewState string          `json:"reviewState,omitempty"`
 	Author      string          `json:"author"`
 	FilePath    string          `json:"filePath"`
 	LineNumber  int             `json:"lineNumber"`
@@ -866,9 +868,11 @@ func FormatFeedbackPrompt(items []FeedbackItem) string {
 	var b strings.Builder
 	b.WriteString("Please address these review notes:\n")
 	for _, item := range items {
-		loc := item.FilePath
-		if item.LineNumber != nil {
-			loc = fmt.Sprintf("%s:%d", item.FilePath, *item.LineNumber)
+		loc := strings.TrimSpace(item.FilePath)
+		if loc == "" {
+			loc = "PR comment"
+		} else if item.LineNumber != nil && *item.LineNumber > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, *item.LineNumber)
 		}
 		if item.Author != "" {
 			fmt.Fprintf(&b, "- [%s] %s (PR @%s): %s\n", item.TargetName, loc, item.Author, item.Body)
@@ -901,16 +905,31 @@ type WorkflowInputSpec struct {
 	Options     []string `json:"options,omitempty"`
 }
 
+type JenkinsArtifactBuild struct {
+	Number    int64  `json:"number"`
+	Branch    string `json:"branch,omitempty"`
+	SHA       string `json:"sha,omitempty"`
+	Timestamp string `json:"timestamp,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	URL       string `json:"url,omitempty"`
+}
+
 type WorkflowOption struct {
-	ID         int64               `json:"id"`
-	Name       string              `json:"name"`
-	Path       string              `json:"path"`
-	DefaultRef string              `json:"defaultRef"`
-	Inputs     []WorkflowInputSpec `json:"inputs,omitempty"`
+	ID              int64                  `json:"id"`
+	Provider        string                 `json:"provider,omitempty"`
+	Environment     string                 `json:"environment,omitempty"`
+	PipelineName    string                 `json:"pipelineName,omitempty"`
+	BuildJobPath    string                 `json:"buildJobPath,omitempty"`
+	RecentArtifacts []JenkinsArtifactBuild `json:"recentArtifacts,omitempty"`
+	Name            string                 `json:"name"`
+	Path            string                 `json:"path"`
+	DefaultRef      string                 `json:"defaultRef"`
+	Inputs          []WorkflowInputSpec    `json:"inputs,omitempty"`
 }
 
 type DeploymentEnvironment struct {
 	ID           int64           `json:"id"`
+	Provider     string          `json:"provider,omitempty"`
 	Name         string          `json:"name"`
 	Protected    bool            `json:"protected"`
 	State        DeploymentState `json:"state"`
@@ -937,19 +956,25 @@ type PendingDeploymentApproval struct {
 }
 
 type DeploymentRun struct {
-	ID               int64           `json:"id"`
-	Name             string          `json:"name"`
-	WorkflowPath     string          `json:"workflowPath"`
-	Environment      string          `json:"environment,omitempty"`
-	Ref              string          `json:"ref"`
-	SHA              string          `json:"sha"`
-	Status           DeploymentState `json:"status"`
-	Actor            string          `json:"actor"`
-	CreatedAt        string          `json:"createdAt"`
-	Duration         string          `json:"duration,omitempty"`
-	URL              string          `json:"url"`
-	FailedSummary    string          `json:"failedSummary,omitempty"`
-	FailedLogSnippet string          `json:"failedLogSnippet,omitempty"`
+	ID                  int64           `json:"id"`
+	Provider            string          `json:"provider,omitempty"`
+	BuildNumber         int64           `json:"buildNumber,omitempty"`
+	ChainStage          string          `json:"chainStage,omitempty"`
+	UpstreamBuildNumber int64           `json:"upstreamBuildNumber,omitempty"`
+	UpstreamJobName     string          `json:"upstreamJobName,omitempty"`
+	UpstreamBuildURL    string          `json:"upstreamBuildUrl,omitempty"`
+	Name                string          `json:"name"`
+	WorkflowPath        string          `json:"workflowPath"`
+	Environment         string          `json:"environment,omitempty"`
+	Ref                 string          `json:"ref"`
+	SHA                 string          `json:"sha"`
+	Status              DeploymentState `json:"status"`
+	Actor               string          `json:"actor"`
+	CreatedAt           string          `json:"createdAt"`
+	Duration            string          `json:"duration,omitempty"`
+	URL                 string          `json:"url"`
+	FailedSummary       string          `json:"failedSummary,omitempty"`
+	FailedLogSnippet    string          `json:"failedLogSnippet,omitempty"`
 }
 
 type RepoDeployments struct {
@@ -962,18 +987,58 @@ type RepoDeployments struct {
 	Workflows        []WorkflowOption            `json:"workflows"`
 	PendingApprovals []PendingDeploymentApproval `json:"pendingApprovals"`
 	Runs             []DeploymentRun             `json:"runs"`
+	JenkinsError     string                      `json:"jenkinsError,omitempty"`
 	UpdatedAt        string                      `json:"updatedAt"`
 }
 
 type DispatchDeploymentInput struct {
-	TargetID     string            `json:"targetId"`
-	Repo         string            `json:"repo"`
-	Mode         string            `json:"mode"`
-	WorkflowPath string            `json:"workflowPath,omitempty"`
-	Environment  string            `json:"environment,omitempty"`
-	Ref          string            `json:"ref"`
-	Inputs       map[string]string `json:"inputs,omitempty"`
-	Description  string            `json:"description,omitempty"`
+	TargetID            string            `json:"targetId"`
+	Repo                string            `json:"repo"`
+	Provider            string            `json:"provider,omitempty"`
+	Mode                string            `json:"mode"`
+	WorkflowPath        string            `json:"workflowPath,omitempty"`
+	BuildJobPath        string            `json:"buildJobPath,omitempty"`
+	JenkinsStrategy     string            `json:"jenkinsStrategy,omitempty"`
+	ArtifactBuildNumber int64             `json:"artifactBuildNumber,omitempty"`
+	Environment         string            `json:"environment,omitempty"`
+	Ref                 string            `json:"ref"`
+	Inputs              map[string]string `json:"inputs,omitempty"`
+	Description         string            `json:"description,omitempty"`
+}
+
+type JenkinsJobMapping struct {
+	Environment  string `json:"environment"`
+	JobPath      string `json:"jobPath"`
+	BuildJobPath string `json:"buildJobPath,omitempty"`
+	PipelineName string `json:"pipelineName,omitempty"`
+	Protected    bool   `json:"protected,omitempty"`
+}
+
+type JenkinsConfig struct {
+	SecretID       string                         `json:"secretId"`
+	SecretKey      string                         `json:"secretKey,omitempty"`
+	ProxySecretID  string                         `json:"proxySecretId,omitempty"`
+	ProxySecretKey string                         `json:"proxySecretKey,omitempty"`
+	ServerURL      string                         `json:"serverUrl,omitempty"`
+	RepoJobs       map[string][]JenkinsJobMapping `json:"repoJobs"`
+}
+
+type JenkinsJobSummary struct {
+	Name     string `json:"name"`
+	FullName string `json:"fullName"`
+	URL      string `json:"url"`
+}
+
+type JenkinsTestResult struct {
+	OK       bool   `json:"ok"`
+	URL      string `json:"url,omitempty"`
+	NodeName string `json:"nodeName,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+type JenkinsDiscoverResult struct {
+	RepoJobs     map[string][]JenkinsJobMapping `json:"repoJobs"`
+	MatchedCount int                            `json:"matchedCount"`
 }
 
 type GlobalPRSummary struct {

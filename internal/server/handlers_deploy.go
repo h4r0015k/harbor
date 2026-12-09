@@ -15,6 +15,7 @@ import (
 	"harbor/internal/events"
 	"harbor/internal/git"
 	"harbor/internal/github"
+	"harbor/internal/jenkins"
 	"harbor/internal/model"
 	"harbor/internal/store"
 )
@@ -190,6 +191,142 @@ func (s *Server) invalidateDeployCache(agentID string) {
 	s.deployMu.Unlock()
 }
 
+func (s *Server) invalidateAllDeployCaches() {
+	s.deployMu.Lock()
+	clear(s.deployCache)
+	s.deployMu.Unlock()
+}
+
+func (s *Server) hasActiveJenkinsChain(agentID string, reqs []github.RepoDeploymentsRequest) bool {
+	if s.jenkinsChains == nil {
+		return false
+	}
+	for _, r := range reqs {
+		for _, run := range s.jenkinsChains.ActiveRuns(agentID, r.Repo) {
+			if run.Status == model.DeploymentStateInProgress || run.Status == model.DeploymentStateQueued {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) mergeJenkinsDeployments(ctx context.Context, agentID string, req github.RepoDeploymentsRequest, dep *model.RepoDeployments) bool {
+	if s.jenkinsCfg == nil {
+		return false
+	}
+	mappings := s.jenkinsCfg.JobsForRepo(req.Repo)
+	var activeRuns []model.DeploymentRun
+	if s.jenkinsChains != nil {
+		activeRuns = s.jenkinsChains.ActiveRuns(agentID, req.Repo)
+	}
+	if len(mappings) == 0 && len(activeRuns) == 0 {
+		return false
+	}
+
+	if len(mappings) > 0 {
+		client, _, err := s.activeJenkinsClient()
+		if err != nil {
+			dep.JenkinsError = err.Error()
+		} else {
+			// Prefetch each unique BuildJobPath once instead of repeating per environment.
+			artifactsByJob := make(map[string][]model.JenkinsArtifactBuild)
+			var uniqueBuildJobs []string
+			seenBuildJobs := make(map[string]struct{})
+			for _, m := range mappings {
+				if m.BuildJobPath == "" {
+					continue
+				}
+				if _, ok := seenBuildJobs[m.BuildJobPath]; !ok {
+					seenBuildJobs[m.BuildJobPath] = struct{}{}
+					uniqueBuildJobs = append(uniqueBuildJobs, m.BuildJobPath)
+				}
+			}
+			if len(uniqueBuildJobs) > 0 {
+				var artMu sync.Mutex
+				var artWG sync.WaitGroup
+				for _, buildPath := range uniqueBuildJobs {
+					artWG.Add(1)
+					go func(bp string) {
+						defer artWG.Done()
+						artifacts, _ := client.FetchRecentArtifacts(ctx, bp)
+						artMu.Lock()
+						artifactsByJob[bp] = artifacts
+						artMu.Unlock()
+					}(buildPath)
+				}
+				artWG.Wait()
+			}
+
+			type jobFetchResult struct {
+				env  model.DeploymentEnvironment
+				wf   model.WorkflowOption
+				runs []model.DeploymentRun
+				err  error
+			}
+			resList := make([]jobFetchResult, len(mappings))
+			var wg sync.WaitGroup
+			defaultRef := req.CurrentBranch
+			if defaultRef == "" {
+				defaultRef = req.DefaultBranch
+			}
+			for i, m := range mappings {
+				wg.Add(1)
+				go func(idx int, mapping model.JenkinsJobMapping) {
+					defer wg.Done()
+					hasPrefetched := mapping.BuildJobPath != ""
+					env, wf, runs, jErr := client.FetchJobDeploymentsWithArtifacts(
+						ctx,
+						mapping,
+						defaultRef,
+						s.vault.Redact,
+						artifactsByJob[mapping.BuildJobPath],
+						hasPrefetched,
+					)
+					resList[idx] = jobFetchResult{env: env, wf: wf, runs: runs, err: jErr}
+				}(i, m)
+			}
+			wg.Wait()
+
+			var errMsgs []string
+			for _, jr := range resList {
+				if jr.err != nil {
+					errMsgs = append(errMsgs, jr.err.Error())
+					continue
+				}
+				dep.Environments = append(dep.Environments, jr.env)
+				dep.Workflows = append(dep.Workflows, jr.wf)
+				dep.Runs = append(dep.Runs, jr.runs...)
+			}
+			if len(errMsgs) > 0 {
+				dep.JenkinsError = s.vault.Redact(errMsgs[0])
+			}
+		}
+	}
+
+	if len(activeRuns) > 0 {
+		merged := make([]model.DeploymentRun, 0, len(activeRuns)+len(dep.Runs))
+		replaced := make(map[string]struct{}, len(activeRuns))
+		for _, ar := range activeRuns {
+			if ar.BuildNumber > 0 {
+				replaced[strings.ToLower(ar.WorkflowPath)+"#"+strconv.FormatInt(ar.BuildNumber, 10)] = struct{}{}
+			}
+			merged = append(merged, ar)
+		}
+		for _, r := range dep.Runs {
+			if r.Provider == "jenkins" && r.BuildNumber > 0 {
+				key := strings.ToLower(r.WorkflowPath) + "#" + strconv.FormatInt(r.BuildNumber, 10)
+				if _, dup := replaced[key]; dup {
+					continue
+				}
+			}
+			merged = append(merged, r)
+		}
+		dep.Runs = merged
+	}
+	return true
+}
+
 func (s *Server) validateAgentRepo(ctx context.Context, agent model.Agent, repo string) (github.RepoDeploymentsRequest, bool) {
 	trimmed := strings.TrimSpace(repo)
 	if trimmed == "" {
@@ -204,8 +341,13 @@ func (s *Server) validateAgentRepo(ctx context.Context, agent model.Agent, repo 
 }
 
 func (s *Server) getAgentDeployments(ctx context.Context, agent model.Agent, refresh bool) ([]model.RepoDeployments, error) {
+	reqs := s.deployAPI.ResolveRepos(ctx, agent)
+	if len(reqs) == 0 {
+		return []model.RepoDeployments{}, nil
+	}
+
 	currentTouchedKey := touchedReposKey(agent.TouchedRepos)
-	if !refresh {
+	if !refresh && !s.hasActiveJenkinsChain(agent.ID, reqs) {
 		s.deployMu.Lock()
 		cached, exists := s.deployCache[agent.ID]
 		if exists && cached.touchedKey == currentTouchedKey && time.Since(cached.at) < deployCacheTTL {
@@ -215,11 +357,6 @@ func (s *Server) getAgentDeployments(ctx context.Context, agent model.Agent, ref
 		s.deployMu.Unlock()
 	}
 
-	reqs := s.deployAPI.ResolveRepos(ctx, agent)
-	if len(reqs) == 0 {
-		return []model.RepoDeployments{}, nil
-	}
-
 	results := make([]model.RepoDeployments, len(reqs))
 	errs := make([]error, len(reqs))
 	var wg sync.WaitGroup
@@ -227,7 +364,27 @@ func (s *Server) getAgentDeployments(ctx context.Context, agent model.Agent, ref
 		wg.Add(1)
 		go func(idx int, item github.RepoDeploymentsRequest) {
 			defer wg.Done()
-			results[idx], errs[idx] = s.deployAPI.FetchRepoDeployments(ctx, item)
+			dep, ghErr := s.deployAPI.FetchRepoDeployments(ctx, item)
+			if ghErr != nil {
+				dep = model.RepoDeployments{
+					TargetID:         item.TargetID,
+					TargetName:       item.TargetName,
+					Repo:             item.Repo,
+					DefaultBranch:    item.DefaultBranch,
+					CurrentBranch:    item.CurrentBranch,
+					Environments:     []model.DeploymentEnvironment{},
+					Workflows:        []model.WorkflowOption{},
+					PendingApprovals: []model.PendingDeploymentApproval{},
+					Runs:             []model.DeploymentRun{},
+					UpdatedAt:        "just now",
+				}
+			}
+			hasJenkins := s.mergeJenkinsDeployments(ctx, agent.ID, item, &dep)
+			if ghErr != nil && !hasJenkins {
+				errs[idx] = ghErr
+				return
+			}
+			results[idx] = dep
 		}(i, req)
 	}
 	wg.Wait()
@@ -287,6 +444,18 @@ func (s *Server) handleGetDeployments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, final)
 }
 
+func (s *Server) resolveAllowedJenkinsJob(repo, requestedPath string) (model.JenkinsJobMapping, string, bool) {
+	mapping, allowed := s.jenkinsCfg.FindJobForRepo(repo, requestedPath)
+	if !allowed {
+		return model.JenkinsJobMapping{}, "", false
+	}
+	target := strings.Trim(strings.TrimSpace(requestedPath), "/")
+	if mapping.BuildJobPath != "" && strings.EqualFold(mapping.BuildJobPath, target) {
+		return mapping, mapping.BuildJobPath, true
+	}
+	return mapping, mapping.JobPath, true
+}
+
 func (s *Server) handleDispatchDeployment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	agent, ok := s.store.GetAgent(id)
@@ -303,11 +472,15 @@ func (s *Server) handleDispatchDeployment(w http.ResponseWriter, r *http.Request
 
 	in.Repo = strings.TrimSpace(in.Repo)
 	in.Ref = strings.TrimSpace(in.Ref)
+	in.Provider = strings.ToLower(strings.TrimSpace(in.Provider))
 	in.Mode = strings.TrimSpace(in.Mode)
 	in.WorkflowPath = strings.TrimSpace(in.WorkflowPath)
+	in.BuildJobPath = strings.TrimSpace(in.BuildJobPath)
+	in.JenkinsStrategy = strings.TrimSpace(in.JenkinsStrategy)
 	in.Environment = strings.TrimSpace(in.Environment)
 
-	if in.Repo == "" || in.Ref == "" {
+	isExistingArtifactDeploy := in.Provider == "jenkins" && in.JenkinsStrategy == "deploy_artifact" && in.ArtifactBuildNumber > 0
+	if in.Repo == "" || (!isExistingArtifactDeploy && in.Ref == "") {
 		writeError(w, http.StatusBadRequest, "repo and ref are required")
 		return
 	}
@@ -325,6 +498,135 @@ func (s *Server) handleDispatchDeployment(w http.ResponseWriter, r *http.Request
 	matchedRepo, owned := s.validateAgentRepo(ctx, agent, in.Repo)
 	if !owned {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("repository %q is not attached to this session", in.Repo))
+		return
+	}
+
+	if in.Provider == "jenkins" {
+		if in.WorkflowPath == "" {
+			writeError(w, http.StatusBadRequest, "workflowPath is required for Jenkins deployment")
+			return
+		}
+		mapping, allowed := s.jenkinsCfg.FindJobForRepo(matchedRepo.Repo, in.WorkflowPath)
+		if !allowed {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Jenkins job %q is not mapped for repository %q", in.WorkflowPath, matchedRepo.Repo))
+			return
+		}
+		if in.BuildJobPath != "" && !strings.EqualFold(strings.Trim(in.BuildJobPath, "/"), mapping.BuildJobPath) {
+			writeError(w, http.StatusBadRequest, "buildJobPath does not match mapped Jenkins job")
+			return
+		}
+		client, _, err := s.activeJenkinsClient()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, s.vault.Redact(err.Error()))
+			return
+		}
+
+		// Step 1 only (non-auto-chain): trigger upstream artifact build without deploying
+		if mapping.BuildJobPath != "" && in.JenkinsStrategy == "build_only" {
+			buildParams, err := client.InjectBranchParam(ctx, mapping.BuildJobPath, in.Ref, in.Inputs)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+				return
+			}
+			if _, err := client.TriggerBuild(ctx, mapping.BuildJobPath, buildParams); err != nil {
+				writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+				return
+			}
+			s.invalidateDeployCache(id)
+			s.store.RecordActivity(store.ActivityDeployTriggered, id)
+			writeJSON(w, http.StatusOK, model.DeploymentRun{
+				ID:           jenkins.StableID(fmt.Sprintf("%s:build:%d", mapping.BuildJobPath, time.Now().UnixNano())),
+				Provider:     "jenkins",
+				Name:         path.Base(mapping.BuildJobPath),
+				WorkflowPath: mapping.BuildJobPath,
+				Ref:          in.Ref,
+				Status:       model.DeploymentStateQueued,
+				CreatedAt:    "just now",
+				URL:          client.JobURL(mapping.BuildJobPath),
+			})
+			return
+		}
+
+		// Two-stage auto-chain: Build Artifact -> Auto-Deploy
+		if mapping.BuildJobPath != "" && in.JenkinsStrategy != "deploy_artifact" {
+			run, err := s.jenkinsChains.Start(ctx, jenkins.ChainStartRequest{
+				AgentID:     id,
+				Repo:        matchedRepo.Repo,
+				Mapping:     mapping,
+				Ref:         in.Ref,
+				ExtraInputs: in.Inputs,
+				Client:      client,
+				Redact:      s.vault.Redact,
+				OnStateChange: func(agentID string) {
+					s.invalidateDeployCache(agentID)
+				},
+			})
+			if err != nil {
+				writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+				return
+			}
+			s.invalidateDeployCache(id)
+			s.store.RecordActivity(store.ActivityDeployTriggered, id)
+			writeJSON(w, http.StatusOK, run)
+			return
+		}
+
+		// Two-stage existing artifact deploy OR single-stage Jenkins build
+		var artPtr *jenkins.BuildInfo
+		var upstreamNum int64
+		if mapping.BuildJobPath != "" && in.JenkinsStrategy == "deploy_artifact" {
+			if in.ArtifactBuildNumber <= 0 {
+				writeError(w, http.StatusBadRequest, "artifactBuildNumber must be positive")
+				return
+			}
+			artInfo, err := client.GetBuildInfo(ctx, mapping.BuildJobPath, in.ArtifactBuildNumber)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+				return
+			}
+			artPtr = &artInfo
+			upstreamNum = artInfo.Number
+			if in.Ref == "" {
+				in.Ref = artInfo.Ref
+			}
+		}
+
+		params, err := client.BuildDeployParams(ctx, mapping.JobPath, artPtr, in.Ref, in.Inputs)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+			return
+		}
+		if _, err := client.TriggerBuild(ctx, mapping.JobPath, params); err != nil {
+			writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+			return
+		}
+		s.invalidateDeployCache(id)
+		s.store.RecordActivity(store.ActivityDeployTriggered, id)
+		var stage, upstreamJobName, upstreamBuildURL string
+		if upstreamNum > 0 {
+			stage = "deploying"
+			upstreamJobName = path.Base(strings.TrimRight(mapping.BuildJobPath, "/"))
+			if artPtr != nil && artPtr.URL != "" {
+				upstreamBuildURL = artPtr.URL
+			} else {
+				upstreamBuildURL = fmt.Sprintf("%s%d/", client.JobURL(mapping.BuildJobPath), upstreamNum)
+			}
+		}
+		writeJSON(w, http.StatusOK, model.DeploymentRun{
+			ID:                  jenkins.StableID(fmt.Sprintf("%s:dispatch:%d", mapping.JobPath, time.Now().UnixNano())),
+			Provider:            "jenkins",
+			ChainStage:          stage,
+			UpstreamBuildNumber: upstreamNum,
+			UpstreamJobName:     upstreamJobName,
+			UpstreamBuildURL:    upstreamBuildURL,
+			Name:                path.Base(mapping.JobPath),
+			WorkflowPath:        mapping.JobPath,
+			Environment:         mapping.Environment,
+			Ref:                 in.Ref,
+			Status:              model.DeploymentStateQueued,
+			CreatedAt:           "just now",
+			URL:                 client.JobURL(mapping.JobPath),
+		})
 		return
 	}
 
@@ -432,8 +734,11 @@ func (s *Server) handleRerunDeploymentRun(w http.ResponseWriter, r *http.Request
 	}
 
 	var in struct {
-		Repo       string `json:"repo"`
-		FailedOnly bool   `json:"failedOnly"`
+		Repo         string `json:"repo"`
+		FailedOnly   bool   `json:"failedOnly"`
+		Provider     string `json:"provider,omitempty"`
+		WorkflowPath string `json:"workflowPath,omitempty"`
+		BuildNumber  int64  `json:"buildNumber,omitempty"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -446,6 +751,40 @@ func (s *Server) handleRerunDeploymentRun(w http.ResponseWriter, r *http.Request
 	matchedRepo, owned := s.validateAgentRepo(ctx, agent, in.Repo)
 	if !owned {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("repository %q is not attached to this session", in.Repo))
+		return
+	}
+
+	if strings.EqualFold(strings.TrimSpace(in.Provider), "jenkins") {
+		if in.BuildNumber <= 0 {
+			writeError(w, http.StatusBadRequest, "buildNumber must be positive for Jenkins rebuild")
+			return
+		}
+		mapping, jobPath, allowed := s.resolveAllowedJenkinsJob(matchedRepo.Repo, in.WorkflowPath)
+		if !allowed {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Jenkins job %q is not mapped for repository %q", in.WorkflowPath, matchedRepo.Repo))
+			return
+		}
+		client, _, err := s.activeJenkinsClient()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, s.vault.Redact(err.Error()))
+			return
+		}
+		if _, err := client.Rebuild(ctx, jobPath, in.BuildNumber); err != nil {
+			writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+			return
+		}
+		s.invalidateDeployCache(id)
+		writeJSON(w, http.StatusOK, model.DeploymentRun{
+			ID:           runID,
+			Provider:     "jenkins",
+			BuildNumber:  in.BuildNumber,
+			Name:         path.Base(jobPath),
+			WorkflowPath: jobPath,
+			Environment:  mapping.Environment,
+			Status:       model.DeploymentStateQueued,
+			CreatedAt:    "just now",
+			URL:          client.JobURL(jobPath),
+		})
 		return
 	}
 
@@ -478,7 +817,10 @@ func (s *Server) handleCancelDeploymentRun(w http.ResponseWriter, r *http.Reques
 	}
 
 	var in struct {
-		Repo string `json:"repo"`
+		Repo         string `json:"repo"`
+		Provider     string `json:"provider,omitempty"`
+		WorkflowPath string `json:"workflowPath,omitempty"`
+		BuildNumber  int64  `json:"buildNumber,omitempty"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -491,6 +833,35 @@ func (s *Server) handleCancelDeploymentRun(w http.ResponseWriter, r *http.Reques
 	matchedRepo, owned := s.validateAgentRepo(ctx, agent, in.Repo)
 	if !owned {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("repository %q is not attached to this session", in.Repo))
+		return
+	}
+
+	if strings.EqualFold(strings.TrimSpace(in.Provider), "jenkins") {
+		if s.jenkinsChains != nil && s.jenkinsChains.Cancel(ctx, id, runID) {
+			s.invalidateDeployCache(id)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, jobPath, allowed := s.resolveAllowedJenkinsJob(matchedRepo.Repo, in.WorkflowPath)
+		if !allowed {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Jenkins job %q is not mapped for repository %q", in.WorkflowPath, matchedRepo.Repo))
+			return
+		}
+		if in.BuildNumber <= 0 {
+			writeError(w, http.StatusBadRequest, "buildNumber must be positive to stop a Jenkins build")
+			return
+		}
+		client, _, err := s.activeJenkinsClient()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, s.vault.Redact(err.Error()))
+			return
+		}
+		if err := client.StopBuild(ctx, jobPath, in.BuildNumber); err != nil {
+			writeError(w, http.StatusBadGateway, s.vault.Redact(err.Error()))
+			return
+		}
+		s.invalidateDeployCache(id)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -517,8 +888,11 @@ func (s *Server) handleSendDeploymentFailureLogs(w http.ResponseWriter, r *http.
 	}
 
 	var in struct {
-		Repo   string `json:"repo"`
-		Prompt string `json:"prompt"`
+		Repo         string `json:"repo"`
+		Prompt       string `json:"prompt"`
+		Provider     string `json:"provider,omitempty"`
+		WorkflowPath string `json:"workflowPath,omitempty"`
+		BuildNumber  int64  `json:"buildNumber,omitempty"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -534,24 +908,60 @@ func (s *Server) handleSendDeploymentFailureLogs(w http.ResponseWriter, r *http.
 		return
 	}
 
+	displayNum := runID
+	if in.BuildNumber > 0 {
+		displayNum = in.BuildNumber
+	}
+
 	prompt := strings.TrimSpace(in.Prompt)
 	if prompt == "" {
-		logs, logErr := s.deployAPI.FetchRunFailedLogs(ctx, matchedRepo.Repo, runID)
-		if logErr != nil {
-			writeError(w, http.StatusBadGateway, logErr.Error())
-			return
-		}
-		if logs != "" {
-			prompt = fmt.Sprintf("Investigate failed GitHub deployment run #%d for %s:\n\nFailed log excerpt:\n%s\n\nLocate the root cause and fix it.", runID, matchedRepo.Repo, logs)
+		if strings.EqualFold(strings.TrimSpace(in.Provider), "jenkins") {
+			if in.BuildNumber <= 0 {
+				writeError(w, http.StatusBadRequest, "buildNumber must be positive to fetch Jenkins logs")
+				return
+			}
+			_, jobPath, allowed := s.resolveAllowedJenkinsJob(matchedRepo.Repo, in.WorkflowPath)
+			if !allowed {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("Jenkins job %q is not mapped for repository %q", in.WorkflowPath, matchedRepo.Repo))
+				return
+			}
+			client, _, err := s.activeJenkinsClient()
+			if err != nil {
+				writeError(w, http.StatusBadRequest, s.vault.Redact(err.Error()))
+				return
+			}
+			logs, logErr := client.FetchConsoleTail(ctx, jobPath, in.BuildNumber, 150)
+			if logErr != nil {
+				writeError(w, http.StatusBadGateway, s.vault.Redact(logErr.Error()))
+				return
+			}
+			logs = s.vault.Redact(logs)
+			if logs != "" {
+				prompt = fmt.Sprintf("Investigate failed Jenkins build #%d for %s (%s):\n\nFailed log excerpt:\n%s\n\nLocate the root cause and fix it.", in.BuildNumber, matchedRepo.Repo, jobPath, logs)
+			} else {
+				prompt = fmt.Sprintf("Investigate failed Jenkins build #%d for %s (%s) and locate the root cause.", in.BuildNumber, matchedRepo.Repo, jobPath)
+			}
 		} else {
-			prompt = fmt.Sprintf("Investigate failed GitHub deployment run #%d for %s and locate the root cause.", runID, matchedRepo.Repo)
+			logs, logErr := s.deployAPI.FetchRunFailedLogs(ctx, matchedRepo.Repo, runID)
+			if logErr != nil {
+				writeError(w, http.StatusBadGateway, logErr.Error())
+				return
+			}
+			logs = s.vault.Redact(logs)
+			if logs != "" {
+				prompt = fmt.Sprintf("Investigate failed GitHub deployment run #%d for %s:\n\nFailed log excerpt:\n%s\n\nLocate the root cause and fix it.", runID, matchedRepo.Repo, logs)
+			} else {
+				prompt = fmt.Sprintf("Investigate failed GitHub deployment run #%d for %s and locate the root cause.", runID, matchedRepo.Repo)
+			}
 		}
+	} else {
+		prompt = s.vault.Redact(prompt)
 	}
 
 	injected := s.term.SubmitPrompt(id, prompt) == nil
 	if injected {
 		status := model.AgentStatusWorking
-		detail := fmt.Sprintf("Investigating failed deploy #%d", runID)
+		detail := fmt.Sprintf("Investigating failed deploy #%d", displayNum)
 		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
 			Status:       &status,
 			StatusDetail: &detail,

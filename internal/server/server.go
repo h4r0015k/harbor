@@ -16,6 +16,7 @@ import (
 
 	"harbor/internal/events"
 	"harbor/internal/github"
+	"harbor/internal/jenkins"
 	"harbor/internal/mcp"
 	"harbor/internal/secrets"
 	"harbor/internal/store"
@@ -47,9 +48,15 @@ type Server struct {
 	prCache      map[string]prCacheEntry
 	statsMu      sync.Mutex
 	statsCache   statsCacheEntry
-	statsFetcher func(ctx context.Context, now time.Time) (github.GlobalStatsResult, error)
-	deployAPI    deployClient
-	uiFS        fs.FS
+	statsFetcher      func(ctx context.Context, now time.Time) (github.GlobalStatsResult, error)
+	deployAPI         deployClient
+	jenkinsCfg        *jenkins.ConfigStore
+	jenkinsChains     *jenkins.ChainManager
+	jenkinsHTTPClient *http.Client
+	jenkinsClientMu   sync.Mutex
+	jenkinsClientKey  string
+	jenkinsClient     *jenkins.Client
+	uiFS              fs.FS
 	authToken   string
 	mux         *http.ServeMux
 }
@@ -63,18 +70,25 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 		log.Printf("warning: failed to initialize persistent secrets vault (%v); falling back to memory", err)
 		vault, _ = secrets.NewVault("")
 	}
+	jenkinsCfg, jErr := jenkins.NewConfigStore(st.DataDir())
+	if jErr != nil {
+		log.Printf("warning: failed to initialize jenkins config (%v); falling back to memory", jErr)
+		jenkinsCfg, _ = jenkins.NewConfigStore("")
+	}
 	s := &Server{
-		store:       st,
-		vault:       vault,
-		broker:      broker,
-		term:        term,
-		watcher:     watch,
-		bashSnaps:   make(map[string]bashSnapEntry),
-		deployCache:  make(map[string]deployCacheEntry),
-		prCache:      make(map[string]prCacheEntry),
-		statsFetcher: github.FetchGlobalStats,
-		deployAPI:    defaultDeployClient{},
-		mux:         http.NewServeMux(),
+		store:         st,
+		vault:         vault,
+		broker:        broker,
+		term:          term,
+		watcher:       watch,
+		bashSnaps:     make(map[string]bashSnapEntry),
+		deployCache:   make(map[string]deployCacheEntry),
+		prCache:       make(map[string]prCacheEntry),
+		statsFetcher:  github.FetchGlobalStats,
+		deployAPI:     defaultDeployClient{},
+		jenkinsCfg:    jenkinsCfg,
+		jenkinsChains: jenkins.NewChainManager(),
+		mux:           http.NewServeMux(),
 	}
 	s.mcpHandler = mcp.NewHandler(st, broker, watch, s.refreshAgentDiff)
 	s.mcpHandler.SetDeploymentsFetcher(s.fetchAgentDeploymentsForMCP)
@@ -95,6 +109,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/secrets/{id}", s.handleUpdateSecret)
 	s.mux.HandleFunc("DELETE /api/secrets/{id}", s.handleDeleteSecret)
 	s.mux.HandleFunc("GET /api/secrets/{id}/reveal", s.handleRevealSecret)
+	s.mux.HandleFunc("GET /api/jenkins/config", s.handleGetJenkinsConfig)
+	s.mux.HandleFunc("PUT /api/jenkins/config", s.handleSaveJenkinsConfig)
+	s.mux.HandleFunc("POST /api/jenkins/test", s.handleTestJenkins)
+	s.mux.HandleFunc("GET /api/jenkins/jobs", s.handleListJenkinsJobs)
+	s.mux.HandleFunc("POST /api/jenkins/discover", s.handleDiscoverJenkins)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.HandleFunc("GET /ws/agents/{id}/terminal", s.handleTerminalWS)
 

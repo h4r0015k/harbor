@@ -168,6 +168,24 @@ func (v *Vault) Reveal(id string) (string, error) {
 	return "", ErrNotFound
 }
 
+// GetByID returns secret metadata and decrypted value for trusted server-side integrations.
+func (v *Vault) GetByID(id string) (model.SecretEntry, string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return model.SecretEntry{}, "", ErrInvalidInput
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	for _, rec := range v.records {
+		if rec.Entry.ID == id {
+			entry := rec.Entry
+			entry.HasValue = rec.Value != ""
+			return entry, rec.Value, nil
+		}
+	}
+	return model.SecretEntry{}, "", ErrNotFound
+}
+
 // Create inserts a new secret and persists the encrypted vault.
 func (v *Vault) Create(in model.UpsertSecretInput) (model.SecretEntry, error) {
 	key := NormalizeKey(in.Key)
