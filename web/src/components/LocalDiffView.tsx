@@ -754,14 +754,14 @@ export function LocalDiffView() {
             <div
               role="menu"
               aria-label="Changed files"
-              class="absolute left-0 top-full mt-1 z-30 w-80 rounded-md border border-border-strong bg-surface shadow-2xl overflow-hidden"
+              class="absolute left-0 top-full mt-1 z-30 w-[min(28rem,calc(100vw-2rem))] rounded-md border border-border-strong bg-surface shadow-2xl overflow-hidden"
             >
               <Show when={isMultiTarget()}>
-                <div class="flex items-center gap-1 border-b border-border px-2.5 py-1.5 text-xs">
+                <div class="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto border-b border-border px-2.5 py-2 text-xs">
                   <button
                     type="button"
                     onClick={() => setSelectedTargetId('all')}
-                    class={`rounded px-1.5 py-0.5 cursor-pointer ${
+                    class={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-2xs transition cursor-pointer ${
                       selectedTargetId() === 'all'
                         ? 'bg-surface-2 text-fg font-medium'
                         : 'text-fg-subtle hover:text-fg-muted'
@@ -778,13 +778,17 @@ export function LocalDiffView() {
                         <button
                           type="button"
                           onClick={() => setSelectedTargetId(target.id)}
-                          class={`rounded px-1.5 py-0.5 font-mono-code cursor-pointer ${
+                          title={`${target.name} (${count()})`}
+                          class={`inline-flex max-w-[180px] items-center gap-1 rounded px-2 py-0.5 font-mono-code text-2xs transition cursor-pointer ${
                             selectedTargetId() === target.id
                               ? 'bg-surface-2 text-fg font-medium'
                               : 'text-fg-subtle hover:text-fg-muted'
                           }`}
                         >
-                          {target.name}({count()})
+                          <span class="truncate">{target.name}</span>
+                          <span class="shrink-0 opacity-70 tabular-nums">
+                            ({count()})
+                          </span>
                         </button>
                       );
                     }}
@@ -826,11 +830,28 @@ export function LocalDiffView() {
                       commentIndex().countByFile.get(fKey()) ?? 0;
                     const openSev = () =>
                       issueIndex().openSeverityByFile.get(fKey());
+                    const slash = file.path.lastIndexOf('/');
+                    const fileName =
+                      slash === -1 ? file.path : file.path.slice(slash + 1);
+                    const dirName = slash === -1 ? '' : file.path.slice(0, slash);
+                    const metaLine = () => {
+                      if (isMultiTarget() && selectedTargetId() === 'all') {
+                        return dirName
+                          ? `${file.targetName} · ${dirName}`
+                          : file.targetName;
+                      }
+                      return dirName;
+                    };
 
                     return (
                       <button
                         type="button"
                         role="menuitem"
+                        title={
+                          isMultiTarget()
+                            ? `${file.targetName} · ${file.path}`
+                            : file.path
+                        }
                         onClick={() => {
                           goToChange(index);
                           setFileMenuOpen(false);
@@ -841,20 +862,22 @@ export function LocalDiffView() {
                             : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
                         }`}
                       >
-                        <div class="flex items-center gap-2 min-w-0">
+                        <div class="flex flex-1 items-center gap-2 min-w-0">
                           <span
                             class={`font-mono-code text-2xs font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
                           >
                             {FILE_STATUS_META[file.status].label}
                           </span>
-                          <div class="min-w-0">
-                            <div class="truncate font-mono-code text-xs">
-                              {file.path}
+                          <div class="min-w-0 flex-1">
+                            <div class="truncate font-mono-code text-xs font-medium">
+                              {fileName}
                             </div>
-                            <Show when={isMultiTarget()}>
-                              <div class="font-mono-code text-2xs text-fg-subtle">
-                                {file.targetName}
-                              </div>
+                            <Show when={metaLine()}>
+                              {(line) => (
+                                <div class="truncate font-mono-code text-2xs text-fg-subtle">
+                                  {line()}
+                                </div>
+                              )}
                             </Show>
                           </div>
                         </div>
