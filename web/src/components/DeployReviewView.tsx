@@ -8,7 +8,7 @@ import {
   Show,
 } from 'solid-js';
 import { isMockMode } from '../lib/api';
-import { isTypingContext } from '../lib/format';
+import { isTypingContext, safeExternalUrl } from '../lib/format';
 import {
   activeAgentId,
   activeDeployments,
@@ -19,7 +19,9 @@ import {
   cancelAgentDeploymentRun,
   dispatchAgentDeployment,
   hasActiveDeploymentRun,
+  jenkinsConfig,
   loadAgentDeployments,
+  loadJenkinsConfig,
   openPostDeployTests,
   pendingPostDeployTestsCount,
   rerunAgentDeploymentRun,
@@ -46,15 +48,20 @@ import {
   IconRotate,
   IconSend,
   IconShield,
+  IconSliders,
   IconStop,
   IconX,
 } from './Icons';
 import {
   formatDefaultFailurePrompt,
+  isProdEnvName,
   runTitleAlreadyHasEnv,
   splitRepoSlug,
   STATE_DOT,
 } from './deploy/deployHelpers';
+import { JenkinsConfigPanel } from './deploy/JenkinsConfigPanel';
+
+const BRANCH_PARAM_NAMES = new Set(['branch', 'git_branch', 'branch_name', 'ref']);
 
 export function DeployReviewView() {
   const [selectedRepoKey, setSelectedRepoKey] = createSignal<'all' | string>(
@@ -68,7 +75,8 @@ export function DeployReviewView() {
     Record<string, string>
   >({});
 
-  // In-pane deployment composer state
+  // In-pane deployment composer & Jenkins config state
+  const [jenkinsConfigOpen, setJenkinsConfigOpen] = createSignal(false);
   const [composerOpen, setComposerOpen] = createSignal(false);
   const [composerRepo, setComposerRepo] = createSignal('');
   const [composerIntent, setComposerIntent] = createSignal<'deploy' | 'rollback'>(
@@ -84,6 +92,10 @@ export function DeployReviewView() {
   const [workflowInputs, setWorkflowInputs] = createSignal<
     Record<string, string>
   >({});
+  const [jenkinsStrategy, setJenkinsStrategy] = createSignal<
+    'build_and_deploy' | 'build_only' | 'deploy_artifact'
+  >('build_and_deploy');
+  const [artifactBuildNumber, setArtifactBuildNumber] = createSignal('');
   const [deployDescription, setDeployDescription] = createSignal('');
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [prodConfirm, setProdConfirm] = createSignal('');
@@ -114,17 +126,46 @@ export function DeployReviewView() {
     return list.filter((r) => r.repo === key);
   });
 
+  const isActiveRunState = (run: DeploymentRun) =>
+    run.status === 'queued' ||
+    run.status === 'in_progress' ||
+    run.status === 'waiting';
+
+  const selectRecentRuns = (runs: DeploymentRun[]): DeploymentRun[] => {
+    const pickProvider = (list: DeploymentRun[], limit: number) => {
+      const active = list.filter(isActiveRunState);
+      const rest = list.filter((r) => !isActiveRunState(r));
+      return [...active, ...rest].slice(0, limit);
+    };
+    const ghRuns = pickProvider(
+      runs.filter((r) => r.provider !== 'jenkins'),
+      3,
+    );
+    const jenkinsRuns = pickProvider(
+      runs.filter((r) => r.provider === 'jenkins'),
+      3,
+    );
+    const merged = [...ghRuns, ...jenkinsRuns];
+    merged.sort((a, b) => {
+      const aActive = isActiveRunState(a) ? 0 : 1;
+      const bActive = isActiveRunState(b) ? 0 : 1;
+      return aActive - bActive;
+    });
+    return merged;
+  };
+
   const failedRunCount = createMemo(() =>
     visibleRepos().reduce(
       (sum, r) =>
         sum +
-        r.runs.slice(0, 3).filter((run) => run.status === 'failure').length,
+        selectRecentRuns(r.runs).filter((run) => run.status === 'failure')
+          .length,
       0,
     ),
   );
 
   const visibleRunsForRepo = (repo: RepoDeployments): DeploymentRun[] => {
-    const recent = repo.runs.slice(0, 3);
+    const recent = selectRecentRuns(repo.runs);
     return runFilter() === 'failed'
       ? recent.filter((r) => r.status === 'failure')
       : recent;
@@ -150,11 +191,19 @@ export function DeployReviewView() {
     );
   });
 
-  const syncInputsForWorkflow = (wf?: WorkflowOption, preferEnv?: string) => {
+  const syncInputsForWorkflow = (
+    wf?: WorkflowOption,
+    preferEnv?: string,
+    preferRef?: string,
+  ) => {
     const defaults: Record<string, string> = {};
     if (wf?.inputs) {
       for (const spec of wf.inputs) {
-        defaults[spec.name] = spec.default ?? '';
+        if (preferRef && BRANCH_PARAM_NAMES.has(spec.name.toLowerCase())) {
+          defaults[spec.name] = preferRef;
+        } else {
+          defaults[spec.name] = spec.default ?? '';
+        }
       }
     }
     if (preferEnv && wf?.inputs?.some((i) => i.name === 'environment')) {
@@ -163,15 +212,54 @@ export function DeployReviewView() {
     setWorkflowInputs(defaults);
   };
 
+  const updateBranchInputsIfSynced = (
+    nextRef: string,
+    prevRef?: string,
+    force = false,
+  ) => {
+    const wf = activeWorkflowObj();
+    if (!wf?.inputs) return;
+    const branchSpecs = wf.inputs.filter((spec) =>
+      BRANCH_PARAM_NAMES.has(spec.name.toLowerCase()),
+    );
+    if (branchSpecs.length === 0) return;
+    setWorkflowInputs((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const spec of branchSpecs) {
+        const cur = prev[spec.name] ?? '';
+        if (
+          force ||
+          cur === '' ||
+          (prevRef !== undefined && cur === prevRef) ||
+          (spec.default !== undefined && cur === spec.default)
+        ) {
+          next[spec.name] = nextRef;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const resetJenkinsStageState = (wf?: WorkflowOption) => {
+    setJenkinsStrategy('build_and_deploy');
+    const latest = wf?.recentArtifacts?.[0]?.number;
+    setArtifactBuildNumber(latest ? String(latest) : '');
+  };
+
   const openComposer = (opts?: {
     repo?: RepoDeployments;
     ref?: string;
     environment?: string;
     workflowPath?: string;
     intent?: 'deploy' | 'rollback';
+    jenkinsStrategy?: 'build_and_deploy' | 'build_only' | 'deploy_artifact';
+    artifactBuildNumber?: string;
   }) => {
     const repoObj = opts?.repo ?? visibleRepos()[0] ?? activeDeployments()[0];
     if (!repoObj) return;
+    setJenkinsConfigOpen(false);
     setComposerRepo(repoObj.repo);
     const intent = opts?.intent ?? 'deploy';
     setComposerIntent(intent);
@@ -179,21 +267,33 @@ export function DeployReviewView() {
     const wf =
       (opts?.workflowPath &&
         repoObj.workflows.find((w) => w.path === opts.workflowPath)) ||
+      (opts?.environment &&
+        repoObj.workflows.find(
+          (w) => w.provider === 'jenkins' && w.environment === opts.environment,
+        )) ||
       repoObj.workflows[0];
     const wfEnvSpec = wf?.inputs?.find((i) => i.name === 'environment');
     const wfDefaultEnv = wfEnvSpec?.default || wfEnvSpec?.options?.[0];
     const preferredEnv =
       opts?.environment ??
+      wf?.environment ??
       wfDefaultEnv ??
       repoObj.environments[0]?.name ??
       'staging';
+    const nextRef =
+      opts?.ref ?? repoObj.currentBranch ?? wf?.defaultRef ?? repoObj.defaultBranch;
     setTriggerMode(wf ? 'workflow' : 'deployment');
     setWorkflowPath(wf?.path ?? '');
     setDeployEnv(preferredEnv);
-    syncInputsForWorkflow(wf, preferredEnv);
-    setDeployRef(
-      opts?.ref ?? repoObj.currentBranch ?? wf?.defaultRef ?? repoObj.defaultBranch,
-    );
+    resetJenkinsStageState(wf);
+    if (opts?.jenkinsStrategy) {
+      setJenkinsStrategy(opts.jenkinsStrategy);
+    }
+    if (opts?.artifactBuildNumber) {
+      setArtifactBuildNumber(opts.artifactBuildNumber);
+    }
+    syncInputsForWorkflow(wf, preferredEnv, nextRef);
+    setDeployRef(nextRef);
     setDeployDescription('');
     setAdvancedOpen(false);
     setProdConfirm('');
@@ -204,7 +304,28 @@ export function DeployReviewView() {
   const selectEnvironment = (envName: string) => {
     setDeployEnv(envName);
     setProdConfirm('');
-    if (activeWorkflowObj()?.inputs?.some((i) => i.name === 'environment')) {
+    const repoObj = composerRepoObj();
+    const matchedJenkinsWf = repoObj?.workflows.find(
+      (w) => w.provider === 'jenkins' && w.environment === envName,
+    );
+    if (matchedJenkinsWf) {
+      setTriggerMode('workflow');
+      setWorkflowPath(matchedJenkinsWf.path);
+      resetJenkinsStageState(matchedJenkinsWf);
+      syncInputsForWorkflow(matchedJenkinsWf, envName, deployRef().trim());
+      return;
+    }
+    const curWf = activeWorkflowObj();
+    if (curWf?.provider === 'jenkins') {
+      const ghWf = repoObj?.workflows.find((w) => w.provider !== 'jenkins');
+      if (ghWf) {
+        setWorkflowPath(ghWf.path);
+        resetJenkinsStageState(ghWf);
+        syncInputsForWorkflow(ghWf, envName, deployRef().trim());
+        return;
+      }
+    }
+    if (curWf?.inputs?.some((i) => i.name === 'environment')) {
       setWorkflowInputs((prev) => ({ ...prev, environment: envName }));
     }
   };
@@ -217,6 +338,7 @@ export function DeployReviewView() {
     setFocusedRunId(null);
     setExpandedLogIds([]);
     setCommentOpenId(null);
+    setJenkinsConfigOpen(false);
     setComposerOpen(false);
     setComposerIntent('deploy');
     setRollbackSha('');
@@ -238,6 +360,7 @@ export function DeployReviewView() {
 
   onMount(() => {
     onCleanup(() => window.clearTimeout(toastTimer));
+    void loadJenkinsConfig();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -257,7 +380,9 @@ export function DeployReviewView() {
         return;
       }
 
-      if (isTypingContext(e.target) || composerOpen()) return;
+      if (isTypingContext(e.target) || composerOpen() || jenkinsConfigOpen()) {
+        return;
+      }
 
       if (e.key === 'r') {
         const id = activeAgentId();
@@ -309,29 +434,47 @@ export function DeployReviewView() {
   const composerEnvironments = createMemo<DeploymentEnvironment[]>(() => {
     const repoObj = composerRepoObj();
     if (!repoObj) return [];
-    const existing = repoObj.environments;
+    const out = [...repoObj.environments];
+    const seen = new Set(out.map((e) => e.name));
+    for (const wf of repoObj.workflows) {
+      if (wf.provider === 'jenkins' && wf.environment && !seen.has(wf.environment)) {
+        seen.add(wf.environment);
+        out.push({
+          id: -wf.id,
+          provider: 'jenkins',
+          name: wf.environment,
+          protected: isProdEnvName(wf.environment),
+          state: 'inactive',
+          ref: repoObj.defaultBranch || 'main',
+          sha: '',
+          actor: '',
+          updatedAt: 'never',
+        });
+      }
+    }
     if (triggerMode() === 'workflow') {
       const envSpec = activeWorkflowObj()?.inputs?.find(
         (i) => i.name === 'environment',
       );
       if (envSpec?.options && envSpec.options.length > 0) {
-        return envSpec.options.map((name, idx) => {
-          const matched = existing.find((e) => e.name === name);
-          if (matched) return matched;
-          return {
-            id: -(idx + 1),
-            name,
-            protected: /^(prod|production)$/i.test(name),
-            state: 'inactive',
-            ref: repoObj.defaultBranch || 'main',
-            sha: '',
-            actor: '',
-            updatedAt: 'never',
-          };
+        envSpec.options.forEach((name, idx) => {
+          if (!seen.has(name)) {
+            seen.add(name);
+            out.push({
+              id: -(idx + 1),
+              name,
+              protected: isProdEnvName(name),
+              state: 'inactive',
+              ref: repoObj.defaultBranch || 'main',
+              sha: '',
+              actor: '',
+              updatedAt: 'never',
+            });
+          }
         });
       }
     }
-    return existing;
+    return out;
   });
 
   const selectedEnvObj = createMemo<DeploymentEnvironment | undefined>(() => {
@@ -351,11 +494,23 @@ export function DeployReviewView() {
     return inputs;
   });
 
+  const isTwoStageJenkins = createMemo(() => {
+    const wf = activeWorkflowObj();
+    return (
+      triggerMode() === 'workflow' &&
+      wf?.provider === 'jenkins' &&
+      Boolean(wf.buildJobPath)
+    );
+  });
+
   const isProtectedTarget = createMemo(() => {
+    if (isTwoStageJenkins() && jenkinsStrategy() === 'build_only') {
+      return false;
+    }
     const envName = targetEnvName();
     if (!envName) return false;
     const matched = selectedEnvObj();
-    return Boolean(matched?.protected || /^(prod|production)$/i.test(envName));
+    return Boolean(matched?.protected || isProdEnvName(envName));
   });
 
   const isProdConfirmed = createMemo(
@@ -371,10 +526,22 @@ export function DeployReviewView() {
       ).length,
   );
 
+  const parsedArtifactBuildNum = createMemo(() => {
+    const raw = artifactBuildNumber().trim();
+    if (!/^\d+$/.test(raw)) return 0;
+    const n = Number.parseInt(raw, 10);
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+  });
+
   const canDispatch = createMemo(() => {
     if (submitting()) return false;
     const repoObj = composerRepoObj();
-    if (!repoObj || !deployRef().trim()) return false;
+    if (!repoObj) return false;
+    if (isTwoStageJenkins() && jenkinsStrategy() === 'deploy_artifact') {
+      if (parsedArtifactBuildNum() <= 0) return false;
+    } else if (!deployRef().trim()) {
+      return false;
+    }
     if (triggerMode() === 'workflow' && !workflowPath()) return false;
     if (triggerMode() === 'deployment' && !deployEnv().trim()) return false;
     if (!isProdConfirmed()) {
@@ -389,6 +556,19 @@ export function DeployReviewView() {
     if (composerIntent() === 'rollback') {
       return env ? `Rollback ${env}` : 'Rollback deploy';
     }
+    if (isTwoStageJenkins()) {
+      if (jenkinsStrategy() === 'build_only') {
+        return 'Build artifact';
+      }
+      if (jenkinsStrategy() === 'deploy_artifact') {
+        const num = parsedArtifactBuildNum();
+        if (num > 0) {
+          return env ? `Deploy #${num} to ${env}` : `Deploy #${num}`;
+        }
+        return env ? `Deploy artifact to ${env}` : 'Deploy artifact';
+      }
+      return env ? `Build & deploy to ${env}` : 'Build & deploy';
+    }
     return env ? `Deploy to ${env}` : 'Dispatch deploy';
   });
 
@@ -398,13 +578,31 @@ export function DeployReviewView() {
     setActionError(null);
     setSubmitting(true);
     try {
-      const ref = deployRef().trim();
+      const wf = activeWorkflowObj();
+      const twoStage = isTwoStageJenkins();
+      const strategy = jenkinsStrategy();
+      const buildNum = parsedArtifactBuildNum();
+      const pickedArtifact = wf?.recentArtifacts?.find(
+        (a) => a.number === buildNum,
+      );
+      const ref =
+        twoStage && strategy === 'deploy_artifact'
+          ? pickedArtifact?.branch ||
+            deployRef().trim() ||
+            repoObj.currentBranch ||
+            repoObj.defaultBranch
+          : deployRef().trim();
       const env = targetEnvName();
       await dispatchAgentDeployment({
         targetId: repoObj.targetId,
         repo: repoObj.repo,
+        provider: triggerMode() === 'workflow' ? wf?.provider : 'github',
         mode: triggerMode(),
         workflowPath: triggerMode() === 'workflow' ? workflowPath() : undefined,
+        buildJobPath: twoStage ? wf?.buildJobPath : undefined,
+        jenkinsStrategy: twoStage ? strategy : undefined,
+        artifactBuildNumber:
+          twoStage && strategy === 'deploy_artifact' ? buildNum : undefined,
         environment: env || undefined,
         ref,
         inputs: triggerMode() === 'workflow' ? workflowInputs() : undefined,
@@ -412,7 +610,17 @@ export function DeployReviewView() {
       });
       setComposerOpen(false);
       setProdConfirm('');
-      showToast(`Dispatched ${env || 'deploy'} on ${ref}`);
+      if (twoStage && strategy === 'build_only') {
+        showToast(`Started artifact build on ${ref}`);
+      } else if (twoStage && strategy === 'build_and_deploy') {
+        showToast(
+          `Started artifact build → auto-deploy to ${env || 'target'}`,
+        );
+      } else if (twoStage && strategy === 'deploy_artifact') {
+        showToast(`Deploying artifact #${buildNum} to ${env || 'target'}`);
+      } else {
+        showToast(`Dispatched ${env || 'deploy'} on ${ref}`);
+      }
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Deployment action failed',
@@ -459,12 +667,20 @@ export function DeployReviewView() {
     }
   };
 
-  const handleRerun = async (repo: string, runId: number) => {
+  const handleRerun = async (repo: string, run: DeploymentRun) => {
+    const num = run.buildNumber ?? run.id;
     setActionError(null);
-    setBusyKey(`rerun-${runId}`);
+    setBusyKey(`rerun-${run.id}`);
     try {
-      await rerunAgentDeploymentRun({ repo, runId, failedOnly: true });
-      showToast(`Re-running #${runId}`);
+      await rerunAgentDeploymentRun({
+        repo,
+        runId: run.id,
+        failedOnly: true,
+        provider: run.provider,
+        workflowPath: run.workflowPath,
+        buildNumber: run.buildNumber,
+      });
+      showToast(`Re-running #${num}`);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Deployment action failed',
@@ -474,12 +690,19 @@ export function DeployReviewView() {
     }
   };
 
-  const handleCancel = async (repo: string, runId: number) => {
+  const handleCancel = async (repo: string, run: DeploymentRun) => {
+    const num = run.buildNumber ?? run.id;
     setActionError(null);
-    setBusyKey(`cancel-${runId}`);
+    setBusyKey(`cancel-${run.id}`);
     try {
-      await cancelAgentDeploymentRun({ repo, runId });
-      showToast(`Cancelled #${runId}`);
+      await cancelAgentDeploymentRun({
+        repo,
+        runId: run.id,
+        provider: run.provider,
+        workflowPath: run.workflowPath,
+        buildNumber: run.buildNumber,
+      });
+      showToast(`Cancelled #${num}`);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Deployment action failed',
@@ -493,12 +716,13 @@ export function DeployReviewView() {
     e.preventDefault();
     const draft = failureDraft();
     if (!draft || !draft.prompt.trim()) return;
+    const num = draft.run.buildNumber ?? draft.run.id;
     setActionError(null);
     setBusyKey(`send-${draft.run.id}`);
     try {
       await sendDeploymentFailureToAgent(draft.repo, draft.run, draft.prompt);
       setFailureDraft(null);
-      showToast(`Sent #${draft.run.id} logs to terminal`);
+      showToast(`Sent #${num} logs to terminal`);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Deployment action failed',
@@ -507,6 +731,18 @@ export function DeployReviewView() {
       setBusyKey(null);
     }
   };
+
+  const hasJenkinsConfigured = createMemo(() => {
+    const cfg = jenkinsConfig();
+    if (visibleRepos().some((r) => (cfg.repoJobs[r.repo]?.length ?? 0) > 0)) {
+      return true;
+    }
+    return visibleRepos().some(
+      (r) =>
+        r.workflows.some((w) => w.provider === 'jenkins') ||
+        r.environments.some((e) => e.provider === 'jenkins'),
+    );
+  });
 
   const toggleLogs = (runId: number) => {
     setExpandedLogIds((prev) =>
@@ -556,6 +792,16 @@ export function DeployReviewView() {
 
   return (
     <div class="flex h-full flex-col min-h-0 bg-canvas">
+      <Show
+        when={!jenkinsConfigOpen()}
+        fallback={
+          <JenkinsConfigPanel
+            repos={activeDeployments()}
+            onClose={() => setJenkinsConfigOpen(false)}
+            onSaved={(msg) => showToast(msg)}
+          />
+        }
+      >
       <Show
         when={!composerOpen() || !composerRepoObj()}
         fallback={
@@ -692,7 +938,181 @@ export function DeployReviewView() {
                 </div>
               </Show>
 
+              {/* 2-Stage Jenkins Pipeline Strategy (Build & Auto-deploy vs Build only vs Deploy existing artifact) */}
+              <Show when={isTwoStageJenkins()}>
+                <div class="px-4 py-3.5 space-y-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
+                      Pipeline stage
+                    </span>
+                    <span class="rounded border border-info-border/50 bg-info-bg/35 px-1.5 py-px font-mono-code text-[10px] text-info">
+                      {jenkinsStrategy() === 'build_and_deploy'
+                        ? '2-step auto-chain'
+                        : jenkinsStrategy() === 'build_only'
+                          ? 'step 1 only'
+                          : 'step 2 only'}
+                    </span>
+                  </div>
+
+                  <div class="grid grid-cols-3 gap-1 rounded border border-border-strong bg-surface/50 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setJenkinsStrategy('build_and_deploy')}
+                      class={`rounded px-2 py-1.5 text-left transition cursor-pointer ${
+                        jenkinsStrategy() === 'build_and_deploy'
+                          ? 'bg-surface-2 text-fg font-medium shadow-xs'
+                          : 'text-fg-muted hover:text-fg'
+                      }`}
+                    >
+                      <div class="text-xs truncate">Build &amp; deploy</div>
+                      <div class="text-[10px] text-fg-subtle truncate">
+                        Auto-chain 1 → 2
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setJenkinsStrategy('build_only')}
+                      class={`rounded px-2 py-1.5 text-left transition cursor-pointer ${
+                        jenkinsStrategy() === 'build_only'
+                          ? 'bg-surface-2 text-fg font-medium shadow-xs'
+                          : 'text-fg-muted hover:text-fg'
+                      }`}
+                    >
+                      <div class="text-xs truncate">Build only</div>
+                      <div class="text-[10px] text-fg-subtle truncate">
+                        Step 1 · no deploy
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setJenkinsStrategy('deploy_artifact')}
+                      class={`rounded px-2 py-1.5 text-left transition cursor-pointer ${
+                        jenkinsStrategy() === 'deploy_artifact'
+                          ? 'bg-surface-2 text-fg font-medium shadow-xs'
+                          : 'text-fg-muted hover:text-fg'
+                      }`}
+                    >
+                      <div class="text-xs truncate">Deploy artifact</div>
+                      <div class="text-[10px] text-fg-subtle truncate">
+                        Step 2 · existing #
+                      </div>
+                    </button>
+                  </div>
+
+                  <Show
+                    when={jenkinsStrategy() === 'deploy_artifact'}
+                    fallback={
+                      <Show
+                        when={jenkinsStrategy() === 'build_only'}
+                        fallback={
+                          <div class="rounded border border-border/70 bg-surface/70 px-2.5 py-2 space-y-1 font-mono-code text-2xs">
+                            <div class="flex items-center gap-1.5 text-fg">
+                              <span class="text-fg-subtle">1.</span>
+                              <span class="truncate">
+                                Build {activeWorkflowObj()?.buildJobPath}
+                              </span>
+                            </div>
+                            <div class="flex items-center gap-1.5 text-fg-muted">
+                              <span class="text-fg-subtle">2.</span>
+                              <span class="truncate">
+                                Auto-deploy {activeWorkflowObj()?.path}
+                              </span>
+                            </div>
+                          </div>
+                        }
+                      >
+                        <div class="rounded border border-border/70 bg-surface/70 px-2.5 py-2 space-y-1 font-mono-code text-2xs">
+                          <div class="flex items-center gap-1.5 text-fg">
+                            <span class="text-fg-subtle">1.</span>
+                            <span class="truncate">
+                              Build {activeWorkflowObj()?.buildJobPath}
+                            </span>
+                          </div>
+                          <div class="text-[10px] text-fg-subtle">
+                            Stops after artifact — does not auto-deploy
+                          </div>
+                        </div>
+                      </Show>
+                    }
+                  >
+                    <div class="space-y-2">
+                      <Show
+                        when={
+                          (activeWorkflowObj()?.recentArtifacts?.length ?? 0) >
+                          0
+                        }
+                      >
+                        <div class="divide-y divide-border rounded border border-border bg-surface/40 overflow-hidden">
+                          <For each={activeWorkflowObj()!.recentArtifacts}>
+                            {(art) => {
+                              const picked = () =>
+                                parsedArtifactBuildNum() === art.number;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setArtifactBuildNumber(String(art.number))
+                                  }
+                                  class={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition cursor-pointer ${
+                                    picked()
+                                      ? 'bg-surface-2 text-fg'
+                                      : 'text-fg-muted hover:bg-surface/60 hover:text-fg'
+                                  }`}
+                                >
+                                  <div class="flex items-center gap-2 min-w-0 font-mono-code text-2xs">
+                                    <span class="font-semibold text-fg shrink-0 tabular-nums">
+                                      #{art.number}
+                                    </span>
+                                    <Show when={art.branch}>
+                                      <span class="truncate">{art.branch}</span>
+                                    </Show>
+                                    <Show when={art.sha}>
+                                      <span class="rounded bg-canvas px-1 py-px text-[10px] text-fg-subtle shrink-0">
+                                        {art.sha}
+                                      </span>
+                                    </Show>
+                                  </div>
+                                  <div class="flex items-center gap-1.5 shrink-0">
+                                    <span class="font-mono-code text-[10px] text-fg-subtle">
+                                      {art.createdAt}
+                                    </span>
+                                    <Show when={picked()}>
+                                      <IconCheck class="h-3 w-3 text-accent shrink-0" />
+                                    </Show>
+                                  </div>
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </Show>
+
+                      <label class="flex items-center gap-2">
+                        <span class="text-2xs text-fg-muted shrink-0">
+                          Artifact build #
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={artifactBuildNumber()}
+                          onInput={(e) =>
+                            setArtifactBuildNumber(e.currentTarget.value)
+                          }
+                          placeholder="e.g. 2194"
+                          class="min-w-0 flex-1 rounded border border-border-strong bg-surface px-2.5 py-1 font-mono-code text-xs text-fg outline-none focus:border-accent"
+                        />
+                      </label>
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+
               {/* Git Ref + Quick Chips */}
+              <Show
+                when={
+                  !(isTwoStageJenkins() && jenkinsStrategy() === 'deploy_artifact')
+                }
+              >
               <div class="px-4 py-3.5 space-y-1.5">
                 <div class="flex items-center justify-between gap-2">
                   <label
@@ -706,7 +1126,11 @@ export function DeployReviewView() {
                       {(refName) => (
                         <button
                           type="button"
-                          onClick={() => setDeployRef(refName)}
+                          onClick={() => {
+                            const prev = deployRef().trim();
+                            setDeployRef(refName);
+                            updateBranchInputsIfSynced(refName, prev, true);
+                          }}
                           class={`rounded px-1.5 py-0.5 font-mono-code text-2xs transition cursor-pointer ${
                             deployRef().trim() === refName
                               ? 'bg-surface-2 text-fg font-medium'
@@ -724,11 +1148,17 @@ export function DeployReviewView() {
                   id="deploy-ref-input"
                   type="text"
                   value={deployRef()}
-                  onInput={(e) => setDeployRef(e.currentTarget.value)}
+                  onInput={(e) => {
+                    const prev = deployRef().trim();
+                    const nextVal = e.currentTarget.value;
+                    setDeployRef(nextVal);
+                    updateBranchInputsIfSynced(nextVal.trim(), prev);
+                  }}
                   placeholder="branch, tag, or commit SHA"
                   class="w-full rounded border border-border-strong bg-surface px-2.5 py-1.5 font-mono-code text-xs text-fg outline-none focus:border-accent"
                 />
               </div>
+              </Show>
 
               {/* Workflow Selector */}
               <Show
@@ -739,13 +1169,14 @@ export function DeployReviewView() {
               >
                 <div class="px-4 py-3.5 space-y-1.5">
                   <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
-                    Workflow
+                    Workflow / Job
                   </div>
                   <div class="divide-y divide-border rounded border border-border bg-surface/40 overflow-hidden">
                     <For each={composerRepoObj()!.workflows}>
                       {(wf) => {
                         const active = () => workflowPath() === wf.path;
-                      return (
+                        const isJenkins = () => wf.provider === 'jenkins';
+                        return (
                           <button
                             type="button"
                             onClick={() => {
@@ -755,16 +1186,22 @@ export function DeployReviewView() {
                               );
                               const currentEnv = deployEnv();
                               const nextEnv =
-                                wfEnvSpec?.options &&
+                                wf.environment ??
+                                (wfEnvSpec?.options &&
                                 wfEnvSpec.options.length > 0 &&
                                 !wfEnvSpec.options.includes(currentEnv)
                                   ? wfEnvSpec.default || wfEnvSpec.options[0]
-                                  : currentEnv;
+                                  : currentEnv);
                               if (nextEnv !== currentEnv) {
                                 setDeployEnv(nextEnv);
                                 setProdConfirm('');
                               }
-                              syncInputsForWorkflow(wf, nextEnv);
+                              resetJenkinsStageState(wf);
+                              syncInputsForWorkflow(
+                                wf,
+                                nextEnv,
+                                deployRef().trim(),
+                              );
                             }}
                             class={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition cursor-pointer ${
                               active()
@@ -773,7 +1210,14 @@ export function DeployReviewView() {
                             }`}
                           >
                             <div class="min-w-0">
-                              <div class="font-medium truncate">{wf.name}</div>
+                              <div class="flex items-center gap-1.5">
+                                <span class="font-medium truncate">
+                                  {wf.name}
+                                </span>
+                                <span class="rounded border border-border bg-canvas px-1 py-px font-mono-code text-[10px] text-fg-subtle shrink-0">
+                                  {isJenkins() ? 'Jenkins' : 'GitHub'}
+                                </span>
+                              </div>
                               <div class="font-mono-code text-2xs text-fg-subtle truncate">
                                 {wf.path}
                               </div>
@@ -1011,33 +1455,35 @@ export function DeployReviewView() {
 
                 <Show when={advancedOpen()}>
                   <div class="mt-2.5 space-y-2.5 rounded border border-border bg-surface/40 p-3">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-2xs text-fg-muted">Trigger API</span>
-                      <div class="inline-flex rounded border border-border-strong bg-canvas p-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setTriggerMode('workflow')}
-                          class={`rounded px-2 py-0.5 text-2xs transition cursor-pointer ${
-                            triggerMode() === 'workflow'
-                              ? 'bg-surface-2 text-fg font-medium'
-                              : 'text-fg-subtle hover:text-fg'
-                          }`}
-                        >
-                          Workflow dispatch
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setTriggerMode('deployment')}
-                          class={`rounded px-2 py-0.5 text-2xs transition cursor-pointer ${
-                            triggerMode() === 'deployment'
-                              ? 'bg-surface-2 text-fg font-medium'
-                              : 'text-fg-subtle hover:text-fg'
-                          }`}
-                        >
-                          GitHub Deployment
-                        </button>
+                    <Show when={activeWorkflowObj()?.provider !== 'jenkins'}>
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-2xs text-fg-muted">Trigger API</span>
+                        <div class="inline-flex rounded border border-border-strong bg-canvas p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setTriggerMode('workflow')}
+                            class={`rounded px-2 py-0.5 text-2xs transition cursor-pointer ${
+                              triggerMode() === 'workflow'
+                                ? 'bg-surface-2 text-fg font-medium'
+                                : 'text-fg-subtle hover:text-fg'
+                            }`}
+                          >
+                            Workflow dispatch
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTriggerMode('deployment')}
+                            class={`rounded px-2 py-0.5 text-2xs transition cursor-pointer ${
+                              triggerMode() === 'deployment'
+                                ? 'bg-surface-2 text-fg font-medium'
+                                : 'text-fg-subtle hover:text-fg'
+                            }`}
+                          >
+                            GitHub Deployment
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    </Show>
 
                     <Show when={triggerMode() === 'deployment'}>
                       <label class="block space-y-1">
@@ -1078,8 +1524,16 @@ export function DeployReviewView() {
                   when={isProtectedTarget() && !isProdConfirmed()}
                   fallback={
                     <span class="font-mono-code text-fg-subtle">
-                      {targetEnvName() || 'deploy'} ·{' '}
-                      {deployRef().trim() || 'no ref'}
+                      {isTwoStageJenkins() && jenkinsStrategy() === 'build_only'
+                        ? `${activeWorkflowObj()?.buildJobPath || 'artifact'} · ${deployRef().trim() || 'no ref'}`
+                        : `${targetEnvName() || 'deploy'} · ${
+                            isTwoStageJenkins() &&
+                            jenkinsStrategy() === 'deploy_artifact'
+                              ? parsedArtifactBuildNum() > 0
+                                ? `artifact #${parsedArtifactBuildNum()}`
+                                : 'pick artifact build'
+                              : deployRef().trim() || 'no ref'
+                          }`}
                     </span>
                   }
                 >
@@ -1185,7 +1639,23 @@ export function DeployReviewView() {
         <div class="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            aria-label="Refresh GitHub deployments"
+            onClick={() => {
+              setComposerOpen(false);
+              setJenkinsConfigOpen(true);
+            }}
+            title="Configure Jenkins integration"
+            class="inline-flex h-6 items-center gap-1 rounded border border-border bg-canvas px-2 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+          >
+            <IconSliders class="h-3 w-3" />
+            <span>Jenkins</span>
+            <Show when={hasJenkinsConfigured()}>
+              <span class="h-1.5 w-1.5 rounded-full bg-ok" />
+            </Show>
+          </button>
+
+          <button
+            type="button"
+            aria-label="Refresh deployments"
             title="Refresh deployments (r)"
             disabled={activeDeploymentsLoading()}
             onClick={() =>
@@ -1371,6 +1841,23 @@ export function DeployReviewView() {
                       </div>
                     </Show>
 
+                    <Show when={repo.jenkinsError}>
+                      {(jErr) => (
+                        <div class="flex items-center justify-between gap-2 border-b border-warn-border bg-warn-bg/40 px-4 py-1.5 text-2xs text-warn">
+                          <span class="min-w-0 truncate">
+                            Jenkins: {jErr()}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setJenkinsConfigOpen(true)}
+                            class="shrink-0 rounded border border-warn-border px-1.5 py-0.5 font-medium hover:bg-canvas transition cursor-pointer"
+                          >
+                            Configure
+                          </button>
+                        </div>
+                      )}
+                    </Show>
+
                     {/* Pending Approval Gates (amber rail only when waiting) */}
                     <Show when={repo.pendingApprovals.length > 0}>
                       <div class="border-b border-border border-l-2 border-l-warn bg-warn-bg/50">
@@ -1394,7 +1881,7 @@ export function DeployReviewView() {
                                           · {appr.runName}
                                         </span>
                                         <a
-                                          href={appr.url}
+                                          href={safeExternalUrl(appr.url)}
                                           target="_blank"
                                           rel="noreferrer"
                                           title="Open waiting run on GitHub"
@@ -1529,6 +2016,11 @@ export function DeployReviewView() {
                                       <span class="text-sm font-semibold text-fg">
                                         {env.name}
                                       </span>
+                                      <Show when={env.provider === 'jenkins'}>
+                                        <span class="rounded border border-border bg-surface px-1.5 py-px font-mono-code text-[10px] text-fg-subtle">
+                                          Jenkins
+                                        </span>
+                                      </Show>
                                       <Show when={env.protected}>
                                         <span
                                           title="Protected environment"
@@ -1546,22 +2038,71 @@ export function DeployReviewView() {
                                     </div>
 
                                     <div class="flex items-center gap-1.5 shrink-0 text-xs">
+                                      <Show
+                                        when={
+                                          env.provider === 'jenkins'
+                                            ? repo.workflows.find(
+                                                (w) =>
+                                                  w.provider === 'jenkins' &&
+                                                  w.environment === env.name &&
+                                                  (w.recentArtifacts?.length ??
+                                                    0) > 0,
+                                              )
+                                            : undefined
+                                        }
+                                      >
+                                        {(jWf) => {
+                                          const art = () =>
+                                            jWf().recentArtifacts![0];
+                                          return (
+                                            <button
+                                              type="button"
+                                              title={`Deploy existing artifact #${art().number}${art().branch ? ` (${art().branch})` : ''}`}
+                                              onClick={() =>
+                                                openComposer({
+                                                  repo,
+                                                  environment: env.name,
+                                                  workflowPath: jWf().path,
+                                                  ref:
+                                                    art().branch ||
+                                                    repo.currentBranch ||
+                                                    env.ref,
+                                                  jenkinsStrategy:
+                                                    'deploy_artifact',
+                                                  artifactBuildNumber: String(
+                                                    art().number,
+                                                  ),
+                                                })
+                                              }
+                                              class="rounded border border-info-border/50 bg-info-bg/35 px-2 py-0.5 font-mono-code text-2xs font-medium text-info opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 hover:brightness-110 transition cursor-pointer"
+                                            >
+                                              Deploy #{art().number}
+                                            </button>
+                                          );
+                                        }}
+                                      </Show>
                                       <button
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                          const jWf = repo.workflows.find(
+                                            (w) =>
+                                              w.provider === 'jenkins' &&
+                                              w.environment === env.name,
+                                          );
                                           openComposer({
                                             repo,
                                             environment: env.name,
+                                            workflowPath: jWf?.path,
                                             ref: repo.currentBranch || env.ref,
-                                          })
-                                        }
+                                          });
+                                        }}
                                         class="rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-medium text-fg-muted opacity-80 group-hover:opacity-100 group-focus-within:opacity-100 hover:border-border-strong hover:bg-surface-2 hover:text-fg transition cursor-pointer"
                                       >
                                         Deploy
                                       </button>
-                                      <Show when={env.url}>
+                                      <Show when={safeExternalUrl(env.url)}>
                                         <a
-                                          href={env.url}
+                                          href={safeExternalUrl(env.url)}
                                           target="_blank"
                                           rel="noreferrer"
                                           title={env.url}
@@ -1670,10 +2211,7 @@ export function DeployReviewView() {
                             {(run) => {
                               const st = () => STATE_DOT[run.status];
                               const isFocused = () => focusedRunId() === run.id;
-                              const isActive = () =>
-                                run.status === 'queued' ||
-                                run.status === 'in_progress' ||
-                                run.status === 'waiting';
+                              const isActive = () => isActiveRunState(run);
                               const isCurrentBranch = () =>
                                 Boolean(
                                   repo.currentBranch &&
@@ -1719,6 +2257,16 @@ export function DeployReviewView() {
                                       <span class="text-sm font-medium text-fg truncate">
                                         {run.name}
                                       </span>
+                                      <Show when={run.buildNumber !== undefined}>
+                                        <span class="font-mono-code text-2xs text-fg-subtle tabular-nums shrink-0">
+                                          #{run.buildNumber}
+                                        </span>
+                                      </Show>
+                                      <Show when={run.provider === 'jenkins'}>
+                                        <span class="rounded border border-border bg-surface px-1.5 py-px font-mono-code text-[10px] text-fg-subtle shrink-0">
+                                          Jenkins
+                                        </span>
+                                      </Show>
                                       <Show
                                         when={
                                           run.environment &&
@@ -1739,6 +2287,20 @@ export function DeployReviewView() {
                                           {st().label}
                                         </span>
                                       </Show>
+                                      <Show
+                                        when={
+                                          run.chainStage ===
+                                            'building_artifact' ||
+                                          run.chainStage === 'deploying'
+                                        }
+                                      >
+                                        <span class="rounded border border-info-border/50 bg-info-bg/40 px-1.5 py-px font-mono-code text-[10px] text-info shrink-0">
+                                          {run.chainStage ===
+                                          'building_artifact'
+                                            ? '1/2 Building artifact → auto-deploy'
+                                            : '2/2 Deploying'}
+                                        </span>
+                                      </Show>
                                     </div>
 
                                     <div class="flex items-center gap-1 shrink-0">
@@ -1748,7 +2310,7 @@ export function DeployReviewView() {
                                           disabled={busyKey() === `cancel-${run.id}`}
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            void handleCancel(repo.repo, run.id);
+                                            void handleCancel(repo.repo, run);
                                           }}
                                           class="inline-flex items-center gap-1 rounded border border-danger-border/60 bg-danger-bg/50 px-1.5 py-0.5 text-2xs text-danger hover:brightness-110 disabled:opacity-45 transition cursor-pointer"
                                         >
@@ -1807,7 +2369,7 @@ export function DeployReviewView() {
                                           disabled={busyKey() === `rerun-${run.id}`}
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            void handleRerun(repo.repo, run.id);
+                                            void handleRerun(repo.repo, run);
                                           }}
                                           class={`${
                                             isFocused()
@@ -1844,10 +2406,14 @@ export function DeployReviewView() {
                                       </Show>
 
                                       <a
-                                        href={run.url}
+                                        href={safeExternalUrl(run.url)}
                                         target="_blank"
                                         rel="noreferrer"
-                                        title="Open run on GitHub"
+                                        title={
+                                          run.provider === 'jenkins'
+                                            ? 'Open build in Jenkins'
+                                            : 'Open run on GitHub'
+                                        }
                                         onClick={(e) => e.stopPropagation()}
                                         class={`${
                                           isFocused()
@@ -1859,6 +2425,63 @@ export function DeployReviewView() {
                                       </a>
                                     </div>
                                   </div>
+
+                                  <Show
+                                    when={
+                                      run.provider === 'jenkins' &&
+                                      (run.upstreamBuildNumber !== undefined ||
+                                        Boolean(run.chainStage))
+                                    }
+                                  >
+                                    <div class="flex flex-wrap items-center gap-1.5 pl-5 font-mono-code text-2xs">
+                                      <Show
+                                        when={
+                                          run.upstreamBuildNumber !==
+                                            undefined &&
+                                          Boolean(
+                                            safeExternalUrl(
+                                              run.upstreamBuildUrl,
+                                            ),
+                                          )
+                                        }
+                                        fallback={
+                                          <span class="rounded border border-border bg-surface/60 px-1.5 py-px text-fg-muted tabular-nums">
+                                            {run.upstreamBuildNumber !== undefined
+                                              ? run.upstreamJobName
+                                                ? `${run.upstreamJobName} #${run.upstreamBuildNumber}`
+                                                : `artifact #${run.upstreamBuildNumber}`
+                                              : 'building artifact…'}
+                                          </span>
+                                        }
+                                      >
+                                        <a
+                                          href={safeExternalUrl(
+                                            run.upstreamBuildUrl,
+                                          )}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          onClick={(e) => e.stopPropagation()}
+                                          class="rounded border border-border bg-surface/60 px-1.5 py-px text-fg-muted hover:border-border-strong hover:text-fg transition tabular-nums"
+                                        >
+                                          {run.upstreamJobName
+                                            ? `${run.upstreamJobName} #${run.upstreamBuildNumber}`
+                                            : `artifact #${run.upstreamBuildNumber}`}
+                                        </a>
+                                      </Show>
+                                      <span class="text-fg-subtle">→</span>
+                                      <a
+                                        href={safeExternalUrl(run.url)}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        class="rounded border border-border bg-surface/60 px-1.5 py-px text-fg-muted hover:border-border-strong hover:text-fg transition tabular-nums"
+                                      >
+                                        {run.buildNumber !== undefined
+                                          ? `${run.name} #${run.buildNumber}`
+                                          : 'auto-deploy'}
+                                      </a>
+                                    </div>
+                                  </Show>
 
                                   <div class="flex items-center justify-between gap-2 pl-5">
                                     <div class="flex items-center gap-1.5 min-w-0">
@@ -1957,6 +2580,7 @@ export function DeployReviewView() {
             </div>
           </Show>
       </div>
+      </Show>
       </Show>
 
       {/* Subtle Transient Action Feedback */}

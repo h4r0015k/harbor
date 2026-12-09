@@ -5,13 +5,15 @@ import type {
   DiffLine,
   DiffMode,
   FeedbackItem,
+  GlobalStats,
+  JenkinsConfig,
+  JenkinsJobSummary,
   PlanNote,
   PullRequest,
   RepoDeployments,
   ReviewIssue,
   SecretEntry,
   TestCase,
-  GlobalStats,
 } from '../types';
 
 export const INITIAL_AGENTS: Agent[] = [
@@ -1107,7 +1109,20 @@ export const INITIAL_DEPLOYMENTS: Record<string, RepoDeployments[]> = {
       updatedAt: 'just now',
       environments: [
         {
+          id: 100,
+          provider: 'jenkins',
+          name: 'dev2',
+          protected: false,
+          state: 'active',
+          ref: 'agent/auth-refresh',
+          sha: '8f41c2a',
+          actor: 'h4r0015k',
+          updatedAt: '4m ago',
+          url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-dev2/142/',
+        },
+        {
           id: 101,
+          provider: 'github',
           name: 'staging',
           protected: false,
           state: 'active',
@@ -1120,6 +1135,7 @@ export const INITIAL_DEPLOYMENTS: Record<string, RepoDeployments[]> = {
         },
         {
           id: 102,
+          provider: 'github',
           name: 'production',
           protected: true,
           state: 'active',
@@ -1133,7 +1149,49 @@ export const INITIAL_DEPLOYMENTS: Record<string, RepoDeployments[]> = {
       ],
       workflows: [
         {
+          id: 500,
+          provider: 'jenkins',
+          environment: 'dev2',
+          buildJobPath: 'deploy/api-server-feature-artifact',
+          recentArtifacts: [
+            {
+              number: 2194,
+              branch: 'agent/auth-refresh',
+              sha: '8f41c2a',
+              timestamp: '2026-12-09 08:31:28 UTC',
+              createdAt: '4m ago',
+              url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-feature-artifact/2194/',
+            },
+            {
+              number: 2193,
+              branch: 'main',
+              sha: '4e91b02',
+              timestamp: '2026-12-09 06:15:10 UTC',
+              createdAt: '2h ago',
+              url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-feature-artifact/2193/',
+            },
+          ],
+          name: 'Jenkins · api-server-dev2',
+          path: 'deploy/api-server-dev2',
+          defaultRef: 'agent/auth-refresh',
+          inputs: [
+            {
+              name: 'BRANCH',
+              description: 'Git branch or ref to build',
+              type: 'string',
+              default: 'agent/auth-refresh',
+            },
+            {
+              name: 'RUN_MIGRATIONS',
+              description: 'Execute pending DB migrations after rollout',
+              type: 'boolean',
+              default: 'false',
+            },
+          ],
+        },
+        {
           id: 501,
+          provider: 'github',
           name: 'Deploy API Service',
           path: '.github/workflows/deploy.yml',
           defaultRef: 'agent/auth-refresh',
@@ -1162,6 +1220,7 @@ export const INITIAL_DEPLOYMENTS: Record<string, RepoDeployments[]> = {
         },
         {
           id: 502,
+          provider: 'github',
           name: 'Build Release Artifact',
           path: '.github/workflows/release.yml',
           defaultRef: 'main',
@@ -1184,7 +1243,28 @@ export const INITIAL_DEPLOYMENTS: Record<string, RepoDeployments[]> = {
       ],
       runs: [
         {
+          id: 910142,
+          provider: 'jenkins',
+          buildNumber: 142,
+          chainStage: 'chained_complete',
+          upstreamBuildNumber: 2194,
+          upstreamJobName: 'api-server-feature-artifact',
+          upstreamBuildUrl:
+            'https://jenkins.acme-internal.example/job/deploy/job/api-server-feature-artifact/2194/',
+          name: 'api-server-dev2',
+          workflowPath: 'deploy/api-server-dev2',
+          environment: 'dev2',
+          ref: 'agent/auth-refresh',
+          sha: '8f41c2a',
+          status: 'success',
+          actor: 'h4r0015k',
+          createdAt: '4m ago',
+          duration: '1m 09s',
+          url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-dev2/142/',
+        },
+        {
           id: 8841201,
+          provider: 'github',
           name: 'Deploy API Service',
           workflowPath: '.github/workflows/deploy.yml',
           environment: 'production',
@@ -1689,6 +1769,17 @@ export const MOCK_SECRETS: SecretEntry[] = [
     hasValue: true,
     updatedAt: '3d ago',
   },
+  {
+    id: 'sec-jenkins-ci',
+    key: 'JENKINS_CI_TOKEN',
+    env: 'ci',
+    url: 'https://jenkins.acme-internal.example',
+    username: 'h4r0015k',
+    description: 'Jenkins API token for triggering dev/staging deploy jobs',
+    allowMcp: false,
+    hasValue: true,
+    updatedAt: 'Today',
+  },
 ];
 
 export const MOCK_SECRET_VALUES: Record<string, string> = {
@@ -1696,6 +1787,62 @@ export const MOCK_SECRET_VALUES: Record<string, string> = {
   'sec-dev3-admin-token': 'hbr_dev3_adm_8f91c2a7d4e0b631',
   'sec-dev1-api-base': 'https://api.dev1.acme-internal.example/restapi',
   'sec-staging-stripe': 'whsec_test_51P9xKqL2mN8rT4vY9',
+  'sec-jenkins-ci': '119c8e2a4b7d9f01e3c5a6b8d2f40719a1',
+};
+
+export const MOCK_JENKINS_JOBS: JenkinsJobSummary[] = [
+  {
+    name: 'api-server-feature-artifact',
+    fullName: 'deploy/api-server-feature-artifact',
+    url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-feature-artifact/',
+  },
+  {
+    name: 'api-server-dev2',
+    fullName: 'deploy/api-server-dev2',
+    url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-dev2/',
+  },
+  {
+    name: 'api-server-dev3',
+    fullName: 'deploy/api-server-dev3',
+    url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-dev3/',
+  },
+  {
+    name: 'api-server-prod',
+    fullName: 'deploy/api-server-prod',
+    url: 'https://jenkins.acme-internal.example/job/deploy/job/api-server-prod/',
+  },
+  {
+    name: 'web-app-dev2',
+    fullName: 'deploy/web-app-dev2',
+    url: 'https://jenkins.acme-internal.example/job/deploy/job/web-app-dev2/',
+  },
+  {
+    name: 'web-app-dev3',
+    fullName: 'deploy/web-app-dev3',
+    url: 'https://jenkins.acme-internal.example/job/deploy/job/web-app-dev3/',
+  },
+];
+
+export const MOCK_JENKINS_CONFIG: JenkinsConfig = {
+  secretId: 'sec-jenkins-ci',
+  secretKey: 'JENKINS_CI_TOKEN',
+  serverUrl: 'https://jenkins.acme-internal.example',
+  repoJobs: {
+    'h4r0015k/api-server': [
+      {
+        environment: 'dev2',
+        jobPath: 'deploy/api-server-dev2',
+        buildJobPath: 'deploy/api-server-feature-artifact',
+        protected: false,
+      },
+      {
+        environment: 'dev3',
+        jobPath: 'deploy/api-server-dev3',
+        buildJobPath: 'deploy/api-server-feature-artifact',
+        protected: false,
+      },
+    ],
+  },
 };
 
 

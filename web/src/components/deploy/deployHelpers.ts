@@ -44,6 +44,10 @@ export function splitRepoSlug(slug: string): { owner: string; name: string } {
   return { owner: slug.slice(0, idx), name: slug.slice(idx + 1) };
 }
 
+export function isProdEnvName(name: string): boolean {
+  return /^(prod|production)$/i.test(name.trim());
+}
+
 export function runTitleAlreadyHasEnv(name: string, env?: string): boolean {
   const e = env?.trim().toLowerCase();
   if (!e) return false;
@@ -52,9 +56,13 @@ export function runTitleAlreadyHasEnv(name: string, env?: string): boolean {
 
 export function formatDefaultFailurePrompt(repo: string, run: DeploymentRun): string {
   const target = run.environment ? `${repo} (${run.environment})` : repo;
+  const isJenkins = run.provider === 'jenkins';
+  const numLabel = run.buildNumber ?? run.id;
+  const sourceLabel = isJenkins ? 'Jenkins build' : 'GitHub deployment run';
+  const workflowLabel = isJenkins ? 'Job' : 'Workflow';
   const lines = [
-    `Investigate failed GitHub deployment run #${run.id} for ${target} on ref ${run.ref} (${run.sha}):`,
-    `- Workflow: ${run.name} (${run.workflowPath})`,
+    `Investigate failed ${sourceLabel} #${numLabel} for ${target} on ref ${run.ref} (${run.sha}):`,
+    `- ${workflowLabel}: ${run.name} (${run.workflowPath})`,
   ];
   if (run.failedSummary) {
     lines.push(`- Failure: ${run.failedSummary}`);

@@ -4,6 +4,7 @@ import type {
   AgentPlan,
   CreateAgentInput,
   CreateTargetInput,
+  DeployProvider,
   DeploymentRun,
   DiffFile,
   DiffMode,
@@ -12,6 +13,11 @@ import type {
   DispatchDeploymentInput,
   FeedbackItem,
   GlobalStats,
+  JenkinsConfig,
+  JenkinsDiscoverResult,
+  JenkinsJobMapping,
+  JenkinsJobSummary,
+  JenkinsTestResult,
   PlanStep,
   PullRequest,
   RepoDeployments,
@@ -226,16 +232,55 @@ interface HarborAPI {
   ): Promise<void>;
   rerunDeploymentRun(
     agentId: string,
-    payload: { repo: string; runId: number; failedOnly?: boolean },
+    payload: {
+      repo: string;
+      runId: number;
+      failedOnly?: boolean;
+      provider?: DeployProvider;
+      workflowPath?: string;
+      buildNumber?: number;
+    },
   ): Promise<DeploymentRun>;
   cancelDeploymentRun(
     agentId: string,
-    payload: { repo: string; runId: number },
+    payload: {
+      repo: string;
+      runId: number;
+      provider?: DeployProvider;
+      workflowPath?: string;
+      buildNumber?: number;
+    },
   ): Promise<void>;
   sendDeploymentFailureToAgent(
     agentId: string,
-    payload: { repo: string; runId: number; prompt: string },
+    payload: {
+      repo: string;
+      runId: number;
+      prompt: string;
+      provider?: DeployProvider;
+      workflowPath?: string;
+      buildNumber?: number;
+    },
   ): Promise<{ injected?: boolean }>;
+  getJenkinsConfig(): Promise<JenkinsConfig>;
+  saveJenkinsConfig(input: {
+    secretId: string;
+    proxySecretId?: string;
+    repoJobs: Record<string, JenkinsJobMapping[]>;
+  }): Promise<JenkinsConfig>;
+  testJenkinsConnection(
+    secretId: string,
+    proxySecretId?: string,
+  ): Promise<JenkinsTestResult>;
+  listJenkinsJobs(
+    secretId?: string,
+    proxySecretId?: string,
+  ): Promise<JenkinsJobSummary[]>;
+  discoverJenkinsMappings(
+    secretId: string,
+    repos: string[],
+    proxySecretId?: string,
+  ): Promise<JenkinsDiscoverResult>;
   getGlobalStats(opts?: { refresh?: boolean }): Promise<GlobalStats>;
   listSecrets(): Promise<{ secrets: SecretEntry[]; keyBackend?: string }>;
   createSecret(input: UpsertSecretInput): Promise<SecretEntry>;
@@ -266,6 +311,8 @@ interface MockState {
   deployments: Record<string, RepoDeployments[]>;
   secrets: SecretEntry[];
   secretValues: Record<string, string>;
+  jenkinsConfig: JenkinsConfig;
+  jenkinsJobs: JenkinsJobSummary[];
 }
 
 let mockStatePromise: Promise<MockState> | null = null;
@@ -283,6 +330,8 @@ function getMockState(): Promise<MockState> {
       deployments: structuredClone(m.INITIAL_DEPLOYMENTS),
       secrets: structuredClone(m.MOCK_SECRETS),
       secretValues: structuredClone(m.MOCK_SECRET_VALUES),
+      jenkinsConfig: structuredClone(m.MOCK_JENKINS_CONFIG),
+      jenkinsJobs: structuredClone(m.MOCK_JENKINS_JOBS),
     }));
   }
   return mockStatePromise;
@@ -682,20 +731,58 @@ const mockApi: HarborAPI = {
     const target = list.find((d) => d.repo === input.repo || d.targetId === input.targetId);
     const runId = Math.floor(8850000 + (Date.now() % 10000));
     const wf = target?.workflows.find((w) => w.path === input.workflowPath);
+    const provider: DeployProvider = input.provider ?? wf?.provider ?? 'github';
+    const buildNumber =
+      provider === 'jenkins' ? Math.floor(143 + (Date.now() % 100)) : undefined;
+    const resolvedBuildJob = input.buildJobPath ?? wf?.buildJobPath ?? '';
+    const isBuildOnly =
+      provider === 'jenkins' &&
+      Boolean(resolvedBuildJob) &&
+      input.jenkinsStrategy === 'build_only';
+    const hasChainBuild =
+      provider === 'jenkins' && Boolean(resolvedBuildJob) && !isBuildOnly;
+    const chainStage: DeploymentRun['chainStage'] = hasChainBuild
+      ? input.jenkinsStrategy === 'deploy_artifact'
+        ? 'deploying'
+        : 'building_artifact'
+      : undefined;
+    const upstreamBuildNumber =
+      hasChainBuild && input.jenkinsStrategy === 'deploy_artifact'
+        ? input.artifactBuildNumber ?? wf?.recentArtifacts?.[0]?.number ?? 2194
+        : undefined;
+    const baseUrl = ms.jenkinsConfig.serverUrl || 'https://jenkins.acme-internal.example';
+    const runWorkflowPath = isBuildOnly
+      ? resolvedBuildJob
+      : input.workflowPath || '.github/workflows/deploy.yml';
+    const jobSegments = runWorkflowPath
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => `job/${encodeURIComponent(seg)}`)
+      .join('/');
     const run: DeploymentRun = {
       id: runId,
-      name:
-        input.mode === 'workflow'
+      provider,
+      buildNumber,
+      chainStage,
+      upstreamBuildNumber,
+      name: isBuildOnly
+        ? resolvedBuildJob.split('/').pop() || 'Artifact build'
+        : input.mode === 'workflow'
           ? wf?.name || input.workflowPath?.split('/').pop() || 'Workflow dispatch'
           : `Deploy to ${input.environment || 'production'}`,
-      workflowPath: input.workflowPath || '.github/workflows/deploy.yml',
-      environment: input.environment || input.inputs?.environment || 'staging',
+      workflowPath: runWorkflowPath,
+      environment: isBuildOnly
+        ? undefined
+        : input.environment || wf?.environment || input.inputs?.environment || 'staging',
       ref: input.ref,
       sha: '9e2a41f',
-      status: 'queued',
+      status: chainStage === 'building_artifact' ? 'in_progress' : 'queued',
       actor: 'h4r0015k',
       createdAt: 'just now',
-      url: `https://github.com/${input.repo}/actions/runs/${runId}`,
+      url:
+        provider === 'jenkins'
+          ? `${baseUrl.replace(/\/$/, '')}/${jobSegments}/${buildNumber}/`
+          : `https://github.com/${input.repo}/actions/runs/${runId}`,
     };
     if (target) {
       target.runs = [run, ...target.runs];
@@ -862,6 +949,96 @@ const mockApi: HarborAPI = {
   async revealSecret(id) {
     const ms = await getMockState();
     return ms.secretValues[id] ?? '';
+  },
+
+  async getJenkinsConfig() {
+    const ms = await getMockState();
+    return structuredClone(ms.jenkinsConfig);
+  },
+
+  async saveJenkinsConfig(input) {
+    const ms = await getMockState();
+    const sec = ms.secrets.find((s) => s.id === input.secretId);
+    const proxySec = input.proxySecretId
+      ? ms.secrets.find((s) => s.id === input.proxySecretId)
+      : undefined;
+    ms.jenkinsConfig = {
+      secretId: input.secretId,
+      secretKey: sec?.key,
+      proxySecretId: input.proxySecretId || undefined,
+      proxySecretKey: proxySec?.key,
+      serverUrl: sec?.url,
+      repoJobs: structuredClone(input.repoJobs),
+    };
+    return structuredClone(ms.jenkinsConfig);
+  },
+
+  async testJenkinsConnection(secretId, proxySecretId) {
+    const ms = await getMockState();
+    const sec = ms.secrets.find((s) => s.id === secretId);
+    if (!sec) {
+      return { ok: false, error: 'Secret not found' };
+    }
+    if (!sec.url) {
+      return { ok: false, error: 'Selected secret has no Jenkins URL' };
+    }
+    if (proxySecretId) {
+      const pSec = ms.secrets.find((s) => s.id === proxySecretId);
+      if (!pSec || !pSec.username) {
+        return {
+          ok: false,
+          error: 'Reverse proxy secret must include a username and password',
+        };
+      }
+    }
+    return {
+      ok: true,
+      url: sec.url,
+      nodeName: 'built-in',
+    };
+  },
+
+  async listJenkinsJobs() {
+    const ms = await getMockState();
+    return structuredClone(ms.jenkinsJobs);
+  },
+
+  async discoverJenkinsMappings(secretId, repos) {
+    const ms = await getMockState();
+    const sec = ms.secrets.find((s) => s.id === secretId);
+    if (!sec) {
+      throw new ApiError('Selected Vault secret not found');
+    }
+    const repoJobs: Record<string, JenkinsJobMapping[]> = {};
+    let matchedCount = 0;
+    for (const repo of repos) {
+      const existing = ms.jenkinsConfig.repoJobs[repo];
+      if (existing && existing.length > 0) {
+        repoJobs[repo] = structuredClone(existing);
+        matchedCount += existing.length;
+        continue;
+      }
+      const base = repo.split('/').pop() || repo;
+      const generated: JenkinsJobMapping[] = [
+        {
+          environment: 'dev',
+          jobPath: `1-${base}-feature-deploy-to-dev`,
+          buildJobPath: `${base}-feature-artifact`,
+          pipelineName: `${base}-feature-pipeline`,
+          protected: false,
+        },
+        {
+          environment: 'dev2',
+          jobPath: `1-${base}-feature-deploy-to-dev2`,
+          buildJobPath: `${base}-feature-artifact`,
+          pipelineName: `${base}-feature-pipeline`,
+          protected: false,
+        },
+      ];
+      repoJobs[repo] = generated;
+      matchedCount += generated.length;
+    }
+    return { repoJobs, matchedCount };
   },
 };
 
@@ -1238,6 +1415,46 @@ const httpApi: HarborAPI = {
       apiUrl(`/api/secrets/${encodeURIComponent(id)}/reveal`),
     ).then((res) => res.value);
   },
+
+  getJenkinsConfig() {
+    return jsonRequest<JenkinsConfig>(apiUrl('/api/jenkins/config'));
+  },
+
+  saveJenkinsConfig(input) {
+    return jsonRequest<JenkinsConfig>(apiUrl('/api/jenkins/config'), {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  testJenkinsConnection(secretId, proxySecretId) {
+    return jsonRequest<JenkinsTestResult>(apiUrl('/api/jenkins/test'), {
+      method: 'POST',
+      body: JSON.stringify({
+        secretId,
+        ...(proxySecretId ? { proxySecretId } : {}),
+      }),
+    });
+  },
+
+  listJenkinsJobs(secretId, proxySecretId) {
+    const params = new URLSearchParams();
+    if (secretId) params.set('secretId', secretId);
+    if (proxySecretId) params.set('proxySecretId', proxySecretId);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return jsonRequest<JenkinsJobSummary[]>(apiUrl(`/api/jenkins/jobs${qs}`));
+  },
+
+  discoverJenkinsMappings(secretId, repos, proxySecretId) {
+    return jsonRequest<JenkinsDiscoverResult>(apiUrl('/api/jenkins/discover'), {
+      method: 'POST',
+      body: JSON.stringify({
+        secretId,
+        repos,
+        ...(proxySecretId ? { proxySecretId } : {}),
+      }),
+    });
+  },
 };
 
 function currentApi(): HarborAPI {
@@ -1299,4 +1516,12 @@ export const api: HarborAPI = {
   updateSecret: (id, patch) => currentApi().updateSecret(id, patch),
   deleteSecret: (id) => currentApi().deleteSecret(id),
   revealSecret: (id) => currentApi().revealSecret(id),
+  getJenkinsConfig: () => currentApi().getJenkinsConfig(),
+  saveJenkinsConfig: (input) => currentApi().saveJenkinsConfig(input),
+  testJenkinsConnection: (secretId, proxySecretId) =>
+    currentApi().testJenkinsConnection(secretId, proxySecretId),
+  listJenkinsJobs: (secretId, proxySecretId) =>
+    currentApi().listJenkinsJobs(secretId, proxySecretId),
+  discoverJenkinsMappings: (secretId, repos, proxySecretId) =>
+    currentApi().discoverJenkinsMappings(secretId, repos, proxySecretId),
 };

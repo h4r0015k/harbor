@@ -32,6 +32,7 @@ import type {
   AgentPlan,
   AgentStatus,
   CreateAgentInput,
+  DeployProvider,
   DeploymentRun,
   DiffFile,
   DiffMode,
@@ -41,6 +42,11 @@ import type {
   FeedbackItem,
   FontScale,
   GlobalStats,
+  JenkinsConfig,
+  JenkinsDiscoverResult,
+  JenkinsJobMapping,
+  JenkinsJobSummary,
+  JenkinsTestResult,
   PlanNote,
   PlanNoteKind,
   PlanStep,
@@ -200,6 +206,13 @@ const [globalStatsLoading, setGlobalStatsLoading] = createSignal(false);
 const [globalStatsError, setGlobalStatsError] = createSignal<string | null>(
   null,
 );
+const [jenkinsConfig, setJenkinsConfig] = createSignal<JenkinsConfig>({
+  secretId: '',
+  repoJobs: {},
+});
+const [jenkinsConfigLoading, setJenkinsConfigLoading] = createSignal(false);
+const [jenkinsJobs, setJenkinsJobs] = createSignal<JenkinsJobSummary[]>([]);
+const [jenkinsJobsLoading, setJenkinsJobsLoading] = createSignal(false);
 const FONT_SCALE_STORAGE_KEY = 'harbor.fontScale';
 
 function resolveInitialFontScale(): FontScale {
@@ -1780,7 +1793,7 @@ export async function sendPRThreadsToAgent(threadIds: string[]): Promise<void> {
           targetId: pr.targetId,
           targetName: pr.targetName,
           filePath: thread.filePath,
-          lineNumber: thread.lineNumber,
+          lineNumber: thread.lineNumber > 0 ? thread.lineNumber : undefined,
           codeSnippet: thread.codeSnippet,
           body: thread.body,
           author: thread.author,
@@ -2481,15 +2494,25 @@ function scheduleSimulatedRunCompletion(
             ? r
             : {
                 ...r,
-                runs: r.runs.map((run) =>
-                  run.id === runId && run.status === 'queued'
-                    ? { ...run, status: 'in_progress' }
-                    : run,
-                ),
+                runs: r.runs.map((run) => {
+                  if (run.id !== runId) return run;
+                  if (run.chainStage === 'building_artifact') {
+                    return {
+                      ...run,
+                      status: 'in_progress' as const,
+                      chainStage: 'deploying' as const,
+                      upstreamBuildNumber: run.upstreamBuildNumber ?? 2195,
+                    };
+                  }
+                  if (run.status === 'queued') {
+                    return { ...run, status: 'in_progress' as const };
+                  }
+                  return run;
+                }),
               },
         ),
     );
-  }, 600);
+  }, 1100);
 
   window.setTimeout(() => {
     if (!hasAgent(agentId)) return;
@@ -2503,7 +2526,14 @@ function scheduleSimulatedRunCompletion(
           const nextRuns = r.runs.map((run) => {
             if (run.id !== runId || run.status === 'cancelled') return run;
             completed = true;
-            return { ...run, status: 'success' as const, duration: '24s' };
+            return {
+              ...run,
+              status: 'success' as const,
+              duration: '24s',
+              ...(run.chainStage
+                ? { chainStage: 'chained_complete' as const }
+                : {}),
+            };
           });
           if (!completed || !envName) return { ...r, runs: nextRuns };
           const hasEnv = r.environments.some((e) => e.name === envName);
@@ -2706,6 +2736,9 @@ export async function rerunAgentDeploymentRun(payload: {
   repo: string;
   runId: number;
   failedOnly?: boolean;
+  provider?: DeployProvider;
+  workflowPath?: string;
+  buildNumber?: number;
 }): Promise<void> {
   const id = activeAgentId();
   if (!id || !hasAgent(id)) return;
@@ -2713,7 +2746,7 @@ export async function rerunAgentDeploymentRun(payload: {
   if (!isMockMode()) {
     await api.rerunDeploymentRun(id, payload);
     await loadAgentDeployments(id, { refresh: true });
-    announce(`Re-running workflow #${payload.runId}`);
+    announce(`Re-running workflow #${payload.buildNumber ?? payload.runId}`);
     return;
   }
 
@@ -2731,12 +2764,15 @@ export async function rerunAgentDeploymentRun(payload: {
     cloned.ref,
     cloned.sha,
   );
-  announce(`Re-running workflow #${payload.runId}`);
+  announce(`Re-running workflow #${payload.buildNumber ?? payload.runId}`);
 }
 
 export async function cancelAgentDeploymentRun(payload: {
   repo: string;
   runId: number;
+  provider?: DeployProvider;
+  workflowPath?: string;
+  buildNumber?: number;
 }): Promise<void> {
   const id = activeAgentId();
   if (!id || !hasAgent(id)) return;
@@ -2744,7 +2780,7 @@ export async function cancelAgentDeploymentRun(payload: {
   if (!isMockMode()) {
     await api.cancelDeploymentRun(id, payload);
     await loadAgentDeployments(id, { refresh: true });
-    announce(`Cancelled workflow #${payload.runId}`);
+    announce(`Cancelled workflow #${payload.buildNumber ?? payload.runId}`);
     return;
   }
 
@@ -2762,7 +2798,7 @@ export async function cancelAgentDeploymentRun(payload: {
     ),
   );
   void api.cancelDeploymentRun(id, payload).catch(() => {});
-  announce(`Cancelled workflow #${payload.runId}`);
+  announce(`Cancelled workflow #${payload.buildNumber ?? payload.runId}`);
 }
 
 export async function sendDeploymentFailureToAgent(
@@ -2775,15 +2811,19 @@ export async function sendDeploymentFailureToAgent(
   const body = prompt.trim();
   if (!body) return;
 
-  setAgentStatus(id, 'working', `Investigating failed deploy #${run.id}`);
+  const displayNum = run.buildNumber ?? run.id;
+  setAgentStatus(id, 'working', `Investigating failed deploy #${displayNum}`);
   if (!isMockMode()) {
     const res = await api.sendDeploymentFailureToAgent(id, {
       repo,
       runId: run.id,
       prompt: body,
+      provider: run.provider,
+      workflowPath: run.workflowPath,
+      buildNumber: run.buildNumber,
     });
     if (res.injected) {
-      announce(`Sent failed deploy #${run.id} logs to Claude`);
+      announce(`Sent failed deploy #${displayNum} logs to Claude`);
     }
     return;
   }
@@ -2793,7 +2833,82 @@ export async function sendDeploymentFailureToAgent(
     id,
     `\r\n\x1b[34m❯ [harbor deploy failure]\x1b[0m\r\n${formatted}\r\n\r\n\x1b[32m✻ Analyzing deployment failure on ${run.environment || repo}...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
   );
-  announce(`Sent failed deploy #${run.id} to agent`);
+  announce(`Sent failed deploy #${displayNum} to agent`);
+}
+
+export async function loadJenkinsConfig(): Promise<JenkinsConfig> {
+  setJenkinsConfigLoading(true);
+  try {
+    const cfg = await api.getJenkinsConfig();
+    const normalized: JenkinsConfig = {
+      secretId: cfg.secretId ?? '',
+      secretKey: cfg.secretKey,
+      proxySecretId: cfg.proxySecretId ?? '',
+      proxySecretKey: cfg.proxySecretKey,
+      serverUrl: cfg.serverUrl,
+      repoJobs: cfg.repoJobs ?? {},
+    };
+    setJenkinsConfig(normalized);
+    return normalized;
+  } catch {
+    const fallback: JenkinsConfig = { secretId: '', repoJobs: {} };
+    setJenkinsConfig(fallback);
+    return fallback;
+  } finally {
+    setJenkinsConfigLoading(false);
+  }
+}
+
+export async function saveJenkinsConfig(input: {
+  secretId: string;
+  proxySecretId?: string;
+  repoJobs: Record<string, JenkinsJobMapping[]>;
+}): Promise<JenkinsConfig> {
+  const saved = await api.saveJenkinsConfig(input);
+  const normalized: JenkinsConfig = {
+    secretId: saved.secretId ?? '',
+    secretKey: saved.secretKey,
+    proxySecretId: saved.proxySecretId ?? '',
+    proxySecretKey: saved.proxySecretKey,
+    serverUrl: saved.serverUrl,
+    repoJobs: saved.repoJobs ?? {},
+  };
+  setJenkinsConfig(normalized);
+  const id = activeAgentId();
+  if (id && hasAgent(id)) {
+    void loadAgentDeployments(id, { refresh: true });
+  }
+  announce('Saved Jenkins configuration');
+  return normalized;
+}
+
+export function testJenkinsConnection(
+  secretId: string,
+  proxySecretId?: string,
+): Promise<JenkinsTestResult> {
+  return api.testJenkinsConnection(secretId, proxySecretId);
+}
+
+export async function loadJenkinsJobs(
+  secretId?: string,
+  proxySecretId?: string,
+): Promise<JenkinsJobSummary[]> {
+  setJenkinsJobsLoading(true);
+  try {
+    const list = await api.listJenkinsJobs(secretId, proxySecretId);
+    setJenkinsJobs(list ?? []);
+    return list ?? [];
+  } finally {
+    setJenkinsJobsLoading(false);
+  }
+}
+
+export function discoverJenkinsMappings(
+  secretId: string,
+  repos: string[],
+  proxySecretId?: string,
+): Promise<JenkinsDiscoverResult> {
+  return api.discoverJenkinsMappings(secretId, repos, proxySecretId);
 }
 
 export async function checkLocalDaemon(customUrl?: string): Promise<boolean> {
@@ -3193,6 +3308,10 @@ export {
   globalStats,
   globalStatsLoading,
   globalStatsError,
+  jenkinsConfig,
+  jenkinsConfigLoading,
+  jenkinsJobs,
+  jenkinsJobsLoading,
   reviewTab,
   setReviewTab,
   diffMode,
