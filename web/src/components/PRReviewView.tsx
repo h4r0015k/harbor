@@ -7,7 +7,7 @@ import {
   onMount,
   Show,
 } from 'solid-js';
-import { isTypingContext } from '../lib/format';
+import { isTypingContext, safeExternalUrl } from '../lib/format';
 import { TOKEN_CLASS, tokenizeCodeLine } from '../lib/syntax';
 import type { CICheck, PullRequest } from '../types';
 import {
@@ -433,7 +433,7 @@ export function PRReviewView() {
                           <RefreshButton />
                         </Show>
                         <a
-                          href={pr.url}
+                          href={safeExternalUrl(pr.url)}
                           target="_blank"
                           rel="noreferrer"
                           class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg"
@@ -524,7 +524,7 @@ export function PRReviewView() {
                     fallback={
                       <div class="px-3.5 py-3 text-xs text-fg-subtle">
                         {pr.threads.length === 0
-                          ? 'No review threads yet.'
+                          ? 'No review threads or comments yet.'
                           : 'All review threads resolved.'}
                       </div>
                     }
@@ -554,7 +554,11 @@ export function PRReviewView() {
                               <div class="flex items-start gap-2.5">
                                 <input
                                   type="checkbox"
-                                  aria-label={`Select comment on ${thread.filePath}:${thread.lineNumber}`}
+                                  aria-label={
+                                    thread.filePath
+                                      ? `Select comment on ${thread.filePath}:${thread.lineNumber}`
+                                      : `Select comment from @${thread.author}`
+                                  }
                                   checked={isChecked()}
                                   onChange={() => toggleThread(thread.id)}
                                   class="mt-0.5 rounded border-border-strong bg-canvas accent-accent cursor-pointer shrink-0"
@@ -583,9 +587,22 @@ export function PRReviewView() {
                                       <span class="font-medium text-fg shrink-0">
                                         @{thread.author}
                                       </span>
-                                      <span class="truncate font-mono-code text-fg-subtle">
-                                        {thread.filePath}:{thread.lineNumber}
-                                      </span>
+                                      <Show
+                                        when={thread.filePath}
+                                        fallback={
+                                          <span class="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-2xs font-medium text-fg-muted shrink-0">
+                                            {thread.kind === 'review'
+                                              ? thread.reviewState
+                                                ? `Review · ${thread.reviewState.replace('_', ' ')}`
+                                                : 'Review comment'
+                                              : 'General comment'}
+                                          </span>
+                                        }
+                                      >
+                                        <span class="truncate font-mono-code text-fg-subtle">
+                                          {thread.filePath}:{thread.lineNumber}
+                                        </span>
+                                      </Show>
                                       <Show when={replyCount() > 0}>
                                         <span class="inline-flex shrink-0 items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-2xs font-medium text-ok">
                                           <IconCheck class="h-2.5 w-2.5" />
@@ -601,9 +618,9 @@ export function PRReviewView() {
                                       <span class="text-fg-subtle">
                                         {thread.createdAt}
                                       </span>
-                                      <Show when={thread.url}>
+                                      <Show when={safeExternalUrl(thread.url)}>
                                         <a
-                                          href={thread.url}
+                                          href={safeExternalUrl(thread.url)}
                                           target="_blank"
                                           rel="noreferrer"
                                           title="Open review comment on GitHub"
@@ -658,9 +675,15 @@ export function PRReviewView() {
                                                   <span class="text-fg-subtle">
                                                     {reply.createdAt}
                                                   </span>
-                                                  <Show when={reply.url}>
+                                                  <Show
+                                                    when={safeExternalUrl(
+                                                      reply.url,
+                                                    )}
+                                                  >
                                                     <a
-                                                      href={reply.url}
+                                                      href={safeExternalUrl(
+                                                        reply.url,
+                                                      )}
                                                       target="_blank"
                                                       rel="noreferrer"
                                                       title="Open reply on GitHub"
@@ -684,7 +707,9 @@ export function PRReviewView() {
                                           when={replyCount() > replies().length}
                                         >
                                           <a
-                                            href={thread.url || pr.url}
+                                            href={safeExternalUrl(
+                                              thread.url || pr.url,
+                                            )}
                                             target="_blank"
                                             rel="noreferrer"
                                             onClick={(e) => e.stopPropagation()}
@@ -736,9 +761,20 @@ export function PRReviewView() {
                                   @{thread.author}
                                 </span>{' '}
                                 ·{' '}
-                                <span class="font-mono-code text-fg-subtle">
-                                  {thread.filePath}:{thread.lineNumber}
-                                </span>
+                                <Show
+                                  when={thread.filePath}
+                                  fallback={
+                                    <span class="text-fg-subtle">
+                                      {thread.kind === 'review'
+                                        ? 'Review comment'
+                                        : 'General comment'}
+                                    </span>
+                                  }
+                                >
+                                  <span class="font-mono-code text-fg-subtle">
+                                    {thread.filePath}:{thread.lineNumber}
+                                  </span>
+                                </Show>
                                 <Show when={count() > 0}>
                                   <span class="text-fg-subtle">
                                     {' '}

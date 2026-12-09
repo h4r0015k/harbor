@@ -1,5 +1,13 @@
 import type { AgentPlan, FeedbackItem, PlanNote, ReviewIssue } from '../types';
 
+export function safeExternalUrl(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export function computeContentHash(input: string): string {
   let h = 2166136261;
   for (let i = 0; i < input.length; i++) {
@@ -142,6 +150,9 @@ export function formatFeedbackPrompt(items: FeedbackItem[]): string {
     .map((item, idx) => {
       const who = item.author ? ` (from @${item.author})` : '';
       const scope = `[${item.targetName}]`;
+      if (!item.filePath) {
+        return [`${idx + 1}. ${scope} PR comment${who}`, `   Note: ${item.body}`].join('\n');
+      }
       if (item.lineNumber !== undefined) {
         const lines = [
           `${idx + 1}. ${scope} \`${item.filePath}:${item.lineNumber}\`${who}`,

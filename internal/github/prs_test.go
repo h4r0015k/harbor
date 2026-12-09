@@ -90,6 +90,44 @@ func TestFetchBranchPullRequestsMapping(t *testing.T) {
                 }
               ]
             },
+            "comments": {
+              "nodes": [
+                {
+                  "id": "ic-1",
+                  "author": { "login": "subodh-bigpicture" },
+                  "body": "Three follow-up requests as a general comment.",
+                  "createdAt": "2026-12-02T08:12:00Z",
+                  "url": "https://github.com/bigpicture-cryptonyte/cp-junomoney-restapi/pull/1373#issuecomment-1",
+                  "isMinimized": false
+                },
+                {
+                  "id": "ic-hidden",
+                  "author": { "login": "bot" },
+                  "body": "Outdated hidden comment",
+                  "createdAt": "2026-12-02T08:01:00Z",
+                  "isMinimized": true
+                }
+              ]
+            },
+            "reviews": {
+              "nodes": [
+                {
+                  "id": "rv-empty",
+                  "author": { "login": "chetan" },
+                  "body": "",
+                  "state": "APPROVED",
+                  "submittedAt": "2026-12-02T08:09:00Z"
+                },
+                {
+                  "id": "rv-1",
+                  "author": { "login": "subodh-bigpicture" },
+                  "body": "Approved pending small cleanup",
+                  "state": "APPROVED",
+                  "submittedAt": "2026-12-02T08:15:00Z",
+                  "url": "https://github.com/bigpicture-cryptonyte/cp-junomoney-restapi/pull/1373#pullrequestreview-1"
+                }
+              ]
+            },
             "reviewThreads": {
               "nodes": [
                 {
@@ -173,7 +211,7 @@ func TestFetchBranchPullRequestsMapping(t *testing.T) {
 	if len(pr.Checks) != 2 || pr.Checks[0].Status != "pass" || pr.Checks[0].Duration != "4s" || pr.Checks[1].Status != "fail" {
 		t.Fatalf("unexpected checks: %+v", pr.Checks)
 	}
-	if len(pr.Threads) != 2 || pr.Threads[0].Author != "alice" || pr.Threads[0].CodeSnippet != "newLine()" || pr.Threads[0].Resolved || !pr.Threads[1].Resolved {
+	if len(pr.Threads) != 4 || pr.Threads[0].Author != "alice" || pr.Threads[0].Kind != "inline" || pr.Threads[0].CodeSnippet != "newLine()" || pr.Threads[0].Resolved || !pr.Threads[1].Resolved {
 		t.Fatalf("unexpected threads: %+v", pr.Threads)
 	}
 	if pr.Threads[0].URL != "https://github.com/bigpicture-cryptonyte/cp-junomoney-restapi/pull/1373#discussion_r1" {
@@ -184,5 +222,11 @@ func TestFetchBranchPullRequestsMapping(t *testing.T) {
 	}
 	if r := pr.Threads[0].Replies[0]; r.ID != "c-2" || r.Author != "nikhil" || r.Body != "Added guard and test case." || r.URL == "" {
 		t.Fatalf("unexpected thread[0] reply: %+v", r)
+	}
+	if gc := pr.Threads[2]; gc.ID != "ic-1" || gc.Kind != "comment" || gc.Author != "subodh-bigpicture" || gc.FilePath != "" || gc.LineNumber != 0 || gc.Resolved || !strings.Contains(gc.Body, "Three follow-up requests") {
+		t.Fatalf("unexpected general comment: %+v", gc)
+	}
+	if rv := pr.Threads[3]; rv.ID != "rv-1" || rv.Kind != "review" || rv.ReviewState != "approved" || rv.Author != "subodh-bigpicture" || rv.Body != "Approved pending small cleanup" {
+		t.Fatalf("unexpected review summary comment: %+v", rv)
 	}
 }

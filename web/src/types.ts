@@ -134,6 +134,8 @@ export interface PRThreadReply {
 
 interface PRThread {
   id: string;
+  kind?: 'inline' | 'comment' | 'review';
+  reviewState?: string;
   author: string;
   filePath: string;
   lineNumber: number;
@@ -274,6 +276,8 @@ export interface SettledPlanDecision {
   version: number;
 }
 
+export type DeployProvider = 'github' | 'jenkins';
+
 export type DeploymentState =
   | 'active'
   | 'success'
@@ -293,8 +297,22 @@ export interface WorkflowInputSpec {
   options?: string[];
 }
 
+export interface JenkinsArtifactBuild {
+  number: number;
+  branch?: string;
+  sha?: string;
+  timestamp?: string;
+  createdAt: string;
+  url?: string;
+}
+
 export interface WorkflowOption {
   id: number;
+  provider?: DeployProvider;
+  environment?: string;
+  pipelineName?: string;
+  buildJobPath?: string;
+  recentArtifacts?: JenkinsArtifactBuild[];
   name: string;
   path: string;
   defaultRef: string;
@@ -303,6 +321,7 @@ export interface WorkflowOption {
 
 export interface DeploymentEnvironment {
   id: number;
+  provider?: DeployProvider;
   name: string;
   protected: boolean;
   state: DeploymentState;
@@ -330,6 +349,12 @@ export interface PendingDeploymentApproval {
 
 export interface DeploymentRun {
   id: number;
+  provider?: DeployProvider;
+  buildNumber?: number;
+  chainStage?: 'building_artifact' | 'deploying' | 'chained_complete';
+  upstreamBuildNumber?: number;
+  upstreamJobName?: string;
+  upstreamBuildUrl?: string;
   name: string;
   workflowPath: string;
   environment?: string;
@@ -354,18 +379,58 @@ export interface RepoDeployments {
   workflows: WorkflowOption[];
   pendingApprovals: PendingDeploymentApproval[];
   runs: DeploymentRun[];
+  jenkinsError?: string;
   updatedAt: string;
 }
 
 export interface DispatchDeploymentInput {
   targetId: string;
   repo: string;
+  provider?: DeployProvider;
   mode: 'workflow' | 'deployment';
   workflowPath?: string;
+  buildJobPath?: string;
+  jenkinsStrategy?: 'build_and_deploy' | 'build_only' | 'deploy_artifact';
+  artifactBuildNumber?: number;
   environment?: string;
   ref: string;
   inputs?: Record<string, string>;
   description?: string;
+}
+
+export interface JenkinsJobMapping {
+  environment: string;
+  jobPath: string;
+  buildJobPath?: string;
+  pipelineName?: string;
+  protected?: boolean;
+}
+
+export interface JenkinsConfig {
+  secretId: string;
+  secretKey?: string;
+  proxySecretId?: string;
+  proxySecretKey?: string;
+  serverUrl?: string;
+  repoJobs: Record<string, JenkinsJobMapping[]>;
+}
+
+export interface JenkinsDiscoverResult {
+  repoJobs: Record<string, JenkinsJobMapping[]>;
+  matchedCount: number;
+}
+
+export interface JenkinsJobSummary {
+  name: string;
+  fullName: string;
+  url: string;
+}
+
+export interface JenkinsTestResult {
+  ok: boolean;
+  url?: string;
+  nodeName?: string;
+  error?: string;
 }
 
 export type TestOwner = 'agent' | 'user';

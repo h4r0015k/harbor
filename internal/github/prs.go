@@ -51,6 +51,27 @@ query($owner: String!, $name: String!, $head: String!) {
             }
           }
         }
+        comments(last: 30) {
+          nodes {
+            id
+            author { login }
+            body
+            createdAt
+            url
+            isMinimized
+          }
+        }
+        reviews(last: 20) {
+          nodes {
+            id
+            author { login }
+            body
+            state
+            submittedAt
+            url
+            isMinimized
+          }
+        }
         reviewThreads(first: 50) {
           nodes {
             id
@@ -123,6 +144,31 @@ type ghPRNode struct {
 			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"commits"`
+	Comments struct {
+		Nodes []struct {
+			ID     string `json:"id"`
+			Author *struct {
+				Login string `json:"login"`
+			} `json:"author"`
+			Body        string `json:"body"`
+			CreatedAt   string `json:"createdAt"`
+			URL         string `json:"url"`
+			IsMinimized bool   `json:"isMinimized"`
+		} `json:"nodes"`
+	} `json:"comments"`
+	Reviews struct {
+		Nodes []struct {
+			ID     string `json:"id"`
+			Author *struct {
+				Login string `json:"login"`
+			} `json:"author"`
+			Body        string `json:"body"`
+			State       string `json:"state"`
+			SubmittedAt string `json:"submittedAt"`
+			URL         string `json:"url"`
+			IsMinimized bool   `json:"isMinimized"`
+		} `json:"nodes"`
+	} `json:"reviews"`
 	ReviewThreads struct {
 		Nodes []struct {
 			ID           string `json:"id"`
@@ -313,6 +359,7 @@ func FetchBranchPullRequests(ctx context.Context, req RepoDeploymentsRequest) ([
 			}
 			threads = append(threads, model.PRThread{
 				ID:          th.ID,
+				Kind:        "inline",
 				Author:      author,
 				FilePath:    th.Path,
 				LineNumber:  lineNum,
@@ -323,6 +370,69 @@ func FetchBranchPullRequests(ctx context.Context, req RepoDeploymentsRequest) ([
 				URL:         strings.TrimSpace(c.URL),
 				Replies:     replies,
 				ReplyCount:  replyCount,
+			})
+		}
+
+		for i, c := range node.Comments.Nodes {
+			if c.IsMinimized {
+				continue
+			}
+			body := strings.TrimSpace(c.Body)
+			if body == "" {
+				continue
+			}
+			author := "reviewer"
+			if c.Author != nil && strings.TrimSpace(c.Author.Login) != "" {
+				author = c.Author.Login
+			}
+			createdAt := formatRelativeTime(c.CreatedAt)
+			if createdAt == "" {
+				createdAt = "recent"
+			}
+			id := strings.TrimSpace(c.ID)
+			if id == "" {
+				id = fmt.Sprintf("pr-%d-comment-%d", node.Number, i)
+			}
+			threads = append(threads, model.PRThread{
+				ID:        id,
+				Kind:      "comment",
+				Author:    author,
+				Body:      body,
+				Resolved:  false,
+				CreatedAt: createdAt,
+				URL:       strings.TrimSpace(c.URL),
+			})
+		}
+
+		for i, rev := range node.Reviews.Nodes {
+			if rev.IsMinimized {
+				continue
+			}
+			body := strings.TrimSpace(rev.Body)
+			if body == "" {
+				continue
+			}
+			author := "reviewer"
+			if rev.Author != nil && strings.TrimSpace(rev.Author.Login) != "" {
+				author = rev.Author.Login
+			}
+			createdAt := formatRelativeTime(rev.SubmittedAt)
+			if createdAt == "" {
+				createdAt = "recent"
+			}
+			id := strings.TrimSpace(rev.ID)
+			if id == "" {
+				id = fmt.Sprintf("pr-%d-review-%d", node.Number, i)
+			}
+			threads = append(threads, model.PRThread{
+				ID:          id,
+				Kind:        "review",
+				ReviewState: strings.ToLower(strings.TrimSpace(rev.State)),
+				Author:      author,
+				Body:        body,
+				Resolved:    false,
+				CreatedAt:   createdAt,
+				URL:         strings.TrimSpace(rev.URL),
 			})
 		}
 
