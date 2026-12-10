@@ -577,3 +577,15 @@ export interface SecretAccessNotice {
   tool?: string;
   at: string;
 }
+
+export interface SecretAuditEntry {
+  id: string;
+  at: string;
+  agentId?: string;
+  agentName?: string;
+  tool: string;
+  keys: string[];
+  outcome: 'allowed' | 'blocked' | 'denied';
+  mode?: 'raw' | 'direct' | 'proxy' | 'script' | string;
+  reason?: string;
+}

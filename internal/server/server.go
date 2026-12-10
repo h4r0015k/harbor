@@ -112,6 +112,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/secrets/passphrase/remove", s.handleRemoveSecretsPassphrase)
 	s.mux.HandleFunc("GET /api/secrets/approvals", s.handleListSecretApprovals)
 	s.mux.HandleFunc("POST /api/secrets/approvals/{id}", s.handleResolveSecretApproval)
+	s.mux.HandleFunc("GET /api/secrets/audit", s.handleListSecretAudit)
 	s.mux.HandleFunc("PATCH /api/secrets/{id}", s.handleUpdateSecret)
 	s.mux.HandleFunc("DELETE /api/secrets/{id}", s.handleDeleteSecret)
 	s.mux.HandleFunc("GET /api/secrets/{id}/reveal", s.handleRevealSecret)

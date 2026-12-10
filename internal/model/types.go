@@ -1157,3 +1157,15 @@ type SecretApprovalRequest struct {
 	Command    string   `json:"command,omitempty"`
 	CreatedAt  string   `json:"createdAt"`
 }
+
+type SecretAuditEntry struct {
+	ID        string   `json:"id"`
+	At        string   `json:"at"`
+	AgentID   string   `json:"agentId,omitempty"`
+	AgentName string   `json:"agentName,omitempty"`
+	Tool      string   `json:"tool"`
+	Keys      []string `json:"keys"`
+	Outcome   string   `json:"outcome"`
+	Mode      string   `json:"mode,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
+}

@@ -18,6 +18,7 @@ export {
   closeSecrets,
   deleteSecret,
   dismissSecretAccessToast,
+  fetchSecretAudit,
   fetchSecrets,
   lockSecretsVault,
   pendingSecretApprovals,
@@ -28,6 +29,8 @@ export {
   revealSecretValue,
   secretAccessToasts,
   secretAccessToastsEnabled,
+  secretAudit,
+  secretAuditLoading,
   secrets,
   secretsError,
   secretsKeyBackend,
@@ -69,8 +72,10 @@ export {
 } from './overviewStore';
 import { announce } from './uiPrefs';
 import {
+  fetchSecretAudit,
   fetchSecrets,
   pushSecretAccessToast,
+  secretsOpen,
   setPendingSecretApprovals,
   setSecretsOpen,
 } from './secretsStore';
@@ -1047,6 +1052,12 @@ function connectEventStream(): void {
 
   es.addEventListener('secrets.updated', () => {
     void fetchSecrets();
+  });
+
+  es.addEventListener('secrets.audit.updated', () => {
+    if (secretsOpen()) {
+      void fetchSecretAudit();
+    }
   });
 
   es.addEventListener('secret.accessed', (e) => {

@@ -761,6 +761,22 @@ drainAccess:
 		t.Fatalf("expected isError=true for disabled secret in harbor_run_with_secrets, got %s", deniedRunRec.Body.String())
 	}
 
+	audit := h.ListSecretAudit()
+	if len(audit) < 4 {
+		t.Fatalf("expected >=4 audit entries (get, denied get, run, denied run), got %d: %+v", len(audit), audit)
+	}
+	auditBytes, err := json.Marshal(audit)
+	if err != nil {
+		t.Fatalf("marshal secret audit: %v", err)
+	}
+	auditStr := string(auditBytes)
+	if strings.Contains(auditStr, "super-secret-value-123") || strings.Contains(auditStr, "should-never-leak") {
+		t.Fatalf("secret audit leaked plaintext secret: %s", auditStr)
+	}
+	if !strings.Contains(auditStr, `"outcome":"allowed"`) || !strings.Contains(auditStr, `"outcome":"blocked"`) || !strings.Contains(auditStr, `"mode":"raw"`) || !strings.Contains(auditStr, `"mode":"direct"`) {
+		t.Fatalf("expected allowed/blocked outcomes and raw/direct modes in audit: %s", auditStr)
+	}
+
 	// MCP writes (issues & tests) scrub secret values before storing.
 	_ = postRPC(t, mux, ag.ID, map[string]any{
 		"jsonrpc": "2.0",
@@ -1176,7 +1192,7 @@ func TestMCPSecretProxyOnlyBlocksGetAndMasksEnv(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &getResp); err != nil {
 		t.Fatalf("decode getResp: %v", err)
 	}
-	if !getResp.Result.IsError || !strings.Contains(getResp.Result.Content[0].Text, "Proxy mode") {
+	if !getResp.Result.IsError || !strings.Contains(getResp.Result.Content[0].Text, "Proxy") {
 		t.Fatalf("expected Proxy mode error on harbor_get_secret, got %+v", getResp.Result)
 	}
 

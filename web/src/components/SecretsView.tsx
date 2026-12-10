@@ -3,6 +3,7 @@ import { isMockMode } from '../lib/api';
 import {
   closeSecrets,
   deleteSecret,
+  fetchSecretAudit,
   fetchSecrets,
   lockSecretsVault,
   revealSecretValue,
@@ -17,6 +18,7 @@ import {
 } from '../store/harborStore';
 import { IconKey, IconLock, IconPlus, IconShield, IconX } from './Icons';
 import { PassphrasePanel } from './secrets/PassphrasePanel';
+import { SecretAuditPanel } from './secrets/SecretAuditPanel';
 import { SecretForm } from './secrets/SecretForm';
 import { SecretRow } from './secrets/SecretRow';
 import { VaultUnlockCard } from './secrets/VaultUnlockCard';
@@ -28,6 +30,7 @@ export function SecretsView() {
   const [addingOpen, setAddingOpen] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | null>(null);
   const [passPanelOpen, setPassPanelOpen] = createSignal(false);
+  const [auditPanelOpen, setAuditPanelOpen] = createSignal(false);
 
   // Per-row reveal, copy & 2-click delete state
   const [revealedValues, setRevealedValues] = createSignal<
@@ -267,6 +270,22 @@ export function SecretsView() {
                 : 'Read toasts: Off'}
             </span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !auditPanelOpen();
+              setAuditPanelOpen(next);
+              if (next) void fetchSecretAudit();
+            }}
+            title="View recent MCP secret accesses, approvals, and blocks"
+            class={`inline-flex h-6 items-center gap-1 rounded border px-2 text-2xs transition cursor-pointer ${
+              auditPanelOpen()
+                ? 'border-border-strong bg-surface-2 text-fg'
+                : 'border-border bg-canvas text-fg-muted hover:border-border-strong hover:text-fg'
+            }`}
+          >
+            <span>Access log</span>
+          </button>
           <Show when={!secretsLocked()}>
             <button
               type="button"
@@ -304,6 +323,10 @@ export function SecretsView() {
                 </button>
               </div>
             )}
+          </Show>
+
+          <Show when={auditPanelOpen()}>
+            <SecretAuditPanel onClose={() => setAuditPanelOpen(false)} />
           </Show>
 
           <Show when={!secretsLocked()} fallback={<VaultUnlockCard />}>

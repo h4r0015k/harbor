@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import type {
   SecretAccessNotice,
   SecretApprovalRequest,
+  SecretAuditEntry,
   SecretEntry,
   UpsertSecretInput,
 } from '../types';
@@ -94,6 +95,18 @@ export function pushSecretAccessToast(
 
 const [secretsLoading, setSecretsLoading] = createSignal(false);
 const [secretsError, setSecretsError] = createSignal<string | null>(null);
+const [secretAudit, setSecretAudit] = createSignal<SecretAuditEntry[]>([]);
+const [secretAuditLoading, setSecretAuditLoading] = createSignal(false);
+
+export async function fetchSecretAudit(): Promise<void> {
+  setSecretAuditLoading(true);
+  try {
+    const entries = await api.listSecretAudit();
+    setSecretAudit(entries ?? []);
+  } finally {
+    setSecretAuditLoading(false);
+  }
+}
 
 export function addPendingSecretApproval(req: SecretApprovalRequest): void {
   setPendingSecretApprovals((prev) =>
@@ -231,6 +244,8 @@ export {
   setPendingSecretApprovals,
   secretAccessToasts,
   secretAccessToastsEnabled,
+  secretAudit,
+  secretAuditLoading,
   secretsLoading,
   secretsError,
 };

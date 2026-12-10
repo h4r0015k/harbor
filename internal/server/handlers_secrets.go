@@ -267,3 +267,16 @@ func (s *Server) handleResolveSecretApproval(w http.ResponseWriter, r *http.Requ
 		"decision": in.Decision,
 	})
 }
+
+func (s *Server) handleListSecretAudit(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.mcpHandler == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"entries": []model.SecretAuditEntry{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries": s.mcpHandler.ListSecretAudit(),
+	})
+}

@@ -21,6 +21,58 @@ import (
 	"harbor/internal/secrets"
 )
 
+const maxSecretAuditEntries = 200
+
+func (h *Handler) recordSecretAudit(agent model.Agent, tool string, keys []string, outcome, mode, reason string) {
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	cleanKeys := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			cleanKeys = append(cleanKeys, trimmed)
+		}
+	}
+	entry := model.SecretAuditEntry{
+		ID:        "aud-" + hex.EncodeToString(rnd[:]),
+		At:        time.Now().UTC().Format(time.RFC3339Nano),
+		AgentID:   agent.ID,
+		AgentName: agent.Name,
+		Tool:      tool,
+		Keys:      cleanKeys,
+		Outcome:   outcome,
+		Mode:      mode,
+		Reason:    reason,
+	}
+
+	h.auditMu.Lock()
+	h.auditLog = append(h.auditLog, entry)
+	if len(h.auditLog) > maxSecretAuditEntries {
+		h.auditLog = append([]model.SecretAuditEntry(nil), h.auditLog[len(h.auditLog)-maxSecretAuditEntries:]...)
+	}
+	h.auditMu.Unlock()
+
+	if h.broker != nil {
+		h.broker.Publish(events.Event{
+			Type:    "secrets.audit.updated",
+			AgentID: agent.ID,
+		})
+	}
+}
+
+// ListSecretAudit returns recent secret access decisions sorted newest-first without secret values.
+func (h *Handler) ListSecretAudit() []model.SecretAuditEntry {
+	h.auditMu.Lock()
+	defer h.auditMu.Unlock()
+
+	out := make([]model.SecretAuditEntry, 0, len(h.auditLog))
+	for i := len(h.auditLog) - 1; i >= 0; i-- {
+		e := h.auditLog[i]
+		e.Keys = append([]string(nil), e.Keys...)
+		out = append(out, e)
+	}
+	return out
+}
+
 func (h *Handler) toolListSecrets(rawArgs json.RawMessage) (string, bool) {
 	if h.vault == nil {
 		return "secrets vault is unavailable", true
@@ -132,16 +184,26 @@ func (h *Handler) ResolveApproval(id, decision string) (model.SecretApprovalRequ
 func (h *Handler) requestSecretApproval(ctx context.Context, agent model.Agent, tool string, keys []string, command string) (string, bool) {
 	needs, err := h.vault.CheckMCPApproval(keys, tool == "harbor_get_secret")
 	if err != nil {
+		var reason string
 		switch {
 		case errors.Is(err, secrets.ErrVaultLocked):
+			reason = "vault locked"
+			h.recordSecretAudit(agent, tool, keys, "blocked", "", reason)
 			return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", false
 		case errors.Is(err, secrets.ErrProxyOnly):
-			return fmt.Sprintf("%s is restricted to Proxy mode; use harbor_run_with_secrets to make HTTP/HTTPS requests to its configured URL.", strings.Join(keys, ", ")), false
+			reason = "proxy/script-only secret"
+			h.recordSecretAudit(agent, tool, keys, "blocked", "", reason)
+			return fmt.Sprintf("%s is restricted to Proxy/script-only mode; use harbor_run_with_secrets instead of harbor_get_secret.", strings.Join(keys, ", ")), false
 		case errors.Is(err, secrets.ErrMCPDenied):
+			reason = "mcp disabled"
+			h.recordSecretAudit(agent, tool, keys, "blocked", "", reason)
 			return fmt.Sprintf("%v; enable 'MCP On' in Harbor Secrets to share it.", err), false
 		case errors.Is(err, secrets.ErrNotFound):
+			reason = "not found"
+			h.recordSecretAudit(agent, tool, keys, "blocked", "", reason)
 			return fmt.Sprintf("%v in Harbor Secrets", err), false
 		default:
+			h.recordSecretAudit(agent, tool, keys, "blocked", "", "policy error")
 			return fmt.Sprintf("failed to check secret policy: %v", err), false
 		}
 	}
@@ -214,13 +276,16 @@ func (h *Handler) requestSecretApproval(ctx context.Context, agent model.Agent, 
 		case ApprovalAllowOnce:
 			return "", true
 		default:
+			h.recordSecretAudit(agent, tool, ungranted, "denied", "", "denied by user")
 			return fmt.Sprintf("Secret access denied by user for %s.", strings.Join(ungranted, ", ")), false
 		}
 	case <-ctx.Done():
 		h.cleanupTimedOutApproval(reqID, agent.ID, "cancelled")
+		h.recordSecretAudit(agent, tool, ungranted, "denied", "", "request cancelled")
 		return "Secret approval request cancelled.", false
 	case <-timer.C:
 		h.cleanupTimedOutApproval(reqID, agent.ID, "timeout")
+		h.recordSecretAudit(agent, tool, ungranted, "denied", "", "approval timed out")
 		return fmt.Sprintf("Secret approval timed out after %s waiting for user confirmation in Harbor.", timeout), false
 	}
 }
@@ -264,17 +329,24 @@ func (h *Handler) toolGetSecret(ctx context.Context, agent model.Agent, rawArgs 
 	if err != nil {
 		switch {
 		case errors.Is(err, secrets.ErrVaultLocked):
+			h.recordSecretAudit(agent, "harbor_get_secret", []string{args.Key}, "blocked", "", "vault locked")
 			return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", true
 		case errors.Is(err, secrets.ErrProxyOnly):
+			h.recordSecretAudit(agent, "harbor_get_secret", []string{meta.Key}, "blocked", "", "proxy/script-only secret")
 			return fmt.Sprintf("%s is restricted to Proxy/script-only mode; use harbor_run_with_secrets instead of harbor_get_secret.", meta.Key), true
 		case errors.Is(err, secrets.ErrMCPDenied):
+			h.recordSecretAudit(agent, "harbor_get_secret", []string{meta.Key}, "blocked", "", "mcp disabled")
 			return fmt.Sprintf("MCP access is disabled for %s; enable 'MCP On' in Harbor Secrets to share it.", meta.Key), true
 		case errors.Is(err, secrets.ErrNotFound):
+			h.recordSecretAudit(agent, "harbor_get_secret", []string{args.Key}, "blocked", "", "not found")
 			return fmt.Sprintf("secret %q not found in Harbor Secrets", args.Key), true
 		default:
+			h.recordSecretAudit(agent, "harbor_get_secret", []string{args.Key}, "blocked", "", "vault error")
 			return fmt.Sprintf("failed to get secret: %v", err), true
 		}
 	}
+
+	h.recordSecretAudit(agent, "harbor_get_secret", []string{meta.Key}, "allowed", "raw", "")
 
 	if h.broker != nil {
 		h.broker.Publish(events.Event{
@@ -421,16 +493,20 @@ func (h *Handler) toolRunWithSecrets(ctx context.Context, agent model.Agent, raw
 	if err != nil {
 		switch {
 		case errors.Is(err, secrets.ErrVaultLocked):
+			h.recordSecretAudit(agent, "harbor_run_with_secrets", args.SecretKeys, "blocked", "", "vault locked")
 			return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", true
 		case errors.Is(err, secrets.ErrMCPDenied):
 			keyName := ""
 			if len(entries) > 0 {
 				keyName = entries[0].Key
 			}
+			h.recordSecretAudit(agent, "harbor_run_with_secrets", args.SecretKeys, "blocked", "", "mcp disabled")
 			return fmt.Sprintf("MCP access is disabled for %s; enable 'MCP On' in Harbor Secrets to share it.", keyName), true
 		case errors.Is(err, secrets.ErrNotFound):
+			h.recordSecretAudit(agent, "harbor_run_with_secrets", args.SecretKeys, "blocked", "", "not found")
 			return fmt.Sprintf("%v in Harbor Secrets", err), true
 		default:
+			h.recordSecretAudit(agent, "harbor_run_with_secrets", args.SecretKeys, "blocked", "", "vault error")
 			return fmt.Sprintf("failed to resolve secrets: %v", err), true
 		}
 	}
@@ -537,9 +613,20 @@ func (h *Handler) toolRunWithSecrets(ctx context.Context, agent model.Agent, raw
 	}
 
 	injectedKeys := make([]string, 0, len(entries))
+	anyScriptOnly := false
 	for _, entry := range entries {
 		injectedKeys = append(injectedKeys, entry.Key)
+		if entry.ProxyOnly {
+			anyScriptOnly = true
+		}
 	}
+	auditMode := "direct"
+	if len(proxiedKeys) > 0 {
+		auditMode = "proxy"
+	} else if anyScriptOnly {
+		auditMode = "script"
+	}
+	h.recordSecretAudit(agent, "harbor_run_with_secrets", injectedKeys, "allowed", auditMode, "")
 
 	payload := map[string]any{
 		"exitCode":     exitCode,

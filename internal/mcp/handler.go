@@ -51,6 +51,9 @@ type Handler struct {
 	pendingApprovals map[string]*pendingApproval
 	sessionGrants    map[string]map[string]bool
 	approvalTimeout  time.Duration
+
+	auditMu  sync.Mutex
+	auditLog []model.SecretAuditEntry
 }
 
 func NewHandler(st *store.Store, broker *events.Broker, watch *watcher.Manager, refreshDiff func(string)) *Handler {

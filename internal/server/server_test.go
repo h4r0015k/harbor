@@ -2092,4 +2092,9 @@ func TestSecretApprovalEndpoints(t *testing.T) {
 	if missRec.Code != http.StatusNotFound {
 		t.Fatalf("missing approval status = %d, want 404", missRec.Code)
 	}
+
+	auditRec := doJSON(t, srv, http.MethodGet, "/api/secrets/audit", nil)
+	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), `"entries"`) {
+		t.Fatalf("GET /api/secrets/audit = %d body=%s", auditRec.Code, auditRec.Body.String())
+	}
 }

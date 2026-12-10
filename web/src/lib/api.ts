@@ -23,6 +23,7 @@ import type {
   RepoDeployments,
   ReviewIssue,
   SecretApprovalRequest,
+  SecretAuditEntry,
   SecretEntry,
   TestCase,
   TestStatus,
@@ -335,6 +336,7 @@ interface HarborAPI {
     passphraseProtected?: boolean;
   }>;
   listSecretApprovals(): Promise<SecretApprovalRequest[]>;
+  listSecretAudit(): Promise<SecretAuditEntry[]>;
   resolveSecretApproval(
     id: string,
     decision: 'allow_once' | 'allow_session' | 'deny',
@@ -1005,6 +1007,10 @@ const mockApi: HarborAPI = {
     return [];
   },
 
+  async listSecretAudit() {
+    return [];
+  },
+
   async resolveSecretApproval() {},
 
   async createSecret(input) {
@@ -1619,6 +1625,12 @@ const httpApi: HarborAPI = {
     ).then((res) => res.approvals ?? []);
   },
 
+  listSecretAudit() {
+    return jsonRequest<{ entries: SecretAuditEntry[] }>(
+      apiUrl('/api/secrets/audit'),
+    ).then((res) => res.entries ?? []);
+  },
+
   resolveSecretApproval(id, decision) {
     return jsonRequest<void>(
       apiUrl(`/api/secrets/approvals/${encodeURIComponent(id)}`),
@@ -1768,6 +1780,7 @@ export const api: HarborAPI = {
   removeSecretsPassphrase: (currentPassphrase) =>
     currentApi().removeSecretsPassphrase(currentPassphrase),
   listSecretApprovals: () => currentApi().listSecretApprovals(),
+  listSecretAudit: () => currentApi().listSecretAudit(),
   resolveSecretApproval: (id, decision) =>
     currentApi().resolveSecretApproval(id, decision),
   createSecret: (input) => currentApi().createSecret(input),
