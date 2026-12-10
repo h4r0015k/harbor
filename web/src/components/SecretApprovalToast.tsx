@@ -30,7 +30,7 @@ export function SecretApprovalToast() {
   return (
     <>
       <Show when={secretAccessToasts().length > 0}>
-        <div class="pointer-events-none fixed top-12 right-4 z-50 flex flex-col items-end gap-2.5 max-w-[calc(100vw-2rem)]">
+        <div class="pointer-events-none fixed top-12 right-4 layer-toast flex flex-col items-end gap-2.5 max-w-[calc(100vw-2rem)]">
           <For each={secretAccessToasts()}>
             {(toast) => (
               <div
@@ -105,7 +105,7 @@ export function SecretApprovalToast() {
             <div
               role="alertdialog"
               aria-label="Approve MCP secret access"
-              class="fixed bottom-11 right-4 z-50 w-[420px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border-strong bg-surface shadow-[0_20px_52px_rgba(0,0,0,0.62)]"
+              class="fixed bottom-11 right-4 layer-toast w-[420px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border-strong bg-surface shadow-[0_20px_52px_rgba(0,0,0,0.62)]"
             >
             {/* Header */}
             <div class="px-4 pt-3.5 pb-2.5">

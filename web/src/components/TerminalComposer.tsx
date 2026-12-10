@@ -681,7 +681,7 @@ export function TerminalComposer(props: TerminalComposerProps) {
     <Show
       when={expanded()}
       fallback={
-        <div class="absolute inset-x-0 bottom-0 z-20 px-2.5 pb-2 pointer-events-none select-none">
+        <div class="absolute inset-x-0 bottom-0 layer-composer px-2.5 pb-2 pointer-events-none select-none">
           <div
             class={`pointer-events-auto relative rounded-lg border border-border/70 bg-surface/80 backdrop-blur-sm transition-opacity ${
               hasContent()
@@ -735,7 +735,7 @@ export function TerminalComposer(props: TerminalComposerProps) {
         </div>
       }
     >
-      <div class="absolute inset-x-0 bottom-0 z-20 px-2.5 pb-2.5 pt-3 bg-gradient-to-t from-canvas via-canvas/95 to-transparent pointer-events-none select-none">
+      <div class="absolute inset-x-0 bottom-0 layer-composer px-2.5 pb-2.5 pt-3 bg-gradient-to-t from-canvas via-canvas/95 to-transparent pointer-events-none select-none">
         <div
           data-composer-popover-area
           style={{ height: `${height()}px` }}
@@ -775,7 +775,7 @@ export function TerminalComposer(props: TerminalComposerProps) {
               ref={acListboxRef}
               role="listbox"
               aria-label="Composer suggestions"
-              class="absolute left-0 right-0 bottom-full mb-2 z-30 max-h-56 max-w-xl overflow-y-auto rounded-xl border border-border-strong/90 bg-surface/95 p-1 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.55)] select-text"
+              class="absolute left-0 right-0 bottom-full mb-2 layer-popover max-h-56 max-w-xl overflow-y-auto rounded-xl border border-border-strong/90 bg-surface/95 p-1 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.55)] select-text"
             >
               <For each={autocompleteOptions()}>
                 {(opt, idx) => (
@@ -812,7 +812,7 @@ export function TerminalComposer(props: TerminalComposerProps) {
 
           {/* Toolbar Popovers: Context / Templates / History */}
           <Show when={openPanel() !== null}>
-            <div class="absolute left-0 bottom-full mb-2 z-30 w-80 max-w-[calc(100%-0.5rem)] max-h-64 overflow-y-auto rounded-xl border border-border-strong/90 bg-surface/95 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.55)] select-text">
+            <div class="absolute left-0 bottom-full mb-2 layer-popover w-80 max-w-[calc(100%-0.5rem)] max-h-64 overflow-y-auto rounded-xl border border-border-strong/90 bg-surface/95 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.55)] select-text">
               <Show when={openPanel() === 'context'}>
                 <div class="p-2 space-y-2 text-xs">
                   <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle px-1">

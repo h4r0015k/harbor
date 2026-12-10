@@ -60,6 +60,13 @@
   --grid-line: rgba(255, 255, 255, 0.04);
   --nav-bg: rgba(9, 10, 13, 0.82);
   --workbench-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 28px 70px rgba(0, 0, 0, 0.58);
+
+  /* Shared overlay z-index scale */
+  --z-composer: 20;
+  --z-pane-overlay: 30;
+  --z-popover: 35;
+  --z-toast: 50;
+  --z-modal: 60;
 }
 
 [data-theme="light"] {
@@ -370,4 +377,20 @@
   .secret-toast-enter {
     animation: none;
   }
+}
+
+.layer-composer {
+  z-index: var(--z-composer);
+}
+
+.layer-pane-overlay {
+  z-index: var(--z-pane-overlay);
+}
+
+.layer-popover {
+  z-index: var(--z-popover);
+}
+
+.layer-toast {
+  z-index: var(--z-toast);
 }
