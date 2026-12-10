@@ -2,6 +2,80 @@ import { createMemo, createSignal } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
 import { emitTerminalOutput } from './terminalStream';
 export { subscribeTerminalOutput } from './terminalStream';
+export {
+  announce,
+  cycleTheme,
+  fontScale,
+  getTerminalFontSize,
+  setFontScale,
+  setTheme,
+  statusAnnouncement,
+  theme,
+} from './uiPrefs';
+export {
+  addPendingSecretApproval,
+  addSecret,
+  closeSecrets,
+  deleteSecret,
+  dismissSecretAccessToast,
+  fetchSecrets,
+  lockSecretsVault,
+  pendingSecretApprovals,
+  pushSecretAccessToast,
+  removePendingSecretApproval,
+  removeSecretsVaultPassphrase,
+  resolveSecretApproval,
+  revealSecretValue,
+  secretAccessToasts,
+  secretAccessToastsEnabled,
+  secrets,
+  secretsError,
+  secretsKeyBackend,
+  secretsLoading,
+  secretsLocked,
+  secretsOpen,
+  secretsPassphraseProtected,
+  setPendingSecretApprovals,
+  setSecretAccessToastsEnabled,
+  setSecretsOpen,
+  setSecretsVaultPassphrase,
+  toggleSecretApproval,
+  toggleSecretMcp,
+  toggleSecretProxy,
+  unlockSecretsVault,
+  updateSecret,
+} from './secretsStore';
+export {
+  discoverJenkinsMappings,
+  jenkinsConfig,
+  jenkinsConfigLoading,
+  jenkinsJobs,
+  jenkinsJobsLoading,
+  loadJenkinsConfig,
+  loadJenkinsJobs,
+  saveJenkinsConfig,
+  setJenkinsSavedHandler,
+  testJenkinsConnection,
+} from './jenkinsStore';
+export {
+  closeOverview,
+  fetchGlobalStats,
+  globalStats,
+  globalStatsError,
+  globalStatsLoading,
+  overviewOpen,
+  refreshOverview,
+  setOverviewOpen,
+} from './overviewStore';
+import { announce } from './uiPrefs';
+import {
+  fetchSecrets,
+  pushSecretAccessToast,
+  setPendingSecretApprovals,
+  setSecretsOpen,
+} from './secretsStore';
+import { setJenkinsSavedHandler } from './jenkinsStore';
+import { fetchGlobalStats, setOverviewOpen } from './overviewStore';
 import {
   api,
   apiUrl,
@@ -21,12 +95,6 @@ import {
   isFileInPlan,
   issuesToFeedbackItems,
 } from '../lib/format';
-import {
-  resolveInitialTheme,
-  THEME_STORAGE_KEY,
-  THEMES,
-  type ThemeId,
-} from '../lib/themes';
 import type {
   Agent,
   AgentPlan,
@@ -40,13 +108,6 @@ import type {
   DispatchDeploymentInput,
   DraftComment,
   FeedbackItem,
-  FontScale,
-  GlobalStats,
-  JenkinsConfig,
-  JenkinsDiscoverResult,
-  JenkinsJobMapping,
-  JenkinsJobSummary,
-  JenkinsTestResult,
   PlanNote,
   PlanNoteKind,
   PlanStep,
@@ -54,15 +115,12 @@ import type {
   RepoDeployments,
   ReviewIssue,
   ReviewSize,
-  SecretAccessNotice,
   SecretApprovalRequest,
-  SecretEntry,
   SettledPlanDecision,
   TestCase,
   TestOwner,
   TestStage,
   TestStatus,
-  UpsertSecretInput,
   WorkspaceTarget,
 } from '../types';
 
@@ -197,123 +255,6 @@ const [sidebarWidth, setSidebarWidth] = createSignal(248);
 const [reviewWidth, setReviewWidth] = createSignal(540);
 const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
 const [shortcutsModalOpen, setShortcutsModalOpen] = createSignal(false);
-const [overviewOpen, setOverviewOpen] = createSignal(false);
-const [secretsOpen, setSecretsOpen] = createSignal(false);
-const [secrets, setSecrets] = createSignal<SecretEntry[]>([]);
-const [secretsKeyBackend, setSecretsKeyBackend] = createSignal<string>('');
-const [secretsLocked, setSecretsLocked] = createSignal(false);
-const [secretsPassphraseProtected, setSecretsPassphraseProtected] =
-  createSignal(false);
-const [pendingSecretApprovals, setPendingSecretApprovals] = createSignal<
-  SecretApprovalRequest[]
->([]);
-const [secretAccessToasts, setSecretAccessToasts] = createSignal<
-  SecretAccessNotice[]
->([]);
-const secretAccessTimers = new Map<string, number>();
-
-const SECRET_ACCESS_TOAST_STORAGE_KEY = 'harbor.secretAccessToasts';
-
-function resolveInitialSecretAccessToastsEnabled(): boolean {
-  try {
-    const saved = window.localStorage.getItem(SECRET_ACCESS_TOAST_STORAGE_KEY);
-    if (saved === '0' || saved === 'false') return false;
-  } catch {
-    // Storage unavailable
-  }
-  return true;
-}
-
-const [secretAccessToastsEnabled, setSecretAccessToastsEnabledSignal] =
-  createSignal<boolean>(resolveInitialSecretAccessToastsEnabled());
-
-export function setSecretAccessToastsEnabled(enabled: boolean): void {
-  setSecretAccessToastsEnabledSignal(enabled);
-  try {
-    window.localStorage.setItem(
-      SECRET_ACCESS_TOAST_STORAGE_KEY,
-      enabled ? '1' : '0',
-    );
-  } catch {
-    // Storage unavailable
-  }
-  if (!enabled) {
-    for (const timer of secretAccessTimers.values()) {
-      window.clearTimeout(timer);
-    }
-    secretAccessTimers.clear();
-    setSecretAccessToasts([]);
-  }
-}
-
-export function dismissSecretAccessToast(id: string): void {
-  const timer = secretAccessTimers.get(id);
-  if (timer !== undefined) {
-    window.clearTimeout(timer);
-    secretAccessTimers.delete(id);
-  }
-  setSecretAccessToasts((prev) => prev.filter((t) => t.id !== id));
-}
-
-function pushSecretAccessToast(
-  notice: Omit<SecretAccessNotice, 'id'>,
-): void {
-  if (!secretAccessToastsEnabled()) return;
-  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const entry: SecretAccessNotice = { id, ...notice };
-  setSecretAccessToasts((prev) => {
-    const next = [...prev, entry];
-    if (next.length > 4) {
-      for (const dropped of next.slice(0, next.length - 4)) {
-        const timer = secretAccessTimers.get(dropped.id);
-        if (timer !== undefined) {
-          window.clearTimeout(timer);
-          secretAccessTimers.delete(dropped.id);
-        }
-      }
-      return next.slice(-4);
-    }
-    return next;
-  });
-  const timer = window.setTimeout(() => {
-    secretAccessTimers.delete(id);
-    setSecretAccessToasts((prev) => prev.filter((t) => t.id !== id));
-  }, 7000);
-  secretAccessTimers.set(id, timer);
-}
-const [secretsLoading, setSecretsLoading] = createSignal(false);
-const [secretsError, setSecretsError] = createSignal<string | null>(null);
-const [globalStats, setGlobalStats] = createSignal<GlobalStats | null>(null);
-const [globalStatsLoading, setGlobalStatsLoading] = createSignal(false);
-const [globalStatsError, setGlobalStatsError] = createSignal<string | null>(
-  null,
-);
-const [jenkinsConfig, setJenkinsConfig] = createSignal<JenkinsConfig>({
-  secretId: '',
-  repoJobs: {},
-});
-const [jenkinsConfigLoading, setJenkinsConfigLoading] = createSignal(false);
-const [jenkinsJobs, setJenkinsJobs] = createSignal<JenkinsJobSummary[]>([]);
-const [jenkinsJobsLoading, setJenkinsJobsLoading] = createSignal(false);
-const FONT_SCALE_STORAGE_KEY = 'harbor.fontScale';
-
-function resolveInitialFontScale(): FontScale {
-  try {
-    const saved = window.localStorage.getItem(FONT_SCALE_STORAGE_KEY);
-    if (saved === 'compact' || saved === 'default' || saved === 'large') {
-      return saved;
-    }
-  } catch {
-    // Storage unavailable
-  }
-  return 'default';
-}
-
-const [theme, setThemeSignal] = createSignal<ThemeId>(resolveInitialTheme());
-const [fontScale, setFontScaleSignal] = createSignal<FontScale>(
-  resolveInitialFontScale(),
-);
-const [statusAnnouncement, setStatusAnnouncement] = createSignal('');
 const [localDaemonDetected, setLocalDaemonDetected] = createSignal(false);
 
 export function cycleReviewSize(): void {
@@ -321,59 +262,6 @@ export function cycleReviewSize(): void {
   const next: ReviewSize =
     cur === 'normal' ? 'wide' : cur === 'wide' ? 'full' : 'normal';
   setReviewSize(next);
-}
-
-function applyThemeToDom(next: ThemeId): void {
-  if (typeof document !== 'undefined') {
-    document.documentElement.dataset.theme = next;
-  }
-}
-
-function applyFontScaleToDom(next: FontScale): void {
-  if (typeof document !== 'undefined') {
-    document.documentElement.dataset.fontScale = next;
-  }
-}
-
-applyThemeToDom(theme());
-applyFontScaleToDom(fontScale());
-
-export function setTheme(next: ThemeId): void {
-  setThemeSignal(next);
-  applyThemeToDom(next);
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, next);
-  } catch {
-    // Storage unavailable
-  }
-}
-
-export function setFontScale(next: FontScale): void {
-  setFontScaleSignal(next);
-  applyFontScaleToDom(next);
-  try {
-    window.localStorage.setItem(FONT_SCALE_STORAGE_KEY, next);
-  } catch {
-    // Storage unavailable
-  }
-}
-
-export function getTerminalFontSize(scale: FontScale, compact = false): number {
-  if (scale === 'compact') return compact ? 10.5 : 12;
-  if (scale === 'large') return compact ? 12.5 : 14;
-  return compact ? 11.5 : 13;
-}
-
-export function cycleTheme(): void {
-  const idx = THEMES.findIndex((t) => t.id === theme());
-  const next = THEMES[(idx + 1) % THEMES.length];
-  setTheme(next.id);
-  setStatusAnnouncement(`Theme switched to ${next.name}`);
-}
-
-function announce(message: string): void {
-  setStatusAnnouncement('');
-  queueMicrotask(() => setStatusAnnouncement(message));
 }
 
 // Derived state via createMemo
@@ -2998,80 +2886,12 @@ export async function sendDeploymentFailureToAgent(
   announce(`Sent failed deploy #${displayNum} to agent`);
 }
 
-export async function loadJenkinsConfig(): Promise<JenkinsConfig> {
-  setJenkinsConfigLoading(true);
-  try {
-    const cfg = await api.getJenkinsConfig();
-    const normalized: JenkinsConfig = {
-      secretId: cfg.secretId ?? '',
-      secretKey: cfg.secretKey,
-      proxySecretId: cfg.proxySecretId ?? '',
-      proxySecretKey: cfg.proxySecretKey,
-      serverUrl: cfg.serverUrl,
-      repoJobs: cfg.repoJobs ?? {},
-    };
-    setJenkinsConfig(normalized);
-    return normalized;
-  } catch {
-    const fallback: JenkinsConfig = { secretId: '', repoJobs: {} };
-    setJenkinsConfig(fallback);
-    return fallback;
-  } finally {
-    setJenkinsConfigLoading(false);
-  }
-}
-
-export async function saveJenkinsConfig(input: {
-  secretId: string;
-  proxySecretId?: string;
-  repoJobs: Record<string, JenkinsJobMapping[]>;
-}): Promise<JenkinsConfig> {
-  const saved = await api.saveJenkinsConfig(input);
-  const normalized: JenkinsConfig = {
-    secretId: saved.secretId ?? '',
-    secretKey: saved.secretKey,
-    proxySecretId: saved.proxySecretId ?? '',
-    proxySecretKey: saved.proxySecretKey,
-    serverUrl: saved.serverUrl,
-    repoJobs: saved.repoJobs ?? {},
-  };
-  setJenkinsConfig(normalized);
+setJenkinsSavedHandler(() => {
   const id = activeAgentId();
   if (id && hasAgent(id)) {
     void loadAgentDeployments(id, { refresh: true });
   }
-  announce('Saved Jenkins configuration');
-  return normalized;
-}
-
-export function testJenkinsConnection(
-  secretId: string,
-  proxySecretId?: string,
-): Promise<JenkinsTestResult> {
-  return api.testJenkinsConnection(secretId, proxySecretId);
-}
-
-export async function loadJenkinsJobs(
-  secretId?: string,
-  proxySecretId?: string,
-): Promise<JenkinsJobSummary[]> {
-  setJenkinsJobsLoading(true);
-  try {
-    const list = await api.listJenkinsJobs(secretId, proxySecretId);
-    setJenkinsJobs(list ?? []);
-    return list ?? [];
-  } finally {
-    setJenkinsJobsLoading(false);
-  }
-}
-
-export function discoverJenkinsMappings(
-  secretId: string,
-  repos: string[],
-  proxySecretId?: string,
-): Promise<JenkinsDiscoverResult> {
-  return api.discoverJenkinsMappings(secretId, repos, proxySecretId);
-}
+});
 
 export async function checkLocalDaemon(customUrl?: string): Promise<boolean> {
   const target = customUrl ?? daemonBaseUrl();
@@ -3366,154 +3186,16 @@ export function openPostDeployTests(): void {
   setReviewTab('tests');
 }
 
-export async function fetchGlobalStats(refresh = false): Promise<void> {
-  setGlobalStatsLoading(true);
-  setGlobalStatsError(null);
-  try {
-    const res = await api.getGlobalStats({ refresh });
-    setGlobalStats(res);
-  } catch (err) {
-    setGlobalStatsError(
-      err instanceof Error ? err.message : 'Unable to load global stats',
-    );
-  } finally {
-    setGlobalStatsLoading(false);
-  }
-}
-
 export function openOverview(): void {
   setSecretsOpen(false);
   setOverviewOpen(true);
   void fetchGlobalStats(false);
 }
 
-export function closeOverview(): void {
-  setOverviewOpen(false);
-}
-
-export function refreshOverview(): void {
-  void fetchGlobalStats(true);
-}
-
-export async function fetchSecrets(): Promise<void> {
-  setSecretsLoading(true);
-  setSecretsError(null);
-  try {
-    const res = await api.listSecrets();
-    setSecrets(res.secrets ?? []);
-    if (res.keyBackend) {
-      setSecretsKeyBackend(res.keyBackend);
-    }
-    setSecretsLocked(Boolean(res.locked));
-    setSecretsPassphraseProtected(Boolean(res.passphraseProtected));
-  } catch (err) {
-    setSecretsError(
-      err instanceof Error ? err.message : 'Unable to load secrets',
-    );
-  } finally {
-    setSecretsLoading(false);
-  }
-}
-
-export async function unlockSecretsVault(passphrase: string): Promise<void> {
-  await api.unlockSecrets(passphrase);
-  await fetchSecrets();
-  announce('Secrets vault unlocked');
-}
-
-export async function lockSecretsVault(): Promise<void> {
-  await api.lockSecrets();
-  await fetchSecrets();
-  announce('Secrets vault locked');
-}
-
-export async function setSecretsVaultPassphrase(
-  newPassphrase: string,
-  currentPassphrase?: string,
-): Promise<void> {
-  await api.setSecretsPassphrase(newPassphrase, currentPassphrase);
-  await fetchSecrets();
-  announce('Updated vault passphrase');
-}
-
-export async function removeSecretsVaultPassphrase(
-  currentPassphrase: string,
-): Promise<void> {
-  await api.removeSecretsPassphrase(currentPassphrase);
-  await fetchSecrets();
-  announce('Removed vault passphrase');
-}
-
 export function openSecrets(): void {
   setOverviewOpen(false);
   setSecretsOpen(true);
   void fetchSecrets();
-}
-
-export function closeSecrets(): void {
-  setSecretsOpen(false);
-}
-
-export async function addSecret(input: UpsertSecretInput): Promise<void> {
-  const created = await api.createSecret(input);
-  setSecrets((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-  announce(`Added secret ${created.key}`);
-}
-
-export async function updateSecret(
-  id: string,
-  input: UpsertSecretInput,
-): Promise<void> {
-  const updated = await api.updateSecret(id, input);
-  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
-  announce(`Updated secret ${updated.key}`);
-}
-
-export async function deleteSecret(id: string): Promise<void> {
-  const target = secrets().find((s) => s.id === id);
-  await api.deleteSecret(id);
-  setSecrets((prev) => prev.filter((s) => s.id !== id));
-  if (target) announce(`Deleted secret ${target.key}`);
-}
-
-export async function toggleSecretMcp(id: string): Promise<void> {
-  const target = secrets().find((s) => s.id === id);
-  if (!target) return;
-  const updated = await api.updateSecret(id, { allowMcp: !target.allowMcp });
-  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
-}
-
-export async function toggleSecretApproval(id: string): Promise<void> {
-  const target = secrets().find((s) => s.id === id);
-  if (!target) return;
-  const updated = await api.updateSecret(id, {
-    requireApproval: !target.requireApproval,
-  });
-  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
-}
-
-export async function toggleSecretProxy(id: string): Promise<void> {
-  const target = secrets().find((s) => s.id === id);
-  if (!target) return;
-  const updated = await api.updateSecret(id, {
-    proxyOnly: !target.proxyOnly,
-  });
-  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
-}
-
-export async function resolveSecretApproval(
-  id: string,
-  decision: 'allow_once' | 'allow_session' | 'deny',
-): Promise<void> {
-  try {
-    await api.resolveSecretApproval(id, decision);
-  } finally {
-    setPendingSecretApprovals((prev) => prev.filter((p) => p.id !== id));
-  }
-}
-
-export async function revealSecretValue(id: string): Promise<string> {
-  return api.revealSecret(id);
 }
 
 export async function sendTerminalPrompt(
@@ -3568,26 +3250,6 @@ export async function sendTerminalPrompt(
 export {
   state,
   activeAgentId,
-  overviewOpen,
-  setOverviewOpen,
-  secretsOpen,
-  setSecretsOpen,
-  secrets,
-  secretsKeyBackend,
-  secretsLocked,
-  secretsPassphraseProtected,
-  pendingSecretApprovals,
-  secretAccessToasts,
-  secretAccessToastsEnabled,
-  secretsLoading,
-  secretsError,
-  globalStats,
-  globalStatsLoading,
-  globalStatsError,
-  jenkinsConfig,
-  jenkinsConfigLoading,
-  jenkinsJobs,
-  jenkinsJobsLoading,
   reviewTab,
   setReviewTab,
   diffMode,
@@ -3619,9 +3281,6 @@ export {
   setNewAgentModalOpen,
   shortcutsModalOpen,
   setShortcutsModalOpen,
-  theme,
-  fontScale,
-  statusAnnouncement,
   localDaemonDetected,
   activeAgent,
   activeAgents,
