@@ -6,12 +6,14 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,25 +24,57 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/argon2"
+
 	"harbor/internal/model"
 )
 
 const (
-	vaultVersion       = 1
-	keyringServiceName = "harbor-vault"
-	keyringAccountName = "master-key"
-	keyringTimeout     = 2 * time.Second
+	vaultVersion           = 1
+	vaultVersionPassphrase = 2
+	kdfArgon2id            = "argon2id"
+	argon2SaltLen          = 16
+	argon2Time             = uint32(3)
+	argon2MemoryKiB        = uint32(64 * 1024)
+	argon2Threads          = uint8(4)
+	argon2KeyLen           = uint32(32)
+	minPassphraseLen       = 8
+	keyringServiceName     = "harbor-vault"
+	keyringAccountName     = "master-key"
+	keyringTimeout         = 2 * time.Second
 )
 
 var (
-	ErrNotFound     = errors.New("secret not found")
-	ErrDuplicateKey = errors.New("secret key already exists")
-	ErrInvalidInput = errors.New("invalid secret input")
-	ErrMCPDenied    = errors.New("mcp access disabled for secret")
+	ErrNotFound          = errors.New("secret not found")
+	ErrDuplicateKey      = errors.New("secret key already exists")
+	ErrInvalidInput      = errors.New("invalid secret input")
+	ErrMCPDenied         = errors.New("mcp access disabled for secret")
+	ErrVaultLocked       = errors.New("secrets vault is locked")
+	ErrInvalidPassphrase = errors.New("invalid vault passphrase")
+	ErrProxyOnly         = errors.New("secret is restricted to placeholder proxy mode")
 )
+
+// IsValidHTTPURL reports whether raw is an http:// or https:// URL with a non-empty host.
+func IsValidHTTPURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Hostname() != ""
+}
 
 type encryptedEnvelope struct {
 	V          int    `json:"v"`
+	KDF        string `json:"kdf,omitempty"`
+	Salt       string `json:"salt,omitempty"`
+	Time       uint32 `json:"time,omitempty"`
+	MemoryKiB  uint32 `json:"memoryKiB,omitempty"`
+	Threads    uint8  `json:"threads,omitempty"`
 	Nonce      string `json:"nonce"`
 	Ciphertext string `json:"ciphertext"`
 }
@@ -56,12 +90,18 @@ type vaultData struct {
 
 // Vault stores dev/staging credentials encrypted at rest with AES-256-GCM.
 type Vault struct {
-	mu         sync.RWMutex
-	filePath   string
-	keyPath    string
-	keyBackend string
-	key        []byte
-	records    []vaultRecord
+	mu             sync.RWMutex
+	filePath       string
+	keyPath        string
+	keyBackend     string
+	key            []byte
+	records        []vaultRecord
+	locked         bool
+	passphraseMode bool
+	kdfSalt        []byte
+	kdfTime        uint32
+	kdfMemoryKiB   uint32
+	kdfThreads     uint8
 }
 
 // NewVault opens or initializes an encrypted secret vault inside dataDir.
@@ -83,6 +123,7 @@ func NewVault(dataDir string) (*Vault, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create vault dir: %w", err)
 	}
+	_ = os.Chmod(dir, 0o700)
 
 	v := &Vault{
 		filePath: filepath.Join(dir, "secrets.enc"),
@@ -90,12 +131,37 @@ func NewVault(dataDir string) (*Vault, error) {
 		records:  []vaultRecord{},
 	}
 
-	key, backend, err := loadOrCreateMasterKey(v.keyPath)
+	env, hasEnv, err := readEnvelopeFile(v.filePath)
 	if err != nil {
 		return nil, err
 	}
-	v.key = key
-	v.keyBackend = backend
+	if hasEnv && env.V == vaultVersionPassphrase {
+		salt, err := validateV2EnvelopeParams(env)
+		if err != nil {
+			return nil, err
+		}
+		v.passphraseMode = true
+		v.locked = true
+		v.keyBackend = "passphrase"
+		v.kdfSalt = salt
+		v.kdfTime = env.Time
+		v.kdfMemoryKiB = env.MemoryKiB
+		v.kdfThreads = env.Threads
+		_ = os.Chmod(v.filePath, 0o600)
+		return v, nil
+	}
+
+	if key, ok := loadKeyFromEnv(); ok {
+		v.key = key
+		v.keyBackend = "env"
+	} else {
+		key, backend, err := loadOrCreateMasterKey(v.keyPath)
+		if err != nil {
+			return nil, err
+		}
+		v.key = key
+		v.keyBackend = backend
+	}
 
 	if err := v.loadFromDisk(); err != nil {
 		return nil, err
@@ -103,11 +169,25 @@ func NewVault(dataDir string) (*Vault, error) {
 	return v, nil
 }
 
-// KeyBackend reports where the 32-byte AES master key lives ("keyring", "keyfile", or "memory").
+// KeyBackend reports where the 32-byte AES master key lives ("passphrase", "env", "keyring", "keyfile", or "memory").
 func (v *Vault) KeyBackend() string {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	return v.keyBackend
+}
+
+// IsLocked reports whether a passphrase-protected vault is currently locked.
+func (v *Vault) IsLocked() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.locked
+}
+
+// PassphraseProtected reports whether the vault uses an Argon2id master passphrase.
+func (v *Vault) PassphraseProtected() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.passphraseMode
 }
 
 // NormalizeKey coerces a secret name into uppercase A-Z0-9_ form.
@@ -139,6 +219,9 @@ func (v *Vault) List(envFilter string) []model.SecretEntry {
 	filter := strings.ToLower(strings.TrimSpace(envFilter))
 	v.mu.RLock()
 	defer v.mu.RUnlock()
+	if v.locked {
+		return []model.SecretEntry{}
+	}
 
 	out := make([]model.SecretEntry, 0, len(v.records))
 	for _, rec := range v.records {
@@ -160,6 +243,9 @@ func (v *Vault) Reveal(id string) (string, error) {
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
+	if v.locked {
+		return "", ErrVaultLocked
+	}
 	for _, rec := range v.records {
 		if rec.Entry.ID == id {
 			return rec.Value, nil
@@ -176,6 +262,9 @@ func (v *Vault) GetByID(id string) (model.SecretEntry, string, error) {
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
+	if v.locked {
+		return model.SecretEntry{}, "", ErrVaultLocked
+	}
 	for _, rec := range v.records {
 		if rec.Entry.ID == id {
 			entry := rec.Entry
@@ -198,10 +287,25 @@ func (v *Vault) Create(in model.UpsertSecretInput) (model.SecretEntry, error) {
 	if in.AllowMCP != nil {
 		allowMCP = *in.AllowMCP
 	}
+	requireApproval := false
+	if in.RequireApproval != nil {
+		requireApproval = *in.RequireApproval
+	}
+	proxyOnly := false
+	rawURL := strings.TrimSpace(in.URL)
+	if in.ProxyOnly != nil && *in.ProxyOnly {
+		if !IsValidHTTPURL(rawURL) {
+			return model.SecretEntry{}, fmt.Errorf("%w: proxy mode requires an http:// or https:// URL", ErrInvalidInput)
+		}
+		proxyOnly = true
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.locked {
+		return model.SecretEntry{}, ErrVaultLocked
+	}
 
 	for _, rec := range v.records {
 		if rec.Entry.Key == key {
@@ -215,15 +319,17 @@ func (v *Vault) Create(in model.UpsertSecretInput) (model.SecretEntry, error) {
 	}
 
 	entry := model.SecretEntry{
-		ID:          id,
-		Key:         key,
-		Env:         normalizeEnv(in.Env),
-		URL:         strings.TrimSpace(in.URL),
-		Username:    strings.TrimSpace(in.Username),
-		Description: strings.TrimSpace(in.Description),
-		AllowMCP:    allowMCP,
-		HasValue:    true,
-		UpdatedAt:   now,
+		ID:              id,
+		Key:             key,
+		Env:             normalizeEnv(in.Env),
+		URL:             rawURL,
+		Username:        strings.TrimSpace(in.Username),
+		Description:     strings.TrimSpace(in.Description),
+		AllowMCP:        allowMCP,
+		RequireApproval: requireApproval,
+		ProxyOnly:       proxyOnly,
+		HasValue:        true,
+		UpdatedAt:       now,
 	}
 
 	prev := slices.Clone(v.records)
@@ -244,6 +350,9 @@ func (v *Vault) Update(id string, in model.UpdateSecretInput) (model.SecretEntry
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.locked {
+		return model.SecretEntry{}, ErrVaultLocked
+	}
 
 	idx := -1
 	for i := range v.records {
@@ -284,6 +393,17 @@ func (v *Vault) Update(id string, in model.UpdateSecretInput) (model.SecretEntry
 	if in.AllowMCP != nil {
 		rec.Entry.AllowMCP = *in.AllowMCP
 	}
+	if in.RequireApproval != nil {
+		rec.Entry.RequireApproval = *in.RequireApproval
+	}
+	if in.ProxyOnly != nil {
+		if *in.ProxyOnly && !IsValidHTTPURL(rec.Entry.URL) {
+			return model.SecretEntry{}, fmt.Errorf("%w: proxy mode requires an http:// or https:// URL", ErrInvalidInput)
+		}
+		rec.Entry.ProxyOnly = *in.ProxyOnly
+	} else if rec.Entry.ProxyOnly && !IsValidHTTPURL(rec.Entry.URL) {
+		rec.Entry.ProxyOnly = false
+	}
 	if in.Value != nil {
 		trimmed := strings.TrimSpace(*in.Value)
 		if trimmed != "" {
@@ -311,6 +431,9 @@ func (v *Vault) Delete(id string) error {
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.locked {
+		return ErrVaultLocked
+	}
 
 	idx := -1
 	for i := range v.records {
@@ -342,6 +465,9 @@ func (v *Vault) GetForMCP(key, agentName string) (string, model.SecretEntry, err
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.locked {
+		return "", model.SecretEntry{}, ErrVaultLocked
+	}
 
 	idx := -1
 	for i := range v.records {
@@ -357,6 +483,9 @@ func (v *Vault) GetForMCP(key, agentName string) (string, model.SecretEntry, err
 	rec := v.records[idx]
 	if !rec.Entry.AllowMCP {
 		return "", rec.Entry, ErrMCPDenied
+	}
+	if rec.Entry.ProxyOnly {
+		return "", rec.Entry, ErrProxyOnly
 	}
 
 	prev := rec
@@ -393,6 +522,9 @@ func (v *Vault) ResolveForMCP(keys []string, agentName string) (map[string]strin
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.locked {
+		return nil, nil, ErrVaultLocked
+	}
 
 	byKey := make(map[string]int, len(v.records))
 	for i := range v.records {
@@ -441,6 +573,57 @@ func (v *Vault) ResolveForMCP(keys []string, agentName string) (map[string]strin
 	return envVars, entries, nil
 }
 
+// CheckMCPApproval validates that all requested keys exist and are MCP-enabled,
+// returning the subset of normalized keys configured to ask for user approval.
+func (v *Vault) CheckMCPApproval(keys []string, forRawRead bool) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("%w: secretKeys must contain at least one key", ErrInvalidInput)
+	}
+
+	seen := make(map[string]struct{}, len(keys))
+	normKeys := make([]string, 0, len(keys))
+	for _, raw := range keys {
+		norm := NormalizeKey(raw)
+		if norm == "" {
+			return nil, fmt.Errorf("%w: invalid secret key %q", ErrInvalidInput, raw)
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		normKeys = append(normKeys, norm)
+	}
+
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.locked {
+		return nil, ErrVaultLocked
+	}
+
+	byKey := make(map[string]model.SecretEntry, len(v.records))
+	for _, rec := range v.records {
+		byKey[rec.Entry.Key] = rec.Entry
+	}
+
+	var needs []string
+	for _, k := range normKeys {
+		entry, ok := byKey[k]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, k)
+		}
+		if !entry.AllowMCP {
+			return nil, fmt.Errorf("%w: %s", ErrMCPDenied, entry.Key)
+		}
+		if forRawRead && entry.ProxyOnly {
+			return nil, fmt.Errorf("%w: %s", ErrProxyOnly, entry.Key)
+		}
+		if entry.RequireApproval {
+			needs = append(needs, entry.Key)
+		}
+	}
+	return needs, nil
+}
+
 // Redact replaces stored secret values (len >= 6, excluding http/https URLs) with [REDACTED:<KEY>].
 func (v *Vault) Redact(text string) string {
 	if v == nil || text == "" {
@@ -453,6 +636,10 @@ func (v *Vault) Redact(text string) string {
 	}
 
 	v.mu.RLock()
+	if v.locked {
+		v.mu.RUnlock()
+		return text
+	}
 	pairs := make([]pair, 0, len(v.records))
 	for _, rec := range v.records {
 		val := rec.Value
@@ -487,60 +674,302 @@ func (v *Vault) Redact(text string) string {
 	return out
 }
 
-func (v *Vault) loadFromDisk() error {
-	raw, err := os.ReadFile(v.filePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("read secrets vault: %w", err)
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
+// Unlock decrypts a passphrase-protected vault into memory using Argon2id.
+func (v *Vault) Unlock(passphrase string) error {
+	if passphrase == "" {
+		return ErrInvalidPassphrase
 	}
 
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if !v.passphraseMode || !v.locked {
+		return nil
+	}
+	return v.unlockLocked(passphrase)
+}
+
+// Lock wipes the master key and decrypted secrets from memory while keeping secrets.enc encrypted on disk.
+func (v *Vault) Lock() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if !v.passphraseMode {
+		return fmt.Errorf("%w: set a vault passphrase before locking", ErrInvalidInput)
+	}
+	clear(v.key)
+	v.key = nil
+	for i := range v.records {
+		v.records[i].Value = ""
+	}
+	v.records = []vaultRecord{}
+	v.locked = true
+	return nil
+}
+
+// SetPassphrase enables or rotates the Argon2id master passphrase and removes any on-disk secrets.key file.
+func (v *Vault) SetPassphrase(currentPassphrase, newPassphrase string) error {
+	if len(newPassphrase) < minPassphraseLen || strings.TrimSpace(newPassphrase) == "" {
+		return fmt.Errorf("%w: passphrase must be at least %d characters", ErrInvalidInput, minPassphraseLen)
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if v.filePath == "" {
+		return fmt.Errorf("%w: passphrase protection requires persistent vault", ErrInvalidInput)
+	}
+
+	if v.passphraseMode {
+		if err := v.verifyAndUnlockLocked(currentPassphrase); err != nil {
+			return err
+		}
+	}
+
+	salt := make([]byte, argon2SaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return fmt.Errorf("generate kdf salt: %w", err)
+	}
+	newKey := argon2.IDKey([]byte(newPassphrase), salt, argon2Time, argon2MemoryKiB, argon2Threads, argon2KeyLen)
+
+	prevKey := v.key
+	prevBackend := v.keyBackend
+	prevPassMode := v.passphraseMode
+	prevLocked := v.locked
+	prevSalt := v.kdfSalt
+	prevTime := v.kdfTime
+	prevMem := v.kdfMemoryKiB
+	prevThreads := v.kdfThreads
+
+	v.key = newKey
+	v.keyBackend = "passphrase"
+	v.passphraseMode = true
+	v.locked = false
+	v.kdfSalt = salt
+	v.kdfTime = argon2Time
+	v.kdfMemoryKiB = argon2MemoryKiB
+	v.kdfThreads = argon2Threads
+
+	if err := v.saveLocked(); err != nil {
+		clear(newKey)
+		v.key = prevKey
+		v.keyBackend = prevBackend
+		v.passphraseMode = prevPassMode
+		v.locked = prevLocked
+		v.kdfSalt = prevSalt
+		v.kdfTime = prevTime
+		v.kdfMemoryKiB = prevMem
+		v.kdfThreads = prevThreads
+		return err
+	}
+
+	clear(prevKey)
+	shredAndRemoveFile(v.keyPath)
+	return nil
+}
+
+// RemovePassphrase switches a passphrase-protected vault back to master-key (env/keyring/keyfile) mode.
+func (v *Vault) RemovePassphrase(currentPassphrase string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if !v.passphraseMode {
+		return fmt.Errorf("%w: vault does not use a passphrase", ErrInvalidInput)
+	}
+	if err := v.verifyAndUnlockLocked(currentPassphrase); err != nil {
+		return err
+	}
+
+	var nextKey []byte
+	var nextBackend string
+	if key, ok := loadKeyFromEnv(); ok {
+		nextKey = key
+		nextBackend = "env"
+	} else {
+		key, backend, err := loadOrCreateMasterKey(v.keyPath)
+		if err != nil {
+			return err
+		}
+		nextKey = key
+		nextBackend = backend
+	}
+
+	prevKey := v.key
+	prevBackend := v.keyBackend
+	prevPassMode := v.passphraseMode
+	prevSalt := v.kdfSalt
+	prevTime := v.kdfTime
+	prevMem := v.kdfMemoryKiB
+	prevThreads := v.kdfThreads
+
+	v.key = nextKey
+	v.keyBackend = nextBackend
+	v.passphraseMode = false
+	v.locked = false
+	v.kdfSalt = nil
+	v.kdfTime = 0
+	v.kdfMemoryKiB = 0
+	v.kdfThreads = 0
+
+	if err := v.saveLocked(); err != nil {
+		clear(nextKey)
+		v.key = prevKey
+		v.keyBackend = prevBackend
+		v.passphraseMode = prevPassMode
+		v.kdfSalt = prevSalt
+		v.kdfTime = prevTime
+		v.kdfMemoryKiB = prevMem
+		v.kdfThreads = prevThreads
+		return err
+	}
+
+	clear(prevKey)
+	return nil
+}
+
+func (v *Vault) verifyAndUnlockLocked(passphrase string) error {
+	if passphrase == "" {
+		return ErrInvalidPassphrase
+	}
+	if v.locked {
+		return v.unlockLocked(passphrase)
+	}
+	candidate := argon2.IDKey([]byte(passphrase), v.kdfSalt, v.kdfTime, v.kdfMemoryKiB, v.kdfThreads, argon2KeyLen)
+	match := subtle.ConstantTimeCompare(candidate, v.key) == 1
+	clear(candidate)
+	if !match {
+		return ErrInvalidPassphrase
+	}
+	return nil
+}
+
+func (v *Vault) unlockLocked(passphrase string) error {
+	env, ok, err := readEnvelopeFile(v.filePath)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("secrets vault file missing")
+	}
+	if env.V != vaultVersionPassphrase {
+		return fmt.Errorf("secrets vault is not passphrase-encrypted (v=%d)", env.V)
+	}
+	salt, err := validateV2EnvelopeParams(env)
+	if err != nil {
+		return err
+	}
+	derived := argon2.IDKey([]byte(passphrase), salt, env.Time, env.MemoryKiB, env.Threads, argon2KeyLen)
+	records, err := decryptEnvelopeRecords(derived, env)
+	if err != nil {
+		clear(derived)
+		return ErrInvalidPassphrase
+	}
+
+	clear(v.key)
+	v.key = derived
+	v.kdfSalt = salt
+	v.kdfTime = env.Time
+	v.kdfMemoryKiB = env.MemoryKiB
+	v.kdfThreads = env.Threads
+	v.records = records
+	v.locked = false
+	return nil
+}
+
+func readEnvelopeFile(filePath string) (encryptedEnvelope, bool, error) {
+	if filePath == "" {
+		return encryptedEnvelope{}, false, nil
+	}
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return encryptedEnvelope{}, false, nil
+		}
+		return encryptedEnvelope{}, false, fmt.Errorf("read secrets vault: %w", err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return encryptedEnvelope{}, false, nil
+	}
 	var env encryptedEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return fmt.Errorf("decode secrets envelope: %w", err)
+		return encryptedEnvelope{}, false, fmt.Errorf("decode secrets envelope: %w", err)
 	}
-	if env.V != vaultVersion {
-		return fmt.Errorf("unsupported secrets vault version: %d", env.V)
+	return env, true, nil
+}
+
+func validateV2EnvelopeParams(env encryptedEnvelope) ([]byte, error) {
+	if env.KDF != kdfArgon2id {
+		return nil, fmt.Errorf("unsupported vault kdf: %q", env.KDF)
 	}
+	salt, err := base64.StdEncoding.DecodeString(env.Salt)
+	if err != nil || len(salt) < 8 {
+		return nil, fmt.Errorf("invalid vault kdf salt")
+	}
+	if env.Time < 1 || env.Time > 20 || env.MemoryKiB < 8192 || env.MemoryKiB > 1048576 || env.Threads < 1 || env.Threads > 32 {
+		return nil, fmt.Errorf("invalid vault argon2id parameters")
+	}
+	return salt, nil
+}
+
+func decryptEnvelopeRecords(key []byte, env encryptedEnvelope) ([]vaultRecord, error) {
 	nonce, err := base64.StdEncoding.DecodeString(env.Nonce)
 	if err != nil {
-		return fmt.Errorf("decode secrets nonce: %w", err)
+		return nil, fmt.Errorf("decode secrets nonce: %w", err)
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(env.Ciphertext)
 	if err != nil {
-		return fmt.Errorf("decode secrets ciphertext: %w", err)
+		return nil, fmt.Errorf("decode secrets ciphertext: %w", err)
 	}
 
-	block, err := aes.NewCipher(v.key)
+	block, err := aes.NewCipher(key)
 	if err != nil {
-		return fmt.Errorf("init cipher: %w", err)
+		return nil, fmt.Errorf("init cipher: %w", err)
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return fmt.Errorf("init gcm: %w", err)
+		return nil, fmt.Errorf("init gcm: %w", err)
 	}
 	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
-		return fmt.Errorf("decrypt secrets vault: %w", err)
+		return nil, fmt.Errorf("decrypt secrets vault: %w", err)
 	}
 
 	var data vaultData
 	if err := json.Unmarshal(plaintext, &data); err != nil {
-		return fmt.Errorf("decode secrets payload: %w", err)
+		return nil, fmt.Errorf("decode secrets payload: %w", err)
 	}
-	if data.Records != nil {
-		v.records = data.Records
+	if data.Records == nil {
+		return []vaultRecord{}, nil
 	}
+	return data.Records, nil
+}
+
+func (v *Vault) loadFromDisk() error {
+	env, ok, err := readEnvelopeFile(v.filePath)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	_ = os.Chmod(v.filePath, 0o600)
+	if env.V != vaultVersion {
+		return fmt.Errorf("unsupported secrets vault version: %d", env.V)
+	}
+	records, err := decryptEnvelopeRecords(v.key, env)
+	if err != nil {
+		return err
+	}
+	v.records = records
 	return nil
 }
 
 func (v *Vault) saveLocked() error {
 	if v.filePath == "" {
 		return nil
+	}
+	if v.locked || len(v.key) != 32 {
+		return ErrVaultLocked
 	}
 
 	payload, err := json.Marshal(vaultData{Records: v.records})
@@ -563,11 +992,21 @@ func (v *Vault) saveLocked() error {
 	}
 	ciphertext := gcm.Seal(nil, nonce, payload, nil)
 
-	envBytes, err := json.MarshalIndent(encryptedEnvelope{
+	env := encryptedEnvelope{
 		V:          vaultVersion,
 		Nonce:      base64.StdEncoding.EncodeToString(nonce),
 		Ciphertext: base64.StdEncoding.EncodeToString(ciphertext),
-	}, "", "  ")
+	}
+	if v.passphraseMode {
+		env.V = vaultVersionPassphrase
+		env.KDF = kdfArgon2id
+		env.Salt = base64.StdEncoding.EncodeToString(v.kdfSalt)
+		env.Time = v.kdfTime
+		env.MemoryKiB = v.kdfMemoryKiB
+		env.Threads = v.kdfThreads
+	}
+
+	envBytes, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode secrets envelope: %w", err)
 	}
@@ -615,8 +1054,37 @@ func writeAtomicSecretFile(targetPath, tmpPattern string, data []byte) error {
 	return nil
 }
 
+func loadKeyFromEnv() ([]byte, bool) {
+	raw := strings.TrimSpace(os.Getenv("HARBOR_VAULT_KEY"))
+	if raw == "" {
+		return nil, false
+	}
+	decoded, err := hex.DecodeString(raw)
+	if err != nil || len(decoded) != 32 {
+		return nil, false
+	}
+	return decoded, true
+}
+
+func shredAndRemoveFile(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= 4096 {
+		if f, oErr := os.OpenFile(path, os.O_WRONLY, 0o600); oErr == nil {
+			zeros := make([]byte, info.Size())
+			_, _ = f.Write(zeros)
+			_ = f.Sync()
+			_ = f.Close()
+		}
+	}
+	_ = os.Remove(path)
+}
+
 func loadOrCreateMasterKey(keyPath string) ([]byte, string, error) {
 	if raw, err := os.ReadFile(keyPath); err == nil {
+		_ = os.Chmod(keyPath, 0o600)
 		decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw)))
 		if decErr == nil && len(decoded) == 32 {
 			return decoded, "keyfile", nil

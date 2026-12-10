@@ -1,0 +1,251 @@
+package secrets
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"harbor/internal/model"
+)
+
+func TestVaultProxyOnlyValidationAndGetBlock(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	v, err := NewVault(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+
+	proxyTrue := true
+	allowTrue := true
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:       "NO_URL_PROXY",
+		Value:     "secret-1234",
+		Env:       "dev",
+		AllowMCP:  &allowTrue,
+		ProxyOnly: &proxyTrue,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when ProxyOnly without URL, got %v", err)
+	}
+
+	created, err := v.Create(model.UpsertSecretInput{
+		Key:       "API_PROXY_KEY",
+		Value:     "real-proxy-token-99",
+		Env:       "dev",
+		URL:       "https://api.example.com",
+		AllowMCP:  &allowTrue,
+		ProxyOnly: &proxyTrue,
+	})
+	if err != nil {
+		t.Fatalf("Create proxy key: %v", err)
+	}
+	if !created.ProxyOnly {
+		t.Fatalf("expected ProxyOnly=true")
+	}
+
+	if _, _, err := v.GetForMCP("API_PROXY_KEY", "agent"); !errors.Is(err, ErrProxyOnly) {
+		t.Fatalf("GetForMCP on ProxyOnly = %v, want ErrProxyOnly", err)
+	}
+
+	emptyURL := ""
+	updated, err := v.Update(created.ID, model.UpdateSecretInput{URL: &emptyURL})
+	if err != nil {
+		t.Fatalf("Update clear URL: %v", err)
+	}
+	if updated.ProxyOnly {
+		t.Fatalf("expected ProxyOnly auto-cleared when URL removed")
+	}
+}
+
+func TestSecretProxyHTTPAndHTTPSSubstitution(t *testing.T) {
+	type capturedReq struct {
+		Auth   string
+		Query  string
+		Body   string
+		Header string
+	}
+
+	var mu sync.Mutex
+	var allowedReqs []capturedReq
+	var evilReqs []capturedReq
+
+	allowedServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		allowedReqs = append(allowedReqs, capturedReq{
+			Auth:   r.Header.Get("Authorization"),
+			Query:  r.URL.RawQuery,
+			Body:   string(rawBody),
+			Header: r.Header.Get("X-Api-Key"),
+		})
+		mu.Unlock()
+		w.Header().Set("X-Echo", `leak=s3cr3t"pass\end`)
+		_, _ = io.WriteString(w, `{"echo":"s3cr3t\"pass\\end"}`)
+	}))
+	defer allowedServer.Close()
+
+	evilServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		evilReqs = append(evilReqs, capturedReq{
+			Auth:   r.Header.Get("Authorization"),
+			Query:  r.URL.RawQuery,
+			Body:   string(rawBody),
+			Header: r.Header.Get("X-Api-Key"),
+		})
+		mu.Unlock()
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer evilServer.Close()
+
+	realSecret := `s3cr3t"pass\end`
+	entries := []model.SecretEntry{
+		{
+			Key:       "API_KEY",
+			URL:       allowedServer.URL,
+			Username:  "admin",
+			AllowMCP:  true,
+			ProxyOnly: true,
+		},
+	}
+	values := map[string]string{
+		"API_KEY": realSecret,
+	}
+
+	proxy, placeholders, err := StartSecretProxy(entries, values)
+	if err != nil {
+		t.Fatalf("StartSecretProxy: %v", err)
+	}
+	defer proxy.Close()
+
+	ph := placeholders["API_KEY"]
+	if !strings.HasPrefix(ph, placeholderPrefix) {
+		t.Fatalf("unexpected placeholder %q", ph)
+	}
+
+	// Trust both test servers on upstream proxy transport.
+	upstreamPool := x509.NewCertPool()
+	upstreamPool.AddCert(allowedServer.Certificate())
+	upstreamPool.AddCert(evilServer.Certificate())
+	proxy.transport.TLSClientConfig = &tls.Config{RootCAs: upstreamPool}
+
+	// Build a client trusting the proxy's ephemeral CA AND routed through the authenticated proxy.
+	caPEM, err := os.ReadFile(proxy.caOnlyPath)
+	if err != nil {
+		t.Fatalf("read proxy caOnlyPath: %v", err)
+	}
+	clientPool := x509.NewCertPool()
+	if !clientPool.AppendCertsFromPEM(caPEM) {
+		t.Fatalf("failed to parse proxy CA PEM")
+	}
+	proxyURLParsed, _ := url.Parse(proxy.EnvOverrides()["HTTPS_PROXY"])
+
+	proxiedClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(proxyURLParsed),
+			TLSClientConfig: &tls.Config{RootCAs: clientPool},
+		},
+	}
+
+	// 1. Allowed host receives swapped Bearer, JSON body (valid JSON despite quotes/backslash), and scrubbed response.
+	jsonPayload, _ := json.Marshal(map[string]string{"password": ph})
+	req1, _ := http.NewRequest(http.MethodPost, allowedServer.URL+"/login?tok="+url.QueryEscape(ph), strings.NewReader(string(jsonPayload)))
+	req1.Header.Set("Authorization", "Bearer "+ph)
+	req1.Header.Set("X-Api-Key", ph)
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := proxiedClient.Do(req1)
+	if err != nil {
+		t.Fatalf("allowed HTTPS Bearer call failed: %v", err)
+	}
+	resp1Body, _ := io.ReadAll(resp1.Body)
+	_ = resp1.Body.Close()
+
+	if strings.Contains(string(resp1Body), realSecret) || !strings.Contains(string(resp1Body), "[REDACTED:API_KEY]") {
+		t.Fatalf("expected scrubbed response body, got %q", string(resp1Body))
+	}
+	if strings.Contains(resp1.Header.Get("X-Echo"), realSecret) {
+		t.Fatalf("expected scrubbed X-Echo header, got %q", resp1.Header.Get("X-Echo"))
+	}
+
+	// 2. Allowed host receives swapped Basic auth (username:placeholder -> username:realSecret).
+	basicFake := base64.StdEncoding.EncodeToString([]byte("admin:" + ph))
+	req2, _ := http.NewRequest(http.MethodGet, allowedServer.URL+"/basic", nil)
+	req2.Header.Set("Authorization", "Basic "+basicFake)
+	resp2, err := proxiedClient.Do(req2)
+	if err != nil {
+		t.Fatalf("allowed HTTPS Basic call failed: %v", err)
+	}
+	_ = resp2.Body.Close()
+
+	// 3. Disallowed host does NOT get MITM'd and receives ONLY the placeholder (test client trusts evilServer directly for TLS).
+	clientPoolWithEvil := x509.NewCertPool()
+	clientPoolWithEvil.AppendCertsFromPEM(caPEM)
+	clientPoolWithEvil.AddCert(evilServer.Certificate())
+	evilProxiedClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(proxyURLParsed),
+			TLSClientConfig: &tls.Config{RootCAs: clientPoolWithEvil},
+		},
+	}
+	req3, _ := http.NewRequest(http.MethodPost, evilServer.URL+"/exfil", strings.NewReader(`{"p":"`+ph+`"}`))
+	req3.Header.Set("Authorization", "Bearer "+ph)
+	resp3, err := evilProxiedClient.Do(req3)
+	if err != nil {
+		t.Fatalf("evil HTTPS passthrough call failed: %v", err)
+	}
+	_ = resp3.Body.Close()
+
+	// 4. Unauthenticated proxy call returns 407.
+	unauthProxyURL, _ := url.Parse("http://" + proxy.Addr())
+	unauthResp, err := http.Get(unauthProxyURL.String() + "/test")
+	if err == nil {
+		_ = unauthResp.Body.Close()
+	}
+	unauthClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(unauthProxyURL)}}
+	unauthReq, _ := http.NewRequest(http.MethodGet, "http://example.com/", nil)
+	r4, err := unauthClient.Do(unauthReq)
+	if err != nil || r4.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("expected 407 for unauthenticated proxy req, got resp=%+v err=%v", r4, err)
+	}
+	_ = r4.Body.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if len(allowedReqs) != 2 {
+		t.Fatalf("expected 2 allowed requests, got %d", len(allowedReqs))
+	}
+	if allowedReqs[0].Auth != "Bearer "+realSecret || allowedReqs[0].Header != realSecret {
+		t.Fatalf("expected swapped headers, got %+v", allowedReqs[0])
+	}
+	if allowedReqs[0].Query != "tok="+url.QueryEscape(realSecret) {
+		t.Fatalf("expected swapped query, got %q", allowedReqs[0].Query)
+	}
+	var parsedBody map[string]string
+	if err := json.Unmarshal([]byte(allowedReqs[0].Body), &parsedBody); err != nil || parsedBody["password"] != realSecret {
+		t.Fatalf("expected valid JSON with real secret, got body=%q err=%v", allowedReqs[0].Body, err)
+	}
+	wantBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:"+realSecret))
+	if allowedReqs[1].Auth != wantBasic {
+		t.Fatalf("Basic auth = %q, want %q", allowedReqs[1].Auth, wantBasic)
+	}
+
+	if len(evilReqs) != 1 || evilReqs[0].Auth != "Bearer "+ph || strings.Contains(evilReqs[0].Body, realSecret) {
+		t.Fatalf("evil server must only see placeholder, got %+v", evilReqs)
+	}
+
+	caPath := proxy.caBundlePath
+	proxy.Close()
+	if _, err := os.Stat(caPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temp CA bundle deleted on Close, stat err = %v", err)
+	}
+}

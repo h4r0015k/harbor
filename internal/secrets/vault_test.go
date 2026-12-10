@@ -223,3 +223,121 @@ func TestVaultRedactAndResolveForMCP(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultPassphraseLifecycleAndMigration(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	dir := t.TempDir()
+
+	// 1. Start with a v1 keyfile vault containing a secret.
+	v, err := NewVault(dir)
+	if err != nil {
+		t.Fatalf("NewVault(v1) error = %v", err)
+	}
+	if v.KeyBackend() != "keyfile" {
+		t.Fatalf("KeyBackend = %q, want keyfile", v.KeyBackend())
+	}
+	created, err := v.Create(model.UpsertSecretInput{
+		Key:      "STAGING_PASSWORD",
+		Value:    "s3cr3t-pass-99",
+		Env:      "staging",
+		AllowMCP: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("Create error = %v", err)
+	}
+	keyPath := filepath.Join(dir, "secrets.key")
+	if _, err := os.Stat(keyPath); err != nil {
+		t.Fatalf("expected v1 secrets.key on disk: %v", err)
+	}
+
+	// 2. Migrate to Argon2id passphrase: keyfile is removed, backend becomes passphrase.
+	if err := v.SetPassphrase("", "short"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for short passphrase, got %v", err)
+	}
+	if err := v.SetPassphrase("", "correct horse battery staple"); err != nil {
+		t.Fatalf("SetPassphrase error = %v", err)
+	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected secrets.key to be shredded/removed, stat err = %v", err)
+	}
+	if !v.PassphraseProtected() || v.IsLocked() || v.KeyBackend() != "passphrase" {
+		t.Fatalf("unexpected vault state after SetPassphrase: protected=%v locked=%v backend=%q", v.PassphraseProtected(), v.IsLocked(), v.KeyBackend())
+	}
+
+	// 3. Reopening starts locked, returns empty list, blocks reads/writes, and does not recreate keyfile.
+	v2, err := NewVault(dir)
+	if err != nil {
+		t.Fatalf("NewVault(v2) error = %v", err)
+	}
+	if !v2.IsLocked() || !v2.PassphraseProtected() || v2.KeyBackend() != "passphrase" {
+		t.Fatalf("reopened v2 should start locked: locked=%v protected=%v backend=%q", v2.IsLocked(), v2.PassphraseProtected(), v2.KeyBackend())
+	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no secrets.key on locked reopen, stat err = %v", err)
+	}
+	if len(v2.List("all")) != 0 {
+		t.Fatalf("locked List() should be empty")
+	}
+	if _, err := v2.Reveal(created.ID); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("Reveal while locked = %v, want ErrVaultLocked", err)
+	}
+	if _, _, err := v2.GetForMCP("STAGING_PASSWORD", "agent"); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("GetForMCP while locked = %v, want ErrVaultLocked", err)
+	}
+	if _, err := v2.Create(model.UpsertSecretInput{Key: "NEW_KEY", Value: "val123456"}); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("Create while locked = %v, want ErrVaultLocked", err)
+	}
+
+	// 4. Wrong passphrase fails without unlocking; right passphrase decrypts intact.
+	if err := v2.Unlock("wrong passphrase"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("Unlock(wrong) = %v, want ErrInvalidPassphrase", err)
+	}
+	if !v2.IsLocked() {
+		t.Fatalf("vault should remain locked after wrong passphrase")
+	}
+	if err := v2.Unlock("correct horse battery staple"); err != nil {
+		t.Fatalf("Unlock(valid) error = %v", err)
+	}
+	val, err := v2.Reveal(created.ID)
+	if err != nil || val != "s3cr3t-pass-99" {
+		t.Fatalf("Reveal after unlock = %q, err = %v", val, err)
+	}
+
+	// 5. Lock wipes memory and blocks reads again; rotating passphrase works.
+	if err := v2.Lock(); err != nil {
+		t.Fatalf("Lock error = %v", err)
+	}
+	if !v2.IsLocked() {
+		t.Fatalf("expected vault locked after Lock()")
+	}
+	if err := v2.SetPassphrase("wrong", "new stronger passphrase"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("SetPassphrase with wrong current = %v, want ErrInvalidPassphrase", err)
+	}
+	if err := v2.SetPassphrase("correct horse battery staple", "new stronger passphrase"); err != nil {
+		t.Fatalf("SetPassphrase rotate error = %v", err)
+	}
+	if err := v2.Lock(); err != nil {
+		t.Fatalf("Lock after rotate error = %v", err)
+	}
+	if err := v2.Unlock("correct horse battery staple"); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("old passphrase should fail after rotation, got %v", err)
+	}
+	if err := v2.Unlock("new stronger passphrase"); err != nil {
+		t.Fatalf("new passphrase unlock failed: %v", err)
+	}
+
+	// 6. RemovePassphrase reverts cleanly to v1.
+	if err := v2.RemovePassphrase("new stronger passphrase"); err != nil {
+		t.Fatalf("RemovePassphrase error = %v", err)
+	}
+	if v2.PassphraseProtected() || v2.IsLocked() {
+		t.Fatalf("expected unprotected unlocked vault after RemovePassphrase")
+	}
+	v3, err := NewVault(dir)
+	if err != nil || v3.IsLocked() || v3.PassphraseProtected() {
+		t.Fatalf("reopened v1 vault invalid: err=%v locked=%v protected=%v", err, v3.IsLocked(), v3.PassphraseProtected())
+	}
+	if got, err := v3.Reveal(created.ID); err != nil || got != "s3cr3t-pass-99" {
+		t.Fatalf("secret lost after RemovePassphrase: got=%q err=%v", got, err)
+	}
+}
