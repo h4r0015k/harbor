@@ -5,6 +5,7 @@ import { IconEye, IconEyeOff, IconX } from '../Icons';
 import {
   DEFAULT_ENV_SUGGESTIONS,
   formatSecretKeyInput,
+  safeHttpUrl,
 } from './secretHelpers';
 
 interface SecretFormProps {
@@ -257,7 +258,11 @@ export function SecretForm(props: SecretFormProps) {
         </label>
 
         <label
-          title="Blocks harbor_get_secret (script-only via harbor_run_with_secrets); swaps placeholders in flight for http:// or https:// URLs"
+          title={
+            safeHttpUrl(formUrl())
+              ? 'Proxy only: blocks harbor_get_secret and swaps HTTP/HTTPS placeholders in flight to the configured URL host'
+              : 'Script only: blocks harbor_get_secret; usable only via harbor_run_with_secrets with redacted output (add an http:// or https:// URL for HTTP placeholder proxy)'
+          }
           class={`inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs select-none ${
             formAllowMcp()
               ? 'text-fg cursor-pointer'
@@ -273,7 +278,7 @@ export function SecretForm(props: SecretFormProps) {
             }
             class="accent-[var(--accent)] cursor-pointer disabled:cursor-not-allowed"
           />
-          <span>Proxy only</span>
+          <span>{safeHttpUrl(formUrl()) ? 'Proxy only' : 'Script only'}</span>
         </label>
 
         <div class="flex items-center gap-1.5">

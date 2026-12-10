@@ -222,8 +222,10 @@ export function SecretRow(props: SecretRowProps) {
               onClick={() => void toggleSecretProxy(props.entry.id)}
               title={
                 props.entry.proxyOnly
-                  ? 'Proxy / script-only mode: blocks harbor_get_secret (and swaps HTTP/HTTPS placeholders when an http(s) URL is set)'
-                  : 'Direct mode: allows harbor_get_secret (click to restrict to Proxy / script-only mode)'
+                  ? linkUrl()
+                    ? 'Proxy mode: blocks harbor_get_secret and swaps placeholders in flight for HTTP/HTTPS requests to this URL'
+                    : 'Script-only mode: blocks harbor_get_secret; usable only via harbor_run_with_secrets with redacted output (add an http:// or https:// URL for HTTP placeholder proxy)'
+                  : 'Direct mode: allows harbor_get_secret and harbor_run_with_secrets (click to restrict to Proxy / Script-only mode)'
               }
               class={`inline-flex h-6 items-center rounded border px-1.5 text-[11px] font-medium transition cursor-pointer ${
                 props.entry.proxyOnly
@@ -231,7 +233,11 @@ export function SecretRow(props: SecretRowProps) {
                   : 'border-border bg-canvas text-fg-subtle hover:border-border-strong hover:text-fg'
               }`}
             >
-              {props.entry.proxyOnly ? 'Proxy' : 'Direct'}
+              {props.entry.proxyOnly
+                ? linkUrl()
+                  ? 'Proxy'
+                  : 'Script'
+                : 'Direct'}
             </button>
           </Show>
         </div>
