@@ -567,3 +567,13 @@ export interface SecretApprovalRequest {
   command?: string;
   createdAt: string;
 }
+
+export interface SecretAccessNotice {
+  id: string;
+  key: string;
+  env?: string;
+  agentId?: string;
+  agentName?: string;
+  tool?: string;
+  at: string;
+}

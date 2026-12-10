@@ -54,6 +54,7 @@ import type {
   RepoDeployments,
   ReviewIssue,
   ReviewSize,
+  SecretAccessNotice,
   SecretApprovalRequest,
   SecretEntry,
   SettledPlanDecision,
@@ -206,6 +207,80 @@ const [secretsPassphraseProtected, setSecretsPassphraseProtected] =
 const [pendingSecretApprovals, setPendingSecretApprovals] = createSignal<
   SecretApprovalRequest[]
 >([]);
+const [secretAccessToasts, setSecretAccessToasts] = createSignal<
+  SecretAccessNotice[]
+>([]);
+const secretAccessTimers = new Map<string, number>();
+
+const SECRET_ACCESS_TOAST_STORAGE_KEY = 'harbor.secretAccessToasts';
+
+function resolveInitialSecretAccessToastsEnabled(): boolean {
+  try {
+    const saved = window.localStorage.getItem(SECRET_ACCESS_TOAST_STORAGE_KEY);
+    if (saved === '0' || saved === 'false') return false;
+  } catch {
+    // Storage unavailable
+  }
+  return true;
+}
+
+const [secretAccessToastsEnabled, setSecretAccessToastsEnabledSignal] =
+  createSignal<boolean>(resolveInitialSecretAccessToastsEnabled());
+
+export function setSecretAccessToastsEnabled(enabled: boolean): void {
+  setSecretAccessToastsEnabledSignal(enabled);
+  try {
+    window.localStorage.setItem(
+      SECRET_ACCESS_TOAST_STORAGE_KEY,
+      enabled ? '1' : '0',
+    );
+  } catch {
+    // Storage unavailable
+  }
+  if (!enabled) {
+    for (const timer of secretAccessTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    secretAccessTimers.clear();
+    setSecretAccessToasts([]);
+  }
+}
+
+export function dismissSecretAccessToast(id: string): void {
+  const timer = secretAccessTimers.get(id);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    secretAccessTimers.delete(id);
+  }
+  setSecretAccessToasts((prev) => prev.filter((t) => t.id !== id));
+}
+
+function pushSecretAccessToast(
+  notice: Omit<SecretAccessNotice, 'id'>,
+): void {
+  if (!secretAccessToastsEnabled()) return;
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const entry: SecretAccessNotice = { id, ...notice };
+  setSecretAccessToasts((prev) => {
+    const next = [...prev, entry];
+    if (next.length > 4) {
+      for (const dropped of next.slice(0, next.length - 4)) {
+        const timer = secretAccessTimers.get(dropped.id);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          secretAccessTimers.delete(dropped.id);
+        }
+      }
+      return next.slice(-4);
+    }
+    return next;
+  });
+  const timer = window.setTimeout(() => {
+    secretAccessTimers.delete(id);
+    setSecretAccessToasts((prev) => prev.filter((t) => t.id !== id));
+  }, 7000);
+  secretAccessTimers.set(id, timer);
+}
 const [secretsLoading, setSecretsLoading] = createSignal(false);
 const [secretsError, setSecretsError] = createSignal<string | null>(null);
 const [globalStats, setGlobalStats] = createSignal<GlobalStats | null>(null);
@@ -1084,6 +1159,29 @@ function connectEventStream(): void {
 
   es.addEventListener('secrets.updated', () => {
     void fetchSecrets();
+  });
+
+  es.addEventListener('secret.accessed', (e) => {
+    const ev = parseSSE<{
+      payload?: {
+        key?: string;
+        env?: string;
+        agentId?: string;
+        agentName?: string;
+        tool?: string;
+        at?: string;
+      };
+    }>(e);
+    const p = ev?.payload;
+    if (!p?.key) return;
+    pushSecretAccessToast({
+      key: p.key,
+      env: p.env,
+      agentId: p.agentId,
+      agentName: p.agentName,
+      tool: p.tool,
+      at: p.at || new Date().toISOString(),
+    });
   });
 
   es.addEventListener('secret.approval.requested', (e) => {
@@ -3479,6 +3577,8 @@ export {
   secretsLocked,
   secretsPassphraseProtected,
   pendingSecretApprovals,
+  secretAccessToasts,
+  secretAccessToastsEnabled,
   secretsLoading,
   secretsError,
   globalStats,

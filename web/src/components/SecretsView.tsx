@@ -8,12 +8,14 @@ import {
   lockSecretsVault,
   removeSecretsVaultPassphrase,
   revealSecretValue,
+  secretAccessToastsEnabled,
   secrets,
   secretsError,
   secretsKeyBackend,
   secretsLoading,
   secretsLocked,
   secretsPassphraseProtected,
+  setSecretAccessToastsEnabled,
   setSecretsVaultPassphrase,
   toggleSecretApproval,
   toggleSecretMcp,
@@ -151,7 +153,7 @@ export function SecretsView() {
   const envOptions = createMemo(() => {
     const envs = new Set<string>();
     for (const item of secrets()) {
-      if (item.env) envs.add(item.env);
+      if (item.env && item.env !== 'all') envs.add(item.env);
     }
     return ['all', ...Array.from(envs).sort()];
   });
@@ -159,6 +161,7 @@ export function SecretsView() {
   const envCounts = createMemo(() => {
     const counts: Record<string, number> = { all: secrets().length };
     for (const item of secrets()) {
+      if (!item.env || item.env === 'all') continue;
       counts[item.env] = (counts[item.env] ?? 0) + 1;
     }
     return counts;
@@ -244,12 +247,6 @@ export function SecretsView() {
       return;
     }
     const wantProxy = formAllowMcp() && formProxyOnly();
-    if (wantProxy && !safeHttpUrl(formUrl())) {
-      setFormError(
-        'Add an http:// or https:// URL so Proxy mode knows which host is allowed.',
-      );
-      return;
-    }
 
     setSaving(true);
     setFormError(null);
@@ -461,6 +458,211 @@ export function SecretsView() {
     };
   };
 
+  const renderSecretForm = () => (
+    <form
+      onSubmit={(e) => void handleSave(e)}
+      class="rounded-md border border-border-strong bg-surface p-3.5 space-y-3"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs font-semibold text-fg">
+          {editingId() ? 'Edit secret' : 'New secret'}
+        </span>
+        <button
+          type="button"
+          onClick={closeForm}
+          aria-label="Close form"
+          class="text-fg-subtle hover:text-fg cursor-pointer"
+        >
+          <IconX class="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1.1fr)_120px_minmax(0,1.2fr)] gap-2.5">
+        <div>
+          <label class="block text-[11px] font-medium text-fg-muted mb-1">
+            Key
+          </label>
+          <input
+            type="text"
+            value={formKey()}
+            onInput={(e) => setFormKey(e.currentTarget.value)}
+            onBlur={() => setFormKey(formatSecretKeyInput(formKey()))}
+            placeholder="DEV3_TEST_CUSTOMER"
+            class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+            autofocus
+          />
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-medium text-fg-muted mb-1">
+            Env
+          </label>
+          <input
+            type="text"
+            list="harbor-secret-envs"
+            value={formEnv()}
+            onInput={(e) => setFormEnv(e.currentTarget.value)}
+            placeholder="dev3"
+            class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+          />
+          <datalist id="harbor-secret-envs">
+            <For each={DEFAULT_ENV_SUGGESTIONS}>
+              {(env) => <option value={env} />}
+            </For>
+          </datalist>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-medium text-fg-muted mb-1">
+            Username / Email (optional)
+          </label>
+          <input
+            type="text"
+            value={formUsername()}
+            onInput={(e) => setFormUsername(e.currentTarget.value)}
+            placeholder="qa.user@example.com (blank for tokens)"
+            class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label class="block text-[11px] font-medium text-fg-muted mb-1">
+            Password / Value
+          </label>
+          <div class="relative">
+            <input
+              type={formShowValue() ? 'text' : 'password'}
+              value={formValue()}
+              onInput={(e) => setFormValue(e.currentTarget.value)}
+              placeholder={
+                editingId()
+                  ? 'Leave blank to keep existing value'
+                  : 'Enter password, token, or API key'
+              }
+              autocomplete="off"
+              class="h-8 w-full rounded border border-border bg-canvas px-2.5 pr-8 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setFormShowValue((v) => !v)}
+              title={formShowValue() ? 'Hide value' : 'Show value'}
+              aria-label={formShowValue() ? 'Hide value' : 'Show value'}
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg cursor-pointer"
+            >
+              <Show
+                when={formShowValue()}
+                fallback={<IconEye class="h-3.5 w-3.5" />}
+              >
+                <IconEyeOff class="h-3.5 w-3.5" />
+              </Show>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-medium text-fg-muted mb-1">
+            URL (optional)
+          </label>
+          <input
+            type="text"
+            value={formUrl()}
+            onInput={(e) => setFormUrl(e.currentTarget.value)}
+            placeholder="https://admin.dev3.example"
+            class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-end justify-between gap-2.5">
+        <div class="flex-1 min-w-[220px]">
+          <label class="block text-[11px] font-medium text-fg-muted mb-1">
+            Description
+          </label>
+          <input
+            type="text"
+            value={formDesc()}
+            onInput={(e) => setFormDesc(e.currentTarget.value)}
+            placeholder="What this credential is for (visible to Claude)"
+            class="h-8 w-full rounded border border-border bg-canvas px-2.5 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+          />
+        </div>
+
+        <label class="inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs text-fg cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={formAllowMcp()}
+            onChange={(e) => setFormAllowMcp(e.currentTarget.checked)}
+            class="accent-[var(--accent)] cursor-pointer"
+          />
+          <span>Allow MCP</span>
+        </label>
+
+        <label
+          title="Prompt for explicit approval in Harbor before Claude can use this secret"
+          class={`inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs select-none ${
+            formAllowMcp()
+              ? 'text-fg cursor-pointer'
+              : 'text-fg-subtle opacity-55 cursor-not-allowed'
+          }`}
+        >
+          <input
+            type="checkbox"
+            disabled={!formAllowMcp()}
+            checked={formRequireApproval()}
+            onChange={(e) =>
+              setFormRequireApproval(e.currentTarget.checked)
+            }
+            class="accent-[var(--accent)] cursor-pointer disabled:cursor-not-allowed"
+          />
+          <span>Ask approval</span>
+        </label>
+
+        <label
+          title="Blocks harbor_get_secret (script-only via harbor_run_with_secrets); swaps placeholders in flight for http:// or https:// URLs"
+          class={`inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs select-none ${
+            formAllowMcp()
+              ? 'text-fg cursor-pointer'
+              : 'text-fg-subtle opacity-55 cursor-not-allowed'
+          }`}
+        >
+          <input
+            type="checkbox"
+            disabled={!formAllowMcp()}
+            checked={formProxyOnly()}
+            onChange={(e) =>
+              setFormProxyOnly(e.currentTarget.checked)
+            }
+            class="accent-[var(--accent)] cursor-pointer disabled:cursor-not-allowed"
+          />
+          <span>Proxy only</span>
+        </label>
+
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={closeForm}
+            class="h-8 rounded border border-border px-3 text-xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving()}
+            class="h-8 rounded bg-accent px-3 text-xs font-medium text-accent-fg hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+          >
+            {editingId() ? 'Save changes' : 'Save secret'}
+          </button>
+        </div>
+      </div>
+
+      <Show when={formError()}>
+        {(err) => <p class="text-xs text-danger">{err()}</p>}
+      </Show>
+    </form>
+  );
+
   return (
     <div class="flex h-full flex-col bg-canvas">
       {/* 40px Header */}
@@ -511,6 +713,29 @@ export function SecretsView() {
               </span>
             </button>
           </Show>
+          <button
+            type="button"
+            onClick={() =>
+              setSecretAccessToastsEnabled(!secretAccessToastsEnabled())
+            }
+            title={
+              secretAccessToastsEnabled()
+                ? 'Toast notifications when Claude calls harbor_get_secret are On (click to turn off)'
+                : 'Toast notifications when Claude calls harbor_get_secret are Off (click to turn on)'
+            }
+            class="inline-flex h-6 items-center gap-1.5 rounded border border-border bg-canvas px-2 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+          >
+            <span
+              class={`h-1.5 w-1.5 rounded-full ${
+                secretAccessToastsEnabled() ? 'bg-warn' : 'bg-fg-subtle/50'
+              }`}
+            />
+            <span>
+              {secretAccessToastsEnabled()
+                ? 'Read toasts: On'
+                : 'Read toasts: Off'}
+            </span>
+          </button>
           <Show when={!secretsLocked()}>
             <button
               type="button"
@@ -853,210 +1078,9 @@ export function SecretsView() {
             </div>
           </div>
 
-          {/* Inline Add / Edit Form */}
-          <Show when={formOpen()}>
-            <form
-              onSubmit={(e) => void handleSave(e)}
-              class="rounded-md border border-border-strong bg-surface p-3.5 space-y-3"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-fg">
-                  {editingId() ? 'Edit secret' : 'New secret'}
-                </span>
-                <button
-                  type="button"
-                  onClick={closeForm}
-                  aria-label="Close form"
-                  class="text-fg-subtle hover:text-fg cursor-pointer"
-                >
-                  <IconX class="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-[minmax(0,1.1fr)_120px_minmax(0,1.2fr)] gap-2.5">
-                <div>
-                  <label class="block text-[11px] font-medium text-fg-muted mb-1">
-                    Key
-                  </label>
-                  <input
-                    type="text"
-                    value={formKey()}
-                    onInput={(e) => setFormKey(e.currentTarget.value)}
-                    onBlur={() => setFormKey(formatSecretKeyInput(formKey()))}
-                    placeholder="DEV3_TEST_CUSTOMER"
-                    class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                    autofocus
-                  />
-                </div>
-
-                <div>
-                  <label class="block text-[11px] font-medium text-fg-muted mb-1">
-                    Env
-                  </label>
-                  <input
-                    type="text"
-                    list="harbor-secret-envs"
-                    value={formEnv()}
-                    onInput={(e) => setFormEnv(e.currentTarget.value)}
-                    placeholder="dev3"
-                    class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                  />
-                  <datalist id="harbor-secret-envs">
-                    <For each={DEFAULT_ENV_SUGGESTIONS}>
-                      {(env) => <option value={env} />}
-                    </For>
-                  </datalist>
-                </div>
-
-                <div>
-                  <label class="block text-[11px] font-medium text-fg-muted mb-1">
-                    Username / Email (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={formUsername()}
-                    onInput={(e) => setFormUsername(e.currentTarget.value)}
-                    placeholder="qa.user@example.com (blank for tokens)"
-                    class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label class="block text-[11px] font-medium text-fg-muted mb-1">
-                    Password / Value
-                  </label>
-                  <div class="relative">
-                    <input
-                      type={formShowValue() ? 'text' : 'password'}
-                      value={formValue()}
-                      onInput={(e) => setFormValue(e.currentTarget.value)}
-                      placeholder={
-                        editingId()
-                          ? 'Leave blank to keep existing value'
-                          : 'Enter password, token, or API key'
-                      }
-                      autocomplete="off"
-                      class="h-8 w-full rounded border border-border bg-canvas px-2.5 pr-8 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setFormShowValue((v) => !v)}
-                      title={formShowValue() ? 'Hide value' : 'Show value'}
-                      aria-label={formShowValue() ? 'Hide value' : 'Show value'}
-                      class="absolute right-2 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg cursor-pointer"
-                    >
-                      <Show
-                        when={formShowValue()}
-                        fallback={<IconEye class="h-3.5 w-3.5" />}
-                      >
-                        <IconEyeOff class="h-3.5 w-3.5" />
-                      </Show>
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label class="block text-[11px] font-medium text-fg-muted mb-1">
-                    URL (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={formUrl()}
-                    onInput={(e) => setFormUrl(e.currentTarget.value)}
-                    placeholder="https://admin.dev3.example"
-                    class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div class="flex flex-wrap items-end justify-between gap-2.5">
-                <div class="flex-1 min-w-[220px]">
-                  <label class="block text-[11px] font-medium text-fg-muted mb-1">
-                    Description
-                  </label>
-                  <input
-                    type="text"
-                    value={formDesc()}
-                    onInput={(e) => setFormDesc(e.currentTarget.value)}
-                    placeholder="What this credential is for (visible to Claude)"
-                    class="h-8 w-full rounded border border-border bg-canvas px-2.5 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                  />
-                </div>
-
-                <label class="inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs text-fg cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={formAllowMcp()}
-                    onChange={(e) => setFormAllowMcp(e.currentTarget.checked)}
-                    class="accent-[var(--accent)] cursor-pointer"
-                  />
-                  <span>Allow MCP</span>
-                </label>
-
-                <label
-                  title="Prompt for explicit approval in Harbor before Claude can use this secret"
-                  class={`inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs select-none ${
-                    formAllowMcp()
-                      ? 'text-fg cursor-pointer'
-                      : 'text-fg-subtle opacity-55 cursor-not-allowed'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={!formAllowMcp()}
-                    checked={formRequireApproval()}
-                    onChange={(e) =>
-                      setFormRequireApproval(e.currentTarget.checked)
-                    }
-                    class="accent-[var(--accent)] cursor-pointer disabled:cursor-not-allowed"
-                  />
-                  <span>Ask approval</span>
-                </label>
-
-                <label
-                  title="Injects a fake placeholder in env and swaps it in flight only to the configured URL host; blocks harbor_get_secret"
-                  class={`inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs select-none ${
-                    formAllowMcp()
-                      ? 'text-fg cursor-pointer'
-                      : 'text-fg-subtle opacity-55 cursor-not-allowed'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={!formAllowMcp()}
-                    checked={formProxyOnly()}
-                    onChange={(e) =>
-                      setFormProxyOnly(e.currentTarget.checked)
-                    }
-                    class="accent-[var(--accent)] cursor-pointer disabled:cursor-not-allowed"
-                  />
-                  <span>Proxy only</span>
-                </label>
-
-                <div class="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={closeForm}
-                    class="h-8 rounded border border-border px-3 text-xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={saving()}
-                    class="h-8 rounded bg-accent px-3 text-xs font-medium text-accent-fg hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
-                  >
-                    {editingId() ? 'Save changes' : 'Save secret'}
-                  </button>
-                </div>
-              </div>
-
-              <Show when={formError()}>
-                {(err) => <p class="text-xs text-danger">{err()}</p>}
-              </Show>
-            </form>
+          {/* Inline Add Form */}
+          <Show when={formOpen() && !editingId()}>
+            {renderSecretForm()}
           </Show>
 
           {/* Secrets List */}
@@ -1100,10 +1124,22 @@ export function SecretsView() {
                       copiedTarget() === `val:${entry.id}`;
                     const isConfirmDelete = () =>
                       confirmDeleteId() === entry.id;
+                    const isEditing = () =>
+                      formOpen() && editingId() === entry.id;
                     const linkUrl = () => safeHttpUrl(entry.url);
 
                     return (
-                      <li class="grid grid-cols-1 md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_165px_145px_96px] items-center gap-2.5 md:gap-3 px-4 py-3 hover:bg-surface-2/25 transition">
+                      <li
+                        class={
+                          isEditing()
+                            ? 'p-3 bg-surface-2/20'
+                            : 'grid grid-cols-1 md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_165px_145px_96px] items-center gap-2.5 md:gap-3 px-4 py-3 hover:bg-surface-2/25 transition'
+                        }
+                      >
+                        <Show
+                          when={!isEditing()}
+                          fallback={renderSecretForm()}
+                        >
                         {/* Key, Env, Username, URL & Description */}
                         <div class="min-w-0">
                           <div class="flex flex-wrap items-center gap-2">
@@ -1270,23 +1306,11 @@ export function SecretsView() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (!linkUrl()) {
-                                  openEditForm(entry);
-                                  setFormProxyOnly(true);
-                                  setFormError(
-                                    'Add an http:// or https:// URL so Proxy mode knows which host is allowed.',
-                                  );
-                                  return;
-                                }
-                                void toggleSecretProxy(entry.id);
-                              }}
+                              onClick={() => void toggleSecretProxy(entry.id)}
                               title={
                                 entry.proxyOnly
-                                  ? 'Proxy mode: injects fake placeholder in env and swaps in flight only to allowed URL (blocks harbor_get_secret)'
-                                  : linkUrl()
-                                    ? 'Direct mode: injects real secret into subprocess env (click for placeholder Proxy mode)'
-                                    : 'Direct mode: click to set a URL and enable placeholder Proxy mode'
+                                  ? 'Proxy / script-only mode: blocks harbor_get_secret (and swaps HTTP/HTTPS placeholders when an http(s) URL is set)'
+                                  : 'Direct mode: allows harbor_get_secret (click to restrict to Proxy / script-only mode)'
                               }
                               class={`inline-flex h-6 items-center rounded border px-1.5 text-[11px] font-medium transition cursor-pointer ${
                                 entry.proxyOnly
@@ -1351,6 +1375,7 @@ export function SecretsView() {
                             </button>
                           </Show>
                         </div>
+                        </Show>
                       </li>
                     );
                   }}

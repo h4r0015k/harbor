@@ -336,3 +336,38 @@
   background-size: 200% 100%;
   animation: deploy-shimmer 1.6s ease-in-out infinite;
 }
+
+@keyframes secret-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes secret-toast-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.secret-toast-enter {
+  animation: secret-toast-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.secret-toast-progress {
+  transform-origin: left center;
+  animation: secret-toast-drain 7s linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .secret-toast-enter {
+    animation: none;
+  }
+}
