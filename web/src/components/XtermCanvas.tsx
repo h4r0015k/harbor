@@ -338,7 +338,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
         class={`absolute inset-0 overflow-hidden ${props.compact ? 'xterm-compact' : ''}`}
       />
       <Show when={!isMockMode() && reconnectState() !== 'connected'}>
-        <div class="absolute bottom-2.5 right-3 z-20 flex items-center gap-2 rounded-md border border-border-strong bg-surface/95 px-2.5 py-1 text-2xs shadow-lg">
+        <div class="absolute top-2.5 right-3 z-30 flex items-center gap-2 rounded-md border border-border-strong bg-surface/95 px-2.5 py-1 text-2xs shadow-lg">
           <span
             class={`h-1.5 w-1.5 rounded-full ${
               reconnectState() === 'reconnecting'
