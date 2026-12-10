@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"harbor/internal/events"
 	"harbor/internal/model"
@@ -109,7 +110,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("notification status=%d, want 202", rec.Code)
 	}
 
-	// 3. tools/list -> 13 tools
+	// 3. tools/list -> 14 tools
 	rec = postRPC(t, mux, agent.ID, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -125,8 +126,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 13 {
-		t.Fatalf("len(tools) = %d, want 13", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 14 {
+		t.Fatalf("len(tools) = %d, want 14", len(listResp.Result.Tools))
 	}
 
 	// 4. harbor_report_changes on external repo file
@@ -265,6 +266,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		"params": map[string]any{
 			"name": "harbor_raise_issues",
 			"arguments": map[string]any{
+				"replaceAll": true,
 				"issues": []map[string]any{
 					{"filePath": "a.js", "lineNumber": 1, "severity": "medium", "title": "[ACCEPTED] Same deletions", "detail": "kept"},
 					{"filePath": "b.js", "lineNumber": 2, "severity": "low", "title": "[DEFERRED] Fiat dashboard", "detail": "ignored for now"},
@@ -444,7 +446,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		"params": map[string]any{
 			"name": "harbor_raise_issues",
 			"arguments": map[string]any{
-				"pr": map[string]any{"repo": "acme/repo", "number": 412},
+				"replaceAll": true,
+				"pr":         map[string]any{"repo": "acme/repo", "number": 412},
 				"issues": []map[string]any{
 					{"id": "dup-1", "filePath": "a.go", "lineNumber": 10, "severity": "high", "title": "First PR bug", "detail": "first"},
 				},
@@ -484,7 +487,7 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("expected PR #412 and #99 preserved, got %+v", multiIssues)
 	}
 
-	// Re-raise only PR #412; PR #99 must remain intact
+	// Raise a new issue on PR #412; existing PR #412 AND PR #99 issues must both remain (additive merge)
 	rec = postRPC(t, mux, agent.ID, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      14,
@@ -503,8 +506,31 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("harbor_raise_issues PR1 update status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	afterPR1Update, err := st.GetIssues(agent.ID)
-	if err != nil || len(afterPR1Update) != 2 || afterPR1Update[0].PRNumber != 412 || afterPR1Update[0].Title != "Updated PR1 bug" || afterPR1Update[1].PRNumber != 99 {
-		t.Fatalf("expected PR #412 updated and PR #99 untouched, got %+v err=%v", afterPR1Update, err)
+	if err != nil || len(afterPR1Update) != 3 || afterPR1Update[0].PRNumber != 412 || afterPR1Update[0].Title != "Updated PR1 bug" {
+		t.Fatalf("expected additive merge with 3 issues (both PR #412 issues + PR #99), got %+v err=%v", afterPR1Update, err)
+	}
+
+	// Re-raising the same issue title/file updates in place instead of duplicating
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      141,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_raise_issues",
+			"arguments": map[string]any{
+				"pr": map[string]any{"repo": "acme/repo", "number": 412},
+				"issues": []map[string]any{
+					{"filePath": "a2.go", "lineNumber": 12, "severity": "critical", "title": "Updated PR1 bug", "detail": "updated detail v2"},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_raise_issues PR1 idempotent update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	afterIdempotent, err := st.GetIssues(agent.ID)
+	if err != nil || len(afterIdempotent) != 3 || afterIdempotent[0].Detail != "updated detail v2" {
+		t.Fatalf("expected in-place update preserving all 3 issues, got %+v err=%v", afterIdempotent, err)
 	}
 
 	// Clear only PR #99 via empty issues list scoped to #99; PR #412 must remain
@@ -524,8 +550,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("harbor_raise_issues clear PR2 status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	afterPR2Clear, err := st.GetIssues(agent.ID)
-	if err != nil || len(afterPR2Clear) != 1 || afterPR2Clear[0].PRNumber != 412 {
-		t.Fatalf("expected only PR #412 remaining after clearing PR #99, got %+v err=%v", afterPR2Clear, err)
+	if err != nil || len(afterPR2Clear) != 2 || afterPR2Clear[0].PRNumber != 412 || afterPR2Clear[1].PRNumber != 412 {
+		t.Fatalf("expected only PR #412 issues remaining after clearing PR #99, got %+v err=%v", afterPR2Clear, err)
 	}
 }
 
@@ -752,5 +778,413 @@ func TestMCPSecretsTools(t *testing.T) {
 	}
 	if strings.Contains(savedTests[0].Evidence, "super-secret-value-123") || !strings.Contains(savedTests[0].Evidence, "[REDACTED:DEV3_TEST_PASSWORD]") {
 		t.Fatalf("expected test evidence to be redacted, got %+v", savedTests[0])
+	}
+}
+
+func TestMCPRenameSessionRespectsManualTitles(t *testing.T) {
+	st, err := store.New("")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	broker := events.NewBroker()
+	h := NewHandler(st, broker, nil, nil)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/agents/{id}", h)
+
+	workspace := filepath.Join(t.TempDir(), "my-repo")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+
+	// 1. Session created without explicit name defaults to folder name & allows auto-rename.
+	defaultAg, err := st.CreateAgent(model.CreateAgentInput{Cwd: workspace})
+	if err != nil {
+		t.Fatalf("CreateAgent default: %v", err)
+	}
+	if defaultAg.NameSource != model.AgentNameSourceDefault {
+		t.Fatalf("expected default NameSource, got %q", defaultAg.NameSource)
+	}
+
+	subCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	callRename := func(agentID, rawName string) (string, bool) {
+		t.Helper()
+		rec := postRPC(t, mux, agentID, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "harbor_rename_session",
+				"arguments": map[string]any{"name": rawName},
+			},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("rename status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		text := ""
+		if len(resp.Result.Content) > 0 {
+			text = resp.Result.Content[0].Text
+		}
+		return text, resp.Result.IsError
+	}
+
+	txt, isErr := callRename(defaultAg.ID, "  JUNO-3466\n  rate   limits  ")
+	if isErr || !strings.Contains(txt, `"JUNO-3466 rate limits"`) {
+		t.Fatalf("unexpected rename response: isErr=%v text=%q", isErr, txt)
+	}
+	got, _ := st.GetAgent(defaultAg.ID)
+	if got.Name != "JUNO-3466 rate limits" || got.NameSource != model.AgentNameSourceAuto {
+		t.Fatalf("after auto-rename = %+v", got)
+	}
+	select {
+	case ev := <-subCh:
+		if ev.Type != "agent.updated" || ev.AgentID != defaultAg.ID {
+			t.Fatalf("unexpected SSE event: %+v", ev)
+		}
+	default:
+		t.Fatalf("expected agent.updated event on auto-rename")
+	}
+
+	// Second auto-rename can refine an auto-named session and truncates to 48 runes.
+	longTitle := "JUNO-3466 rate limits and approval verification across payment endpoints"
+	txt, isErr = callRename(defaultAg.ID, longTitle)
+	if isErr {
+		t.Fatalf("unexpected error refining auto-rename: %s", txt)
+	}
+	got, _ = st.GetAgent(defaultAg.ID)
+	if got.NameSource != model.AgentNameSourceAuto || len([]rune(got.Name)) > 48 || !strings.HasPrefix(got.Name, "JUNO-3466") {
+		t.Fatalf("expected truncated refined auto name, got %q (%d runes)", got.Name, len([]rune(got.Name)))
+	}
+
+	// Once user renames via UpdateAgent, NameSource becomes manual and blocks auto-rename.
+	manualTitle := "My Custom Title"
+	if _, err := st.UpdateAgent(defaultAg.ID, model.UpdateAgentInput{Name: &manualTitle}); err != nil {
+		t.Fatalf("UpdateAgent manual rename: %v", err)
+	}
+	txt, isErr = callRename(defaultAg.ID, "JUNO-9999")
+	if isErr || !strings.Contains(txt, "manual title is locked") {
+		t.Fatalf("expected locked no-op message, got isErr=%v text=%q", isErr, txt)
+	}
+	got, _ = st.GetAgent(defaultAg.ID)
+	if got.Name != manualTitle || got.NameSource != model.AgentNameSourceManual {
+		t.Fatalf("expected manual title preserved, got %+v", got)
+	}
+
+	// 2. Session created with an explicit name starts locked as manual.
+	explicitAg, err := st.CreateAgent(model.CreateAgentInput{Name: "API Bug Hunt", Cwd: workspace})
+	if err != nil {
+		t.Fatalf("CreateAgent explicit: %v", err)
+	}
+	if explicitAg.NameSource != model.AgentNameSourceManual {
+		t.Fatalf("expected manual NameSource on explicit create, got %q", explicitAg.NameSource)
+	}
+	txt, isErr = callRename(explicitAg.ID, "JUNO-1111")
+	if isErr || !strings.Contains(txt, "manual title is locked") {
+		t.Fatalf("expected explicit session to stay locked, got isErr=%v text=%q", isErr, txt)
+	}
+	got, _ = st.GetAgent(explicitAg.ID)
+	if got.Name != "API Bug Hunt" {
+		t.Fatalf("expected explicit title preserved, got %q", got.Name)
+	}
+}
+
+func TestMCPSecretApprovalGate(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	st, err := store.New("")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	vault, err := secrets.NewVault(t.TempDir())
+	if err != nil {
+		t.Fatalf("secrets.NewVault: %v", err)
+	}
+	broker := events.NewBroker()
+	h := NewHandler(st, broker, nil, nil)
+	h.SetSecretsVault(vault)
+	h.approvalTimeout = 3 * time.Second
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/agents/{id}", h)
+
+	workspace := t.TempDir()
+	ag, err := st.CreateAgent(model.CreateAgentInput{Name: "gate-test", Cwd: workspace})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	allowMCP := true
+	reqApproval := true
+	noApproval := false
+
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:             "AUTO_KEY",
+		Value:           "auto-val-999",
+		Env:             "dev",
+		AllowMCP:        &allowMCP,
+		RequireApproval: &noApproval,
+	}); err != nil {
+		t.Fatalf("Create AUTO_KEY: %v", err)
+	}
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:             "GUARDED_KEY",
+		Value:           "guarded-val-999",
+		Env:             "prod",
+		AllowMCP:        &allowMCP,
+		RequireApproval: &reqApproval,
+	}); err != nil {
+		t.Fatalf("Create GUARDED_KEY: %v", err)
+	}
+
+	callRun := func(key, cmd string) (string, bool) {
+		rec := postRPC(t, mux, ag.ID, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "harbor_run_with_secrets",
+				"arguments": map[string]any{
+					"secretKeys": []string{key},
+					"command":    cmd,
+				},
+			},
+		})
+		var resp struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode run: %v", err)
+		}
+		txt := ""
+		if len(resp.Result.Content) > 0 {
+			txt = resp.Result.Content[0].Text
+		}
+		return txt, resp.Result.IsError
+	}
+
+	// 1. Secret without RequireApproval executes immediately.
+	txt, isErr := callRun("AUTO_KEY", `echo "len=${#AUTO_KEY}"`)
+	if isErr || !strings.Contains(txt, "len=12") {
+		t.Fatalf("AUTO_KEY run failed: isErr=%v txt=%s", isErr, txt)
+	}
+
+	subCh, unsub := broker.Subscribe()
+	defer unsub()
+
+	waitApprovalID := func(wantCmd string) string {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-subCh:
+				if ev.Type != "secret.approval.requested" {
+					continue
+				}
+				req, ok := ev.Payload.(model.SecretApprovalRequest)
+				if !ok {
+					t.Fatalf("unexpected approval payload %T", ev.Payload)
+				}
+				if req.Command != wantCmd {
+					t.Fatalf("approval command = %q, want %q", req.Command, wantCmd)
+				}
+				return req.ID
+			case <-deadline:
+				t.Fatalf("timed out waiting for secret.approval.requested event")
+			}
+		}
+	}
+
+	type callRes struct {
+		txt   string
+		isErr bool
+	}
+
+	// 2. Guarded key denied blocks execution and does not record LastUsedBy.
+	resCh := make(chan callRes, 1)
+	go func() {
+		t, e := callRun("GUARDED_KEY", `echo "$GUARDED_KEY"`)
+		resCh <- callRes{t, e}
+	}()
+	reqID := waitApprovalID(`echo "$GUARDED_KEY"`)
+	if _, ok := h.ResolveApproval(reqID, ApprovalDeny); !ok {
+		t.Fatalf("ResolveApproval deny returned false")
+	}
+	res := <-resCh
+	if !res.isErr || !strings.Contains(res.txt, "denied") {
+		t.Fatalf("expected denied error, got isErr=%v txt=%q", res.isErr, res.txt)
+	}
+	for _, e := range vault.List("all") {
+		if e.Key == "GUARDED_KEY" && e.LastUsedBy != "" {
+			t.Fatalf("denied call should not record LastUsedBy, got %+v", e)
+		}
+	}
+
+	// 3. allow_once executes once; subsequent call prompts again.
+	go func() {
+		t, e := callRun("GUARDED_KEY", `echo "len=${#GUARDED_KEY}"`)
+		resCh <- callRes{t, e}
+	}()
+	reqID = waitApprovalID(`echo "len=${#GUARDED_KEY}"`)
+	if _, ok := h.ResolveApproval(reqID, ApprovalAllowOnce); !ok {
+		t.Fatalf("ResolveApproval allow_once returned false")
+	}
+	res = <-resCh
+	if res.isErr || !strings.Contains(res.txt, "len=15") {
+		t.Fatalf("expected allow_once success, got isErr=%v txt=%q", res.isErr, res.txt)
+	}
+
+	// 4. Next call prompts again; allow_session allows it AND future calls in same session.
+	go func() {
+		t, e := callRun("GUARDED_KEY", `echo "ok-session-1"`)
+		resCh <- callRes{t, e}
+	}()
+	reqID = waitApprovalID(`echo "ok-session-1"`)
+	if _, ok := h.ResolveApproval(reqID, ApprovalAllowSession); !ok {
+		t.Fatalf("ResolveApproval allow_session returned false")
+	}
+	res = <-resCh
+	if res.isErr || !strings.Contains(res.txt, "ok-session-1") {
+		t.Fatalf("expected allow_session success, got isErr=%v txt=%q", res.isErr, res.txt)
+	}
+
+	// Follow-up call in same session should NOT block.
+	txt, isErr = callRun("GUARDED_KEY", `echo "ok-session-2"`)
+	if isErr || !strings.Contains(txt, "ok-session-2") {
+		t.Fatalf("follow-up after allow_session should succeed without prompt: isErr=%v txt=%q", isErr, txt)
+	}
+}
+
+func TestMCPSecretProxyOnlyBlocksGetAndMasksEnv(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	st, err := store.New("")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	vault, err := secrets.NewVault(t.TempDir())
+	if err != nil {
+		t.Fatalf("secrets.NewVault: %v", err)
+	}
+
+	var receivedHeader string
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHeader = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer targetSrv.Close()
+
+	broker := events.NewBroker()
+	h := NewHandler(st, broker, nil, nil)
+	h.SetSecretsVault(vault)
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/agents/{id}", h)
+
+	ag, err := st.CreateAgent(model.CreateAgentInput{Name: "proxy-mcp", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	allowMCP := true
+	proxyTrue := true
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:       "API_PROXY_TOKEN",
+		Value:     "real-token-xyz-789",
+		Env:       "dev",
+		URL:       targetSrv.URL,
+		AllowMCP:  &allowMCP,
+		ProxyOnly: &proxyTrue,
+	}); err != nil {
+		t.Fatalf("Create API_PROXY_TOKEN: %v", err)
+	}
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:      "MONGO_URI",
+		Value:    "mongodb://user:pass@localhost:27017/db",
+		Env:      "dev",
+		AllowMCP: &allowMCP,
+	}); err != nil {
+		t.Fatalf("Create MONGO_URI: %v", err)
+	}
+
+	// 1. harbor_get_secret is blocked on ProxyOnly keys.
+	getRec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "harbor_get_secret",
+			"arguments": map[string]any{"key": "API_PROXY_TOKEN"},
+		},
+	})
+	var getResp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &getResp); err != nil {
+		t.Fatalf("decode getResp: %v", err)
+	}
+	if !getResp.Result.IsError || !strings.Contains(getResp.Result.Content[0].Text, "Proxy mode") {
+		t.Fatalf("expected Proxy mode error on harbor_get_secret, got %+v", getResp.Result)
+	}
+
+	// 2. harbor_run_with_secrets gives placeholder in $API_PROXY_TOKEN while passing real MONGO_URI and swapping header to targetSrv.
+	cmd := `echo "PH=$API_PROXY_TOKEN DB=$MONGO_URI"; curl -sS -H "Authorization: Bearer $API_PROXY_TOKEN" "$API_PROXY_TOKEN_URL/ping"`
+	runRec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_run_with_secrets",
+			"arguments": map[string]any{
+				"secretKeys": []string{"API_PROXY_TOKEN", "MONGO_URI"},
+				"command":    cmd,
+			},
+		},
+	})
+	var runResp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(runRec.Body.Bytes(), &runResp); err != nil {
+		t.Fatalf("decode runResp: %v", err)
+	}
+	if runResp.Result.IsError {
+		t.Fatalf("run failed: %s", runResp.Result.Content[0].Text)
+	}
+	outText := runResp.Result.Content[0].Text
+	if !strings.Contains(outText, "PH=__HARBOR_SECRET_") || strings.Contains(outText, "real-token-xyz-789") {
+		t.Fatalf("expected placeholder in env output and no real token, got: %s", outText)
+	}
+	if !strings.Contains(outText, "[REDACTED:MONGO_URI]") || !strings.Contains(outText, `\"status\":\"ok\"`) {
+		t.Fatalf("expected scrubbed DB env and HTTP response, got: %s", outText)
+	}
+	if !strings.Contains(outText, `"API_PROXY_TOKEN"`) {
+		t.Fatalf("expected proxiedKeys metadata, got: %s", outText)
+	}
+	if receivedHeader != "Bearer real-token-xyz-789" {
+		t.Fatalf("target server Authorization = %q, want Bearer real-token-xyz-789", receivedHeader)
 	}
 }

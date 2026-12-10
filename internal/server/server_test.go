@@ -1593,11 +1593,11 @@ func TestUserDismissedIssuesStayDismissedAcrossReopenAndUpsert(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &issues); err != nil {
 		t.Fatalf("unmarshal issues after shifted re-raise: %v", err)
 	}
-	if len(issues) != 1 || issues[0].ID != dismissedID || issues[0].Status != model.IssueStatusDismissed {
-		t.Fatalf("expected shifted re-raise to stay dismissed with stable ID %q, got %+v", dismissedID, issues)
+	if len(issues) != 2 || issues[0].ID != dismissedID || issues[0].Status != model.IssueStatusDismissed {
+		t.Fatalf("expected shifted re-raise to stay dismissed with stable ID %q and open issue preserved, got %+v", dismissedID, issues)
 	}
 
-	// 5. Raising a brand-new issue #3 preserves omitted dismissed issue #1.
+	// 5. Raising a brand-new issue #3 preserves both prior issues (#1 dismissed and #2 open).
 	mcpRaise([]map[string]any{
 		{
 			"filePath":   "routes/route.js",
@@ -1611,8 +1611,8 @@ func TestUserDismissedIssuesStayDismissedAcrossReopenAndUpsert(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &issues); err != nil {
 		t.Fatalf("unmarshal issues after new issue: %v", err)
 	}
-	if len(issues) != 2 {
-		t.Fatalf("expected dismissed issue preserved alongside new issue (len 2), got %+v", issues)
+	if len(issues) != 3 {
+		t.Fatalf("expected dismissed and open prior issues preserved alongside new issue (len 3), got %+v", issues)
 	}
 	foundDismissed := false
 	for _, iss := range issues {
@@ -1826,5 +1826,270 @@ func TestSecretsEndpointsAndMCP(t *testing.T) {
 	delRec := doJSON(t, srv, http.MethodDelete, "/api/secrets/"+created.ID, nil)
 	if delRec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /api/secrets = %d", delRec.Code)
+	}
+}
+
+func TestHandleSendPrompt(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	ag, err := st.CreateAgent(model.CreateAgentInput{
+		Name: "composer-agent",
+		Cwd:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	missing := doJSON(t, srv, http.MethodPost, "/api/agents/does-not-exist/prompt", map[string]any{
+		"prompt": "hello",
+	})
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("unknown agent status = %d, want 404", missing.Code)
+	}
+
+	empty := doJSON(t, srv, http.MethodPost, "/api/agents/"+ag.ID+"/prompt", map[string]any{
+		"prompt": "  \n\t ",
+	})
+	if empty.Code != http.StatusBadRequest {
+		t.Fatalf("empty prompt status = %d, want 400", empty.Code)
+	}
+
+	valid := doJSON(t, srv, http.MethodPost, "/api/agents/"+ag.ID+"/prompt", map[string]any{
+		"prompt": "line one\n  indented line two",
+	})
+	if valid.Code != http.StatusOK {
+		t.Fatalf("valid multiline prompt status = %d, want 200 (body=%s)", valid.Code, valid.Body.String())
+	}
+	var body struct {
+		Injected bool `json:"injected"`
+	}
+	if err := json.Unmarshal(valid.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal prompt response: %v", err)
+	}
+}
+
+func TestDeleteTargetRemovesTouchedRepo(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	cwdDir := t.TempDir()
+	extraRepo := t.TempDir()
+
+	ag, err := st.CreateAgent(model.CreateAgentInput{
+		Name: "detach-agent",
+		Cwd:  cwdDir,
+		Targets: []model.CreateTargetInput{
+			{Name: "main", Path: cwdDir, Kind: model.TargetKindFolder},
+			{Name: "extra-repo", Path: extraRepo, Kind: model.TargetKindRepo},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	if _, _, _, err := st.RecordSessionTouch(ag.ID, extraRepo, "README.md", false); err != nil {
+		t.Fatalf("RecordSessionTouch: %v", err)
+	}
+	extraTargetID := ag.Targets[1].ID
+
+	delRec := doJSON(t, srv, http.MethodDelete, "/api/agents/"+ag.ID+"/targets/"+extraTargetID, nil)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE target status = %d, want 204 (body=%s)", delRec.Code, delRec.Body.String())
+	}
+
+	updated, ok := st.GetAgent(ag.ID)
+	if !ok {
+		t.Fatalf("GetAgent failed after target delete")
+	}
+	if len(updated.Targets) != 1 || updated.Targets[0].ID == extraTargetID {
+		t.Fatalf("expected extra target removed, got %+v", updated.Targets)
+	}
+	if _, stillTouched := updated.TouchedRepos[filepath.Clean(extraRepo)]; stillTouched {
+		t.Fatalf("expected detached repo removed from TouchedRepos, got %+v", updated.TouchedRepos)
+	}
+}
+
+func TestLegacySessionAutoRenameCompatibility(t *testing.T) {
+	dataPath := filepath.Join(t.TempDir(), "state.json")
+	repoDir := filepath.Join(t.TempDir(), "dev-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir repoDir: %v", err)
+	}
+
+	// Seed legacy state.json with no nameSource field: one default folder name, one custom name.
+	legacyState := map[string]any{
+		"agents": []map[string]any{
+			{
+				"id":        "agent-legacy-default",
+				"name":      "dev-repo",
+				"cwd":       repoDir,
+				"targets":   []any{},
+				"status":    "idle",
+				"updatedAt": "just now",
+			},
+			{
+				"id":        "agent-legacy-custom",
+				"name":      "rate limits",
+				"cwd":       repoDir,
+				"targets":   []any{},
+				"status":    "idle",
+				"updatedAt": "just now",
+			},
+		},
+	}
+	raw, err := json.Marshal(legacyState)
+	if err != nil {
+		t.Fatalf("marshal legacy state: %v", err)
+	}
+	if err := os.WriteFile(dataPath, raw, 0o600); err != nil {
+		t.Fatalf("write legacy state: %v", err)
+	}
+
+	_, st := newTestServer(t, dataPath)
+
+	updatedDefault, renamed, err := st.AutoRenameAgent("agent-legacy-default", "JUNO-3466")
+	if err != nil || !renamed || updatedDefault.Name != "JUNO-3466" || updatedDefault.NameSource != model.AgentNameSourceAuto {
+		t.Fatalf("legacy default agent auto-rename failed: renamed=%v err=%v agent=%+v", renamed, err, updatedDefault)
+	}
+
+	keptCustom, renamedCustom, err := st.AutoRenameAgent("agent-legacy-custom", "JUNO-9999")
+	if err != nil || renamedCustom || keptCustom.Name != "rate limits" {
+		t.Fatalf("legacy custom agent should stay protected: renamed=%v err=%v agent=%+v", renamedCustom, err, keptCustom)
+	}
+}
+
+func TestSecretsPassphraseLockAndUnlockEndpoints(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	dataPath := filepath.Join(t.TempDir(), "state.json")
+	srv, _ := newTestServer(t, dataPath)
+
+	createRec := doJSON(t, srv, http.MethodPost, "/api/secrets", map[string]any{
+		"key":   "DEV3_DB_PASS",
+		"value": "ultra-secret-pass",
+		"env":   "dev3",
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/secrets = %d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created model.SecretEntry
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode secret: %v", err)
+	}
+
+	setPassRec := doJSON(t, srv, http.MethodPost, "/api/secrets/passphrase", map[string]any{
+		"newPassphrase": "harbor-master-passphrase",
+	})
+	if setPassRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/secrets/passphrase = %d body=%s", setPassRec.Code, setPassRec.Body.String())
+	}
+	if cc := setPassRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cc)
+	}
+
+	lockRec := doJSON(t, srv, http.MethodPost, "/api/secrets/lock", map[string]any{})
+	if lockRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/secrets/lock = %d body=%s", lockRec.Code, lockRec.Body.String())
+	}
+
+	listRec := doJSON(t, srv, http.MethodGet, "/api/secrets", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/secrets = %d", listRec.Code)
+	}
+	var listBody struct {
+		Secrets             []model.SecretEntry `json:"secrets"`
+		KeyBackend          string              `json:"keyBackend"`
+		Locked              bool                `json:"locked"`
+		PassphraseProtected bool                `json:"passphraseProtected"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listBody); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if !listBody.Locked || !listBody.PassphraseProtected || listBody.KeyBackend != "passphrase" || len(listBody.Secrets) != 0 {
+		t.Fatalf("unexpected locked list payload: %+v", listBody)
+	}
+
+	revealLocked := doJSON(t, srv, http.MethodGet, "/api/secrets/"+created.ID+"/reveal", nil)
+	if revealLocked.Code != http.StatusLocked {
+		t.Fatalf("reveal while locked = %d, want 423", revealLocked.Code)
+	}
+
+	unlockWrong := doJSON(t, srv, http.MethodPost, "/api/secrets/unlock", map[string]any{
+		"passphrase": "wrong-passphrase",
+	})
+	if unlockWrong.Code != http.StatusUnauthorized {
+		t.Fatalf("unlock wrong = %d, want 401", unlockWrong.Code)
+	}
+
+	unlockOK := doJSON(t, srv, http.MethodPost, "/api/secrets/unlock", map[string]any{
+		"passphrase": "harbor-master-passphrase",
+	})
+	if unlockOK.Code != http.StatusOK {
+		t.Fatalf("unlock ok = %d body=%s", unlockOK.Code, unlockOK.Body.String())
+	}
+
+	revealOK := doJSON(t, srv, http.MethodGet, "/api/secrets/"+created.ID+"/reveal", nil)
+	if revealOK.Code != http.StatusOK || !strings.Contains(revealOK.Body.String(), "ultra-secret-pass") {
+		t.Fatalf("reveal after unlock = %d body=%s", revealOK.Code, revealOK.Body.String())
+	}
+}
+
+func TestUserPromptSubmitAutoTitleHint(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	cwd := filepath.Join(t.TempDir(), "dev")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatalf("mkdir cwd: %v", err)
+	}
+	ag, err := st.CreateAgent(model.CreateAgentInput{Cwd: cwd})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	for _, trivial := range []string{"yes", "/clear", "fetch it"} {
+		rec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+ag.ID+"?claude=1", map[string]string{
+			"hook_event_name": "UserPromptSubmit",
+			"prompt":          trivial,
+		})
+		if strings.Contains(rec.Body.String(), "hookSpecificOutput") {
+			t.Fatalf("expected silent {} for trivial prompt %q, got: %s", trivial, rec.Body.String())
+		}
+	}
+
+	subRec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+ag.ID+"?claude=1", map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"prompt":          "investigate why login rate limit fails on dev3",
+	})
+	if !strings.Contains(subRec.Body.String(), "mcp__harbor__harbor_rename_session") {
+		t.Fatalf("expected auto-title hint, got: %s", subRec.Body.String())
+	}
+
+	if _, renamed, err := st.AutoRenameAgent(ag.ID, "login rate limit"); err != nil || !renamed {
+		t.Fatalf("AutoRenameAgent: renamed=%v err=%v", renamed, err)
+	}
+
+	afterRec := doJSON(t, srv, http.MethodPost, "/api/hooks/"+ag.ID+"?claude=1", map[string]string{
+		"hook_event_name": "UserPromptSubmit",
+		"prompt":          "now inspect the middleware configuration too",
+	})
+	if strings.Contains(afterRec.Body.String(), "harbor_rename_session") {
+		t.Fatalf("expected no auto-title hint once renamed, got: %s", afterRec.Body.String())
+	}
+}
+
+func TestSecretApprovalEndpoints(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+
+	listRec := doJSON(t, srv, http.MethodGet, "/api/secrets/approvals", nil)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"approvals"`) {
+		t.Fatalf("GET /api/secrets/approvals = %d body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	badRec := doJSON(t, srv, http.MethodPost, "/api/secrets/approvals/apr-missing", map[string]string{
+		"decision": "invalid",
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid decision status = %d, want 400", badRec.Code)
+	}
+
+	missRec := doJSON(t, srv, http.MethodPost, "/api/secrets/approvals/apr-missing", map[string]string{
+		"decision": "deny",
+	})
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("missing approval status = %d, want 404", missRec.Code)
 	}
 }

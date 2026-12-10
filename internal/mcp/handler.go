@@ -3,6 +3,8 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,10 +32,21 @@ const (
 	protocolVersionDefault = "2025-03-26"
 	maxMCPBodyBytes        = 2 << 20
 	maxRunOutputBytes      = 64 << 10
-	harborMCPInstructions  = `Harbor session MCP server. Harbor system instructions are already provided via --append-system-prompt; if any Harbor MCP tool is deferred, load it via ToolSearch first (e.g. "select:mcp__harbor__harbor_submit_plan").`
+	harborMCPInstructions  = `Harbor session MCP server. Load deferred tools via ToolSearch (e.g. "select:mcp__harbor__harbor_submit_plan").`
 )
 
 type DeploymentsFetcher func(ctx context.Context, agentID string, refresh bool) ([]model.RepoDeployments, error)
+
+const (
+	ApprovalAllowOnce    = "allow_once"
+	ApprovalAllowSession = "allow_session"
+	ApprovalDeny         = "deny"
+)
+
+type pendingApproval struct {
+	req model.SecretApprovalRequest
+	ch  chan string
+}
 
 type Handler struct {
 	store            *store.Store
@@ -41,14 +55,22 @@ type Handler struct {
 	watcher          *watcher.Manager
 	refreshDiff      func(agentID string)
 	fetchDeployments DeploymentsFetcher
+
+	approvalMu       sync.Mutex
+	pendingApprovals map[string]*pendingApproval
+	sessionGrants    map[string]map[string]bool
+	approvalTimeout  time.Duration
 }
 
 func NewHandler(st *store.Store, broker *events.Broker, watch *watcher.Manager, refreshDiff func(string)) *Handler {
 	return &Handler{
-		store:       st,
-		broker:      broker,
-		watcher:     watch,
-		refreshDiff: refreshDiff,
+		store:            st,
+		broker:           broker,
+		watcher:          watch,
+		refreshDiff:      refreshDiff,
+		pendingApprovals: make(map[string]*pendingApproval),
+		sessionGrants:    make(map[string]map[string]bool),
+		approvalTimeout:  120 * time.Second,
 	}
 }
 
@@ -170,7 +192,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, http.StatusOK, req.ID, -32602, "invalid tools/call params")
 			return
 		}
-		text, isErr := h.callTool(agent, params.Name, params.Arguments)
+		text, isErr := h.callTool(r.Context(), agent, params.Name, params.Arguments)
 		log.Printf("mcp agent=%s tool=%s isErr=%v", agent.ID, params.Name, isErr)
 		writeRPCResult(w, req.ID, map[string]any{
 			"content": []map[string]any{
@@ -184,7 +206,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessage) (string, bool) {
+func (h *Handler) callTool(ctx context.Context, agent model.Agent, name string, rawArgs json.RawMessage) (string, bool) {
 	switch name {
 	case "harbor_report_changes":
 		return h.toolReportChanges(agent, rawArgs)
@@ -207,11 +229,13 @@ func (h *Handler) callTool(agent model.Agent, name string, rawArgs json.RawMessa
 	case "harbor_list_secrets":
 		return h.toolListSecrets(rawArgs)
 	case "harbor_get_secret":
-		return h.toolGetSecret(agent, rawArgs)
+		return h.toolGetSecret(ctx, agent, rawArgs)
 	case "harbor_run_with_secrets":
-		return h.toolRunWithSecrets(agent, rawArgs)
+		return h.toolRunWithSecrets(ctx, agent, rawArgs)
 	case "harbor_set_status":
 		return h.toolSetStatus(agent, rawArgs)
+	case "harbor_rename_session":
+		return h.toolRenameSession(agent, rawArgs)
 	default:
 		return fmt.Sprintf("unknown tool: %s", name), true
 	}
@@ -757,9 +781,42 @@ func (h *Handler) toolSetStatus(agent model.Agent, rawArgs json.RawMessage) (str
 	return fmt.Sprintf("Agent status updated: %s (%s)", updated.Status, updated.StatusDetail), false
 }
 
+func (h *Handler) toolRenameSession(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+	var args struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return fmt.Sprintf("invalid arguments: %v", err), true
+	}
+	if strings.TrimSpace(args.Name) == "" {
+		return "name is required", true
+	}
+
+	updated, renamed, err := h.store.AutoRenameAgent(agent.ID, args.Name)
+	if err != nil {
+		return err.Error(), true
+	}
+	if !renamed {
+		if updated.NameSource == model.AgentNameSourceAuto {
+			return fmt.Sprintf("Session is already named %q.", updated.Name), false
+		}
+		return fmt.Sprintf("Kept user-set session title %q (manual title is locked).", updated.Name), false
+	}
+
+	h.broker.Publish(events.Event{
+		Type:    "agent.updated",
+		AgentID: agent.ID,
+		Payload: updated,
+	})
+	return fmt.Sprintf("Renamed session to %q.", updated.Name), false
+}
+
 func (h *Handler) toolListSecrets(rawArgs json.RawMessage) (string, bool) {
 	if h.vault == nil {
 		return "secrets vault is unavailable", true
+	}
+	if h.vault.IsLocked() {
+		return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", true
 	}
 	var args struct {
 		Env string `json:"env"`
@@ -772,26 +829,30 @@ func (h *Handler) toolListSecrets(rawArgs json.RawMessage) (string, bool) {
 
 	entries := h.vault.List(args.Env)
 	type secretMeta struct {
-		Key         string `json:"key"`
-		Env         string `json:"env"`
-		URL         string `json:"url,omitempty"`
-		Username    string `json:"username,omitempty"`
-		Description string `json:"description,omitempty"`
-		AllowMCP    bool   `json:"allowMcp"`
-		LastUsedAt  string `json:"lastUsedAt,omitempty"`
-		LastUsedBy  string `json:"lastUsedBy,omitempty"`
+		Key             string `json:"key"`
+		Env             string `json:"env"`
+		URL             string `json:"url,omitempty"`
+		Username        string `json:"username,omitempty"`
+		Description     string `json:"description,omitempty"`
+		AllowMCP        bool   `json:"allowMcp"`
+		RequireApproval bool   `json:"requireApproval,omitempty"`
+		ProxyOnly       bool   `json:"proxyOnly,omitempty"`
+		LastUsedAt      string `json:"lastUsedAt,omitempty"`
+		LastUsedBy      string `json:"lastUsedBy,omitempty"`
 	}
 	items := make([]secretMeta, 0, len(entries))
 	for _, e := range entries {
 		items = append(items, secretMeta{
-			Key:         e.Key,
-			Env:         e.Env,
-			URL:         e.URL,
-			Username:    e.Username,
-			Description: e.Description,
-			AllowMCP:    e.AllowMCP,
-			LastUsedAt:  e.LastUsedAt,
-			LastUsedBy:  e.LastUsedBy,
+			Key:             e.Key,
+			Env:             e.Env,
+			URL:             e.URL,
+			Username:        e.Username,
+			Description:     e.Description,
+			AllowMCP:        e.AllowMCP,
+			RequireApproval: e.RequireApproval,
+			ProxyOnly:       e.ProxyOnly,
+			LastUsedAt:      e.LastUsedAt,
+			LastUsedBy:      e.LastUsedBy,
 		})
 	}
 	b, err := json.MarshalIndent(map[string]any{
@@ -803,7 +864,178 @@ func (h *Handler) toolListSecrets(rawArgs json.RawMessage) (string, bool) {
 	return string(b), false
 }
 
-func (h *Handler) toolGetSecret(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+// ListPendingApprovals returns currently waiting MCP secret approval requests sorted newest-last.
+func (h *Handler) ListPendingApprovals() []model.SecretApprovalRequest {
+	h.approvalMu.Lock()
+	defer h.approvalMu.Unlock()
+
+	out := make([]model.SecretApprovalRequest, 0, len(h.pendingApprovals))
+	for _, pa := range h.pendingApprovals {
+		out = append(out, pa.req)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// ResolveApproval delivers a user's allow/deny decision to a waiting MCP secret call.
+func (h *Handler) ResolveApproval(id, decision string) (model.SecretApprovalRequest, bool) {
+	switch decision {
+	case ApprovalAllowOnce, ApprovalAllowSession, ApprovalDeny:
+	default:
+		return model.SecretApprovalRequest{}, false
+	}
+
+	h.approvalMu.Lock()
+	pa, ok := h.pendingApprovals[id]
+	if ok {
+		delete(h.pendingApprovals, id)
+	}
+	h.approvalMu.Unlock()
+
+	if !ok {
+		return model.SecretApprovalRequest{}, false
+	}
+
+	select {
+	case pa.ch <- decision:
+	default:
+	}
+
+	if h.broker != nil {
+		h.broker.Publish(events.Event{
+			Type:    "secret.approval.resolved",
+			AgentID: pa.req.AgentID,
+			Payload: map[string]any{
+				"id":       id,
+				"decision": decision,
+			},
+		})
+	}
+	return pa.req, true
+}
+
+func (h *Handler) requestSecretApproval(ctx context.Context, agent model.Agent, tool string, keys []string, command string) (string, bool) {
+	needs, err := h.vault.CheckMCPApproval(keys, tool == "harbor_get_secret")
+	if err != nil {
+		switch {
+		case errors.Is(err, secrets.ErrVaultLocked):
+			return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", false
+		case errors.Is(err, secrets.ErrProxyOnly):
+			return fmt.Sprintf("%s is restricted to Proxy mode; use harbor_run_with_secrets to make HTTP/HTTPS requests to its configured URL.", strings.Join(keys, ", ")), false
+		case errors.Is(err, secrets.ErrMCPDenied):
+			return fmt.Sprintf("%v; enable 'MCP On' in Harbor Secrets to share it.", err), false
+		case errors.Is(err, secrets.ErrNotFound):
+			return fmt.Sprintf("%v in Harbor Secrets", err), false
+		default:
+			return fmt.Sprintf("failed to check secret policy: %v", err), false
+		}
+	}
+	if len(needs) == 0 {
+		return "", true
+	}
+
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	reqID := "apr-" + hex.EncodeToString(rnd[:])
+
+	h.approvalMu.Lock()
+	grants := h.sessionGrants[agent.ID]
+	var ungranted []string
+	for _, k := range needs {
+		if !grants[k] {
+			ungranted = append(ungranted, k)
+		}
+	}
+	if len(ungranted) == 0 {
+		h.approvalMu.Unlock()
+		return "", true
+	}
+
+	timeout := h.approvalTimeout
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+
+	req := model.SecretApprovalRequest{
+		ID:         reqID,
+		AgentID:    agent.ID,
+		AgentName:  agent.Name,
+		Tool:       tool,
+		SecretKeys: ungranted,
+		Command:    strings.TrimSpace(command),
+		CreatedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	pa := &pendingApproval{
+		req: req,
+		ch:  make(chan string, 1),
+	}
+	h.pendingApprovals[reqID] = pa
+	h.approvalMu.Unlock()
+
+	if h.broker != nil {
+		h.broker.Publish(events.Event{
+			Type:    "secret.approval.requested",
+			AgentID: agent.ID,
+			Payload: req,
+		})
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case decision := <-pa.ch:
+		switch decision {
+		case ApprovalAllowSession:
+			h.approvalMu.Lock()
+			if h.sessionGrants[agent.ID] == nil {
+				h.sessionGrants[agent.ID] = make(map[string]bool)
+			}
+			for _, k := range ungranted {
+				h.sessionGrants[agent.ID][k] = true
+			}
+			h.approvalMu.Unlock()
+			return "", true
+		case ApprovalAllowOnce:
+			return "", true
+		default:
+			return fmt.Sprintf("Secret access denied by user for %s.", strings.Join(ungranted, ", ")), false
+		}
+	case <-ctx.Done():
+		h.cleanupTimedOutApproval(reqID, agent.ID, "cancelled")
+		return "Secret approval request cancelled.", false
+	case <-timer.C:
+		h.cleanupTimedOutApproval(reqID, agent.ID, "timeout")
+		return fmt.Sprintf("Secret approval timed out after %s waiting for user confirmation in Harbor.", timeout), false
+	}
+}
+
+func (h *Handler) cleanupTimedOutApproval(id, agentID, reason string) {
+	h.approvalMu.Lock()
+	_, existed := h.pendingApprovals[id]
+	if existed {
+		delete(h.pendingApprovals, id)
+	}
+	h.approvalMu.Unlock()
+
+	if existed && h.broker != nil {
+		h.broker.Publish(events.Event{
+			Type:    "secret.approval.resolved",
+			AgentID: agentID,
+			Payload: map[string]any{
+				"id":       id,
+				"decision": reason,
+			},
+		})
+	}
+}
+
+func (h *Handler) toolGetSecret(ctx context.Context, agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	if h.vault == nil {
 		return "secrets vault is unavailable", true
 	}
@@ -814,9 +1046,17 @@ func (h *Handler) toolGetSecret(agent model.Agent, rawArgs json.RawMessage) (str
 		return fmt.Sprintf("invalid arguments: %v", err), true
 	}
 
+	if errMsg, ok := h.requestSecretApproval(ctx, agent, "harbor_get_secret", []string{args.Key}, ""); !ok {
+		return errMsg, true
+	}
+
 	val, meta, err := h.vault.GetForMCP(args.Key, agent.Name)
 	if err != nil {
 		switch {
+		case errors.Is(err, secrets.ErrVaultLocked):
+			return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", true
+		case errors.Is(err, secrets.ErrProxyOnly):
+			return fmt.Sprintf("%s is restricted to Proxy mode; use harbor_run_with_secrets to make HTTP/HTTPS requests to its configured URL.", meta.Key), true
 		case errors.Is(err, secrets.ErrMCPDenied):
 			return fmt.Sprintf("MCP access is disabled for %s; enable 'MCP On' in Harbor Secrets to share it.", meta.Key), true
 		case errors.Is(err, secrets.ErrNotFound):
@@ -883,13 +1123,13 @@ func (c *cappedBuffer) String() string {
 	return s
 }
 
-func scrubInjectedOutput(text string, vault *secrets.Vault, envVars map[string]string, entries []model.SecretEntry) string {
+func scrubInjectedOutput(text string, vault *secrets.Vault, envVars map[string]string, entries []model.SecretEntry, extraSecrets ...string) string {
 	out := vault.Redact(text)
 	type pair struct {
 		key string
 		val string
 	}
-	pairs := make([]pair, 0, len(entries))
+	pairs := make([]pair, 0, len(entries)+len(extraSecrets))
 	for _, entry := range entries {
 		val := envVars[entry.Key]
 		if len(val) < 4 {
@@ -900,6 +1140,11 @@ func scrubInjectedOutput(text string, vault *secrets.Vault, envVars map[string]s
 			continue
 		}
 		pairs = append(pairs, pair{key: entry.Key, val: val})
+	}
+	for _, tok := range extraSecrets {
+		if len(tok) >= 6 {
+			pairs = append(pairs, pair{key: "HARBOR_PROXY_TOKEN", val: tok})
+		}
 	}
 	sort.Slice(pairs, func(i, j int) bool {
 		if len(pairs[i].val) != len(pairs[j].val) {
@@ -915,7 +1160,7 @@ func scrubInjectedOutput(text string, vault *secrets.Vault, envVars map[string]s
 	return out
 }
 
-func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
+func (h *Handler) toolRunWithSecrets(ctx context.Context, agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	if h.vault == nil {
 		return "secrets vault is unavailable", true
 	}
@@ -946,9 +1191,15 @@ func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage)
 		}
 	}
 
+	if errMsg, ok := h.requestSecretApproval(ctx, agent, "harbor_run_with_secrets", args.SecretKeys, command); !ok {
+		return errMsg, true
+	}
+
 	envVars, entries, err := h.vault.ResolveForMCP(args.SecretKeys, agent.Name)
 	if err != nil {
 		switch {
+		case errors.Is(err, secrets.ErrVaultLocked):
+			return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", true
 		case errors.Is(err, secrets.ErrMCPDenied):
 			keyName := ""
 			if len(entries) > 0 {
@@ -968,6 +1219,39 @@ func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage)
 		})
 	}
 
+	childEnvVars := make(map[string]string, len(envVars)+16)
+	for k, v := range envVars {
+		childEnvVars[k] = v
+	}
+
+	var proxy *secrets.SecretProxy
+	var proxiedKeys []string
+	var proxyToken string
+	needsProxy := false
+	for _, entry := range entries {
+		if entry.ProxyOnly {
+			needsProxy = true
+			break
+		}
+	}
+	if needsProxy {
+		var placeholders map[string]string
+		proxy, placeholders, err = secrets.StartSecretProxy(entries, envVars)
+		if err != nil {
+			return fmt.Sprintf("failed to start secret proxy: %v", err), true
+		}
+		defer proxy.Close()
+		proxyToken = proxy.ProxyToken()
+		for k, ph := range placeholders {
+			childEnvVars[k] = ph
+			proxiedKeys = append(proxiedKeys, k)
+		}
+		sort.Strings(proxiedKeys)
+		for k, v := range proxy.EnvOverrides() {
+			childEnvVars[k] = v
+		}
+	}
+
 	timeoutSec := args.TimeoutSeconds
 	if timeoutSec <= 0 {
 		timeoutSec = 30
@@ -975,10 +1259,10 @@ func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage)
 		timeoutSec = 120
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd := exec.CommandContext(execCtx, "sh", "-c", command)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
@@ -992,22 +1276,22 @@ func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage)
 	cmd.WaitDelay = 2 * time.Second
 
 	rawEnv := os.Environ()
-	envList := make([]string, 0, len(rawEnv)+len(envVars))
+	envList := make([]string, 0, len(rawEnv)+len(childEnvVars))
 	for _, kv := range rawEnv {
 		if key, _, ok := strings.Cut(kv, "="); ok {
-			if _, override := envVars[key]; override {
+			if _, override := childEnvVars[key]; override {
 				continue
 			}
 		}
 		envList = append(envList, kv)
 	}
-	envKeys := make([]string, 0, len(envVars))
-	for k := range envVars {
+	envKeys := make([]string, 0, len(childEnvVars))
+	for k := range childEnvVars {
 		envKeys = append(envKeys, k)
 	}
 	sort.Strings(envKeys)
 	for _, k := range envKeys {
-		envList = append(envList, k+"="+envVars[k])
+		envList = append(envList, k+"="+childEnvVars[k])
 	}
 	cmd.Env = envList
 
@@ -1017,7 +1301,7 @@ func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage)
 	cmd.Stderr = stderrBuf
 
 	runErr := cmd.Run()
-	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
 	exitCode := 0
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -1035,13 +1319,17 @@ func (h *Handler) toolRunWithSecrets(agent model.Agent, rawArgs json.RawMessage)
 		injectedKeys = append(injectedKeys, entry.Key)
 	}
 
-	outPayload, err := json.MarshalIndent(map[string]any{
+	payload := map[string]any{
 		"exitCode":     exitCode,
 		"timedOut":     timedOut,
-		"stdout":       scrubInjectedOutput(stdoutBuf.String(), h.vault, envVars, entries),
-		"stderr":       scrubInjectedOutput(stderrBuf.String(), h.vault, envVars, entries),
+		"stdout":       scrubInjectedOutput(stdoutBuf.String(), h.vault, envVars, entries, proxyToken),
+		"stderr":       scrubInjectedOutput(stderrBuf.String(), h.vault, envVars, entries, proxyToken),
 		"injectedKeys": injectedKeys,
-	}, "", "  ")
+	}
+	if len(proxiedKeys) > 0 {
+		payload["proxiedKeys"] = proxiedKeys
+	}
+	outPayload, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return fmt.Sprintf("failed to encode command output: %v", err), true
 	}
@@ -1052,18 +1340,18 @@ func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "harbor_report_changes",
-			Description: "Register files or external git repositories modified by this session (e.g. via Bash scripts or generators) so Harbor attributes their diffs cleanly to this session.",
+			Description: "Register files or external git repos modified by this session (e.g. via Bash or worktrees) so Harbor tracks their diffs.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"paths": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "File or repository directory paths modified by this session.",
+						"description": "Modified file or repository directory paths.",
 					},
 					"summary": map[string]any{
 						"type":        "string",
-						"description": "Optional brief description of the change.",
+						"description": "Optional brief summary.",
 					},
 				},
 				"required": []string{"paths"},
@@ -1071,33 +1359,33 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_submit_plan",
-			Description: "Summarize your plan into concise, easy-to-scan pointers and publish it to Harbor's Plan tab whenever asked to plan a task or before exiting Plan Mode.",
+			Description: "Publish a concise, scannable plan with pointer steps to Harbor's Plan tab.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"title":     map[string]any{"type": "string", "description": "Short descriptive plan title."},
-					"summary":   map[string]any{"type": "string", "description": "1-2 sentence overview of the goal and approach."},
-					"status":    map[string]any{"type": "string", "enum": []string{"draft", "approved", "executing", "completed"}},
+					"title":   map[string]any{"type": "string", "description": "Short descriptive title."},
+					"summary": map[string]any{"type": "string", "description": "1-2 sentence overview."},
+					"status":  map[string]any{"type": "string", "enum": []string{"draft", "approved", "executing", "completed"}},
 					"questions": map[string]any{
 						"type":        "array",
-						"description": "Open design decisions or questions for the user (strings or { question, options, recommended } quick-pick objects).",
+						"description": "Open questions (strings or { question, options, recommended }).",
 						"items":       map[string]any{},
 					},
-					"risks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key risks, edge cases, or assumptions as short bullets."},
+					"risks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key risks as short bullets."},
 					"verification": map[string]any{
 						"type":        "array",
-						"description": "Concrete commands or test checks proving the plan works (strings or { label, command, status } objects).",
+						"description": "Verification commands/checks (strings or { label, command, status }).",
 						"items":       map[string]any{},
 					},
 					"steps": map[string]any{
 						"type":        "array",
-						"description": "Ordered list of concise, actionable pointer steps.",
+						"description": "Ordered concise pointer steps.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
 								"id":     map[string]any{"type": "string"},
-								"title":  map[string]any{"type": "string", "description": "Short scannable pointer title (3-8 words)."},
-								"detail": map[string]any{"type": "string", "description": "Concise 1-sentence pointer explaining what this step changes and why."},
+								"title":  map[string]any{"type": "string", "description": "Short step title (3-8 words)."},
+								"detail": map[string]any{"type": "string", "description": "1-sentence summary of what changes and why."},
 								"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done", "skipped"}},
 								"files": map[string]any{
 									"type": "array",
@@ -1120,7 +1408,7 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_update_plan_step",
-			Description: "Update status of an individual step in the active Harbor plan.",
+			Description: "Update the status of a step in the active Harbor plan.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1132,17 +1420,17 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_update_verification",
-			Description: "Update one or more verification checklist items on the active Harbor plan after testing or checking them.",
+			Description: "Update one or more verification items on the active Harbor plan.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":     map[string]any{"type": "string", "description": "Verification item ID (e.g. verify-1)."},
-					"label":  map[string]any{"type": "string", "description": "Label or command substring to match when id is omitted."},
+					"id":     map[string]any{"type": "string", "description": "Verification ID (e.g. verify-1)."},
+					"label":  map[string]any{"type": "string", "description": "Label/command match when id is omitted."},
 					"status": map[string]any{"type": "string", "enum": []string{"pending", "passed", "failed"}},
-					"note":   map[string]any{"type": "string", "description": "Optional short result note or error summary (under ~120 chars)."},
+					"note":   map[string]any{"type": "string", "description": "Short result note (<120 chars)."},
 					"updates": map[string]any{
 						"type":        "array",
-						"description": "Batch list of verification updates.",
+						"description": "Batch updates.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -1159,56 +1447,56 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_get_deployments",
-			Description: "Return Harbor's cached GitHub environment deployments (branch, commit SHA, actor, age, status, run URL) and recent workflow runs for repos touched by this session.",
+			Description: "Get Harbor's cached GitHub environment deployments and recent workflow runs for touched repos.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"environment":      map[string]any{"type": "string", "description": "Optional environment name filter (e.g. dev1, dev2, dev3)."},
-					"refresh":          map[string]any{"type": "boolean", "description": "Set true to bypass Harbor's 30s deployment cache."},
-					"includeWorkflows": map[string]any{"type": "boolean", "description": "Set true to include dispatchable workflow specs (omitted by default to keep responses compact)."},
-					"includeLogs":      map[string]any{"type": "boolean", "description": "Set true to include failed run log snippets (omitted by default to keep responses compact)."},
+					"environment":      map[string]any{"type": "string", "description": "Filter by environment (e.g. dev1, dev2)."},
+					"refresh":          map[string]any{"type": "boolean", "description": "Bypass 30s cache."},
+					"includeWorkflows": map[string]any{"type": "boolean", "description": "Include dispatchable workflows."},
+					"includeLogs":      map[string]any{"type": "boolean", "description": "Include failed run log snippets."},
 				},
 			},
 		},
 		{
 			Name:        "harbor_raise_issues",
-			Description: "Publish structured review findings (critical/high/medium/low) to Harbor's Issues tab and inline diff view whenever asked to review code, changes, or one or more GitHub PRs. Scoping with distinct pr objects preserves findings from other PRs side-by-side. Keep titles clean (do not prefix [FIXED] or [DEFERRED]); pass status fixed/dismissed for already-resolved items or call harbor_update_issue.",
+			Description: "Publish review findings to Harbor's Issues tab and inline diff view (merges with existing issues unless replaceAll: true).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"pr": map[string]any{
 						"type":        "object",
-						"description": "Optional GitHub PR metadata when reviewing a PR (populates inline GitHub comment targets and scopes replacement to that PR).",
+						"description": "GitHub PR metadata for inline comments.",
 						"properties": map[string]any{
-							"repo":    map[string]any{"type": "string", "description": "GitHub owner/repo (e.g. acme/api)."},
-							"number":  map[string]any{"type": "integer", "description": "Pull request number."},
-							"url":     map[string]any{"type": "string", "description": "Full GitHub pull request URL."},
-							"headSha": map[string]any{"type": "string", "description": "Head commit SHA of the PR."},
+							"repo":    map[string]any{"type": "string", "description": "owner/repo"},
+							"number":  map[string]any{"type": "integer"},
+							"url":     map[string]any{"type": "string"},
+							"headSha": map[string]any{"type": "string"},
 						},
 					},
 					"replaceAll": map[string]any{
 						"type":        "boolean",
-						"description": "Set true to clear findings from other PRs; default false preserves other PRs' findings side-by-side.",
+						"description": "Replace all existing issues (default false appends/merges).",
 					},
 					"issues": map[string]any{
 						"type": "array",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
-								"id":         map[string]any{"type": "string", "description": "Optional existing issue ID to update in place."},
+								"id":         map[string]any{"type": "string", "description": "Existing issue ID to update."},
 								"targetName": map[string]any{"type": "string"},
-								"filePath":   map[string]any{"type": "string", "description": "Repo-relative file path (e.g. internal/auth/refresh.go)."},
-								"lineNumber": map[string]any{"type": "integer", "description": "Diff line number (or start line of a multi-line range)."},
-								"endLine":    map[string]any{"type": "integer", "description": "Optional inclusive end line for multi-line comments."},
+								"filePath":   map[string]any{"type": "string", "description": "Repo-relative file path."},
+								"lineNumber": map[string]any{"type": "integer", "description": "Diff line (or range start)."},
+								"endLine":    map[string]any{"type": "integer", "description": "Inclusive range end line."},
 								"diffSide":   map[string]any{"type": "string", "enum": []string{"RIGHT", "LEFT"}, "description": "PR diff side (default RIGHT)."},
 								"severity":   map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low"}},
 								"category":   map[string]any{"type": "string", "enum": []string{"bug", "security", "race", "edge-case", "perf", "quality"}},
-								"title":      map[string]any{"type": "string", "description": "Concise issue title without status bracket prefixes."},
+								"title":      map[string]any{"type": "string", "description": "Concise title without status prefixes."},
 								"detail":     map[string]any{"type": "string"},
-								"status":     map[string]any{"type": "string", "enum": []string{"open", "fixed", "dismissed"}, "description": "Defaults to open. Use fixed or dismissed for resolved/deferred/ignored findings."},
-								"resolution": map[string]any{"type": "string", "description": "Optional short resolution label (e.g. deferred, ignored, accepted, kept)."},
-								"suggestion": map[string]any{"type": "string", "description": "Optional replacement code snippet or concrete fix."},
-								"prComment":  map[string]any{"type": "string", "description": "Optional pre-drafted concise markdown comment ready to post on a GitHub PR."},
+								"status":     map[string]any{"type": "string", "enum": []string{"open", "fixed", "dismissed"}},
+								"resolution": map[string]any{"type": "string", "description": "Short reason (e.g. deferred, ignored, accepted)."},
+								"suggestion": map[string]any{"type": "string", "description": "Optional fix snippet."},
+								"prComment":  map[string]any{"type": "string", "description": "Optional markdown PR comment."},
 								"prRepo":     map[string]any{"type": "string"},
 								"prNumber":   map[string]any{"type": "integer"},
 								"prUrl":      map[string]any{"type": "string"},
@@ -1223,19 +1511,19 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_update_issue",
-			Description: "Mark one or more Harbor review issues as fixed, dismissed (for deferred, ignored, accepted, kept, or no-change-needed findings), or reopened (open).",
+			Description: "Mark one or more Harbor issues as fixed, dismissed, or open.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"issueId":    map[string]any{"type": "string", "description": "Existing issue ID (for single update)."},
-					"filePath":   map[string]any{"type": "string", "description": "File path to match when issueId is omitted."},
-					"lineNumber": map[string]any{"type": "integer", "description": "Line number to match alongside filePath."},
-					"title":      map[string]any{"type": "string", "description": "Title substring/exact match fallback."},
-					"status":     map[string]any{"type": "string", "description": "Use fixed (code fixed), dismissed (deferred, ignored, accepted, kept, wontfix, no change needed), or open."},
-					"resolution": map[string]any{"type": "string", "description": "Optional short reason label shown in Resolved tab (e.g. deferred, ignored, accepted)."},
+					"issueId":    map[string]any{"type": "string"},
+					"filePath":   map[string]any{"type": "string", "description": "Match when issueId is omitted."},
+					"lineNumber": map[string]any{"type": "integer"},
+					"title":      map[string]any{"type": "string", "description": "Title match fallback."},
+					"status":     map[string]any{"type": "string", "description": "fixed | dismissed | open"},
+					"resolution": map[string]any{"type": "string", "description": "Short reason (e.g. deferred, ignored, accepted)."},
 					"updates": map[string]any{
 						"type":        "array",
-						"description": "Batch list of issue updates.",
+						"description": "Batch updates.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -1254,7 +1542,7 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_set_status",
-			Description: "Update the session status and short status detail shown in Harbor's sidebar.",
+			Description: "Update session status and detail in Harbor's sidebar.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1265,14 +1553,25 @@ func toolDefinitions() []toolDefinition {
 			},
 		},
 		{
+			Name:        "harbor_rename_session",
+			Description: "Auto-rename this Harbor session to a ticket ID or short task title (no-op if user set a custom title).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "Concise title, e.g. JUNO-3466 or JUNO-3466 rate limits (max 48 chars)."},
+				},
+				"required": []string{"name"},
+			},
+		},
+		{
 			Name:        "harbor_upsert_tests",
-			Description: "Publish or update test cases in Harbor's Tests tab, split between Claude-verifiable checks (owner: agent — includes CLI/unit/API checks and Playwright/Chrome browser/login flows runnable with credentials/URLs from harbor_list_secrets / harbor_get_secret) and manual QA checks (owner: user — subjective visual QA, external 2FA/inboxes, or flows without stored credentials), tagged local (pre-PR) or post_deploy (staging/dev).",
+			Description: "Publish or update QA test cases in Harbor's Tests tab, split by owner (agent vs user) and stage (local vs post_deploy).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"replace": map[string]any{
 						"type":        "boolean",
-						"description": "Set true to replace all existing tests; default false merges by id/title.",
+						"description": "Replace all existing tests (default false merges by id/title).",
 					},
 					"tests": map[string]any{
 						"type": "array",
@@ -1280,14 +1579,14 @@ func toolDefinitions() []toolDefinition {
 							"type": "object",
 							"properties": map[string]any{
 								"id":       map[string]any{"type": "string"},
-								"title":    map[string]any{"type": "string", "description": "Short, concrete test case title."},
+								"title":    map[string]any{"type": "string"},
 								"owner":    map[string]any{"type": "string", "enum": []string{"agent", "user"}},
 								"stage":    map[string]any{"type": "string", "enum": []string{"local", "post_deploy"}},
 								"status":   map[string]any{"type": "string", "enum": []string{"pending", "running", "passed", "failed", "skipped"}},
 								"steps":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 								"expected": map[string]any{"type": "string"},
-								"command":  map[string]any{"type": "string", "description": "Shell/test command for agent-verifiable cases."},
-								"evidence": map[string]any{"type": "string", "description": "Short observed command output or QA result."},
+								"command":  map[string]any{"type": "string", "description": "Shell command for agent-runnable tests."},
+								"evidence": map[string]any{"type": "string", "description": "Short observed output/result."},
 								"filePath": map[string]any{"type": "string"},
 								"source":   map[string]any{"type": "string"},
 							},
@@ -1300,7 +1599,7 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_update_test",
-			Description: "Update status and optional evidence for one or more Harbor test cases (e.g., running, passed, failed, skipped) after verification.",
+			Description: "Update status and evidence for one or more Harbor test cases.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1326,39 +1625,39 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_list_secrets",
-			Description: "List metadata (key, env, optional url, optional username, description, allowMcp, lastUsed) for credentials stored in Harbor Secrets without returning password/secret values.",
+			Description: "List Harbor Secrets metadata (key, env, url, username, description, allowMcp) without returning secret values.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"env": map[string]any{"type": "string", "description": "Optional environment filter (e.g. dev3, dev1, staging)."},
+					"env": map[string]any{"type": "string", "description": "Optional env filter (e.g. dev3, staging)."},
 				},
 			},
 		},
 		{
 			Name:        "harbor_get_secret",
-			Description: "Retrieve a single credential value from Harbor Secrets by key when non-shell tools (e.g. Playwright/browser) require it (only returns secrets marked MCP On and records audit last-used info). Never echo or quote secret values; prefer harbor_run_with_secrets for shell/curl commands.",
+			Description: "Read one MCP-enabled Harbor Secret by key for non-shell tools (e.g. Playwright). Never echo values; prefer harbor_run_with_secrets for shell.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"key": map[string]any{"type": "string", "description": "Secret key name (e.g. DEV3_TEST_PASSWORD)."},
+					"key": map[string]any{"type": "string", "description": "Secret key name."},
 				},
 				"required": []string{"key"},
 			},
 		},
 		{
 			Name:        "harbor_run_with_secrets",
-			Description: "Run a shell command with MCP-enabled Harbor Secrets injected as subprocess environment variables ($KEY, plus $KEY_USERNAME and $KEY_URL when set) so raw passwords/tokens never enter chat or terminal output. Any leaked secret values in stdout/stderr are redacted.",
+			Description: "Run a shell command with MCP-enabled Harbor Secrets injected as env vars ($KEY, $KEY_USERNAME, $KEY_URL) and stdout/stderr redaction.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"secretKeys": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "Vault secret keys to inject as environment variables (e.g. [\"DEV3_ADMIN_NIKHIL\"]).",
+						"description": "Secret keys to inject as env vars.",
 					},
-					"command":        map[string]any{"type": "string", "description": "Shell command referencing injected env vars (e.g. curl using $KEY)."},
-					"cwd":            map[string]any{"type": "string", "description": "Optional working directory (defaults to session cwd)."},
-					"timeoutSeconds": map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 30, max 120)."},
+					"command":        map[string]any{"type": "string", "description": "Shell command referencing $KEY env vars."},
+					"cwd":            map[string]any{"type": "string", "description": "Optional working dir (default: session cwd)."},
+					"timeoutSeconds": map[string]any{"type": "integer", "description": "Timeout seconds (default 30, max 120)."},
 				},
 				"required": []string{"secretKeys", "command"},
 			},
