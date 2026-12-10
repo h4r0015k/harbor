@@ -28,6 +28,7 @@ import { AgentSidebar } from './AgentSidebar';
 import { NewAgentModal } from './NewAgentModal';
 import { OverviewView } from './OverviewView';
 import { ReviewPanel } from './ReviewPanel';
+import { SecretApprovalToast } from './SecretApprovalToast';
 import { SecretsView } from './SecretsView';
 import { ShortcutsModal } from './ShortcutsModal';
 import { TerminalPane } from './TerminalPane';
@@ -309,6 +310,7 @@ export function Workbench(props: WorkbenchProps) {
 
       <NewAgentModal />
       <ShortcutsModal />
+      <SecretApprovalToast />
     </div>
   );
 }

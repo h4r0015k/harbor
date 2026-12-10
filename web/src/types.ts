@@ -26,6 +26,7 @@ export interface WorkspaceTarget {
 export interface Agent {
   id: string;
   name: string;
+  nameSource?: 'default' | 'auto' | 'manual';
   cwd: string;
   command?: string;
   model?: string;
@@ -537,6 +538,8 @@ export interface SecretEntry {
   username?: string;
   description?: string;
   allowMcp: boolean;
+  requireApproval?: boolean;
+  proxyOnly?: boolean;
   hasValue: boolean;
   updatedAt: string;
   lastUsedAt?: string;
@@ -551,4 +554,16 @@ export interface UpsertSecretInput {
   username?: string;
   description?: string;
   allowMcp: boolean;
+  requireApproval?: boolean;
+  proxyOnly?: boolean;
+}
+
+export interface SecretApprovalRequest {
+  id: string;
+  agentId: string;
+  agentName: string;
+  tool: string;
+  secretKeys: string[];
+  command?: string;
+  createdAt: string;
 }

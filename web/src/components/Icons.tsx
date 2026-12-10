@@ -414,3 +414,48 @@ export function IconSliders(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconImage(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <circle cx="5.5" cy="6.25" r="1" />
+      <path d="M2.75 11.5L6.5 8l2.5 2.5 1.75-1.75L13.5 11.5" />
+    </SvgIcon>
+  );
+}
+
+export function IconClock(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M8 4.75V8l2.25 1.5" />
+    </SvgIcon>
+  );
+}
+
+export function IconBookmark(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M4 2.5h8v11l-4-2.5-4 2.5v-11z" />
+    </SvgIcon>
+  );
+}
+
+export function IconLock(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="3" y="7" width="10" height="7" rx="1.5" />
+      <path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2" />
+    </SvgIcon>
+  );
+}
+
+export function IconUnlock(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <rect x="3" y="7" width="10" height="7" rx="1.5" />
+      <path d="M5.25 7V5a2.75 2.75 0 0 1 5.15-1.35" />
+    </SvgIcon>
+  );
+}

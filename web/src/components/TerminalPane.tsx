@@ -20,6 +20,7 @@ import {
   getPrimaryDisplayTargets,
   isProtectedBranch,
   openAgentInSplit,
+  removeAgentTarget,
   renameAgent,
   restartAgentSession,
   reviewOpen,
@@ -47,6 +48,7 @@ import {
 } from './Icons';
 import { InlineRenameInput } from './InlineRenameInput';
 import { SessionPicker } from './SessionPicker';
+import { TerminalComposer } from './TerminalComposer';
 import { XtermCanvas } from './XtermCanvas';
 
 function formatContextTokens(tokens: number): string {
@@ -344,15 +346,25 @@ export function TerminalPane() {
                                     const warnBranch = () =>
                                       t.filesChanged > 0 &&
                                       isProtectedBranch(t.branch);
+                                    const canDetach = () =>
+                                      agent().targets.length > 1 &&
+                                      !(
+                                        t.kind === 'folder' &&
+                                        t.path === agent().cwd
+                                      );
                                     return (
-                                      <button
-                                        type="button"
+                                      <div
                                         role="menuitem"
-                                        onClick={() => void handleCopyTarget(t)}
-                                        title={`Click to copy ${t.branch ? 'branch' : 'path'}`}
-                                        class="flex w-full items-start justify-between gap-2 px-2.5 py-2 text-left hover:bg-surface-2 transition cursor-pointer"
+                                        class="flex items-start justify-between gap-2 px-2.5 py-2 hover:bg-surface-2 transition"
                                       >
-                                        <div class="flex items-start gap-2 min-w-0">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleCopyTarget(t)
+                                          }
+                                          title={`Click to copy ${t.branch ? 'branch' : 'path'}`}
+                                          class="flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
+                                        >
                                           <div class="mt-0.5">
                                             <Show
                                               when={copied()}
@@ -392,16 +404,40 @@ export function TerminalPane() {
                                               {t.path}
                                             </div>
                                           </div>
-                                        </div>
-                                        <div class="shrink-0 font-mono-code tabular-nums text-2xs">
-                                          <span class="text-ok">
-                                            +{t.additions}
-                                          </span>{' '}
-                                          <span class="text-danger">
-                                            -{t.deletions}
+                                        </button>
+                                        <div class="flex items-center gap-1.5 shrink-0 font-mono-code tabular-nums text-2xs">
+                                          <span>
+                                            <span class="text-ok">
+                                              +{t.additions}
+                                            </span>{' '}
+                                            <span class="text-danger">
+                                              -{t.deletions}
+                                            </span>
                                           </span>
+                                          <Show when={canDetach()}>
+                                            <button
+                                              type="button"
+                                              aria-label={`Detach ${t.name} from session`}
+                                              title="Detach from session"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                if (
+                                                  agent().targets.length <= 2
+                                                ) {
+                                                  setTargetsOpen(false);
+                                                }
+                                                void removeAgentTarget(
+                                                  agent().id,
+                                                  t.id,
+                                                );
+                                              }}
+                                              class="rounded p-0.5 text-fg-subtle hover:bg-surface-3 hover:text-danger transition cursor-pointer"
+                                            >
+                                              <IconX class="h-3 w-3" />
+                                            </button>
+                                          </Show>
                                         </div>
-                                      </button>
+                                      </div>
                                     );
                                   }}
                                 </For>
@@ -693,6 +729,8 @@ export function TerminalPane() {
                   }}
                 </For>
               </div>
+
+              <TerminalComposer agentId={agent().id} />
             </>
           )}
         </Show>

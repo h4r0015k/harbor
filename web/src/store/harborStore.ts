@@ -54,6 +54,7 @@ import type {
   RepoDeployments,
   ReviewIssue,
   ReviewSize,
+  SecretApprovalRequest,
   SecretEntry,
   SettledPlanDecision,
   TestCase,
@@ -199,6 +200,12 @@ const [overviewOpen, setOverviewOpen] = createSignal(false);
 const [secretsOpen, setSecretsOpen] = createSignal(false);
 const [secrets, setSecrets] = createSignal<SecretEntry[]>([]);
 const [secretsKeyBackend, setSecretsKeyBackend] = createSignal<string>('');
+const [secretsLocked, setSecretsLocked] = createSignal(false);
+const [secretsPassphraseProtected, setSecretsPassphraseProtected] =
+  createSignal(false);
+const [pendingSecretApprovals, setPendingSecretApprovals] = createSignal<
+  SecretApprovalRequest[]
+>([]);
 const [secretsLoading, setSecretsLoading] = createSignal(false);
 const [secretsError, setSecretsError] = createSignal<string | null>(null);
 const [globalStats, setGlobalStats] = createSignal<GlobalStats | null>(null);
@@ -1078,6 +1085,22 @@ function connectEventStream(): void {
   es.addEventListener('secrets.updated', () => {
     void fetchSecrets();
   });
+
+  es.addEventListener('secret.approval.requested', (e) => {
+    const ev = parseSSE<{ payload?: SecretApprovalRequest }>(e);
+    const req = ev?.payload;
+    if (!req?.id) return;
+    setPendingSecretApprovals((prev) =>
+      prev.some((p) => p.id === req.id) ? prev : [...prev, req],
+    );
+  });
+
+  es.addEventListener('secret.approval.resolved', (e) => {
+    const ev = parseSSE<{ payload?: { id?: string } }>(e);
+    const id = ev?.payload?.id;
+    if (!id) return;
+    setPendingSecretApprovals((prev) => prev.filter((p) => p.id !== id));
+  });
 }
 
 if (import.meta.hot) {
@@ -1136,6 +1159,10 @@ export async function loadInitialData(): Promise<void> {
     await Promise.allSettled([
       ...agents.map((a) => hydrateAgentReviewData(a.id)),
       fetchSecrets(),
+      api
+        .listSecretApprovals()
+        .then((list) => setPendingSecretApprovals(list))
+        .catch(() => {}),
     ]);
   } catch (err) {
     console.warn('Unable to reach Harbor API:', err);
@@ -1411,6 +1438,43 @@ export async function deleteAgentPermanently(id: string): Promise<void> {
   await api.deleteAgent(id);
   removeAgentLocalState(id);
   announce('Permanently deleted session');
+}
+
+export async function removeAgentTarget(
+  agentId: string,
+  targetId: string,
+): Promise<void> {
+  const targetName = state.agents
+    .find((a) => a.id === agentId)
+    ?.targets.find((t) => t.id === targetId)?.name;
+
+  await api.removeTarget(agentId, targetId);
+
+  setState(
+    'agents',
+    (a) => a.id === agentId,
+    produce((agent) => {
+      agent.targets = agent.targets.filter((t) => t.id !== targetId);
+      agent.updatedAt = 'just now';
+    }),
+  );
+
+  void Promise.allSettled([
+    api.getDiff(agentId, 'working').then((files) => {
+      if (!hasAgent(agentId)) return;
+      setState('diffsByAgent', agentId, 'working', files);
+      setState('lastDiffUpdateByAgent', agentId, 'Diff updated just now');
+      syncTargetStatsFromDiff(agentId);
+    }),
+    api.getDiff(agentId, 'branch').then((files) => {
+      if (!hasAgent(agentId)) return;
+      setState('diffsByAgent', agentId, 'branch', files);
+    }),
+    loadAgentPRs(agentId, { refresh: true }),
+    loadAgentDeployments(agentId, { refresh: true }),
+  ]);
+
+  announce(`Detached ${targetName ?? 'target'} from session`);
 }
 
 function removeAgentLocalState(id: string): void {
@@ -3122,7 +3186,7 @@ export async function generateTestsWithAgent(): Promise<void> {
     '- Put runnable CLI/unit/integration/curl checks AND Playwright/Chrome browser/login flows runnable with available Harbor Secrets (or localhost) under owner="agent" with command or concrete steps + expected.',
     '- Put checks requiring subjective human visual judgment, external 2FA/email inboxes, or missing credentials under owner="user" with concrete steps + expected.',
     '- Tag pre-PR checks stage="local" and checks requiring staging/dev deployment stage="post_deploy".',
-    '- Run any safe local agent checks you can now (pulling enabled secrets via mcp__harbor__harbor_get_secret if needed) and report results via mcp__harbor__harbor_update_test.',
+    '- Run any safe local agent checks you can now (prefer mcp__harbor__harbor_run_with_secrets for shell/curl, or mcp__harbor__harbor_get_secret for Playwright) and report results via mcp__harbor__harbor_update_test.',
   ].join('\n');
   await api.sendFeedback(id, [], prompt);
   announce('Requested test generation from agent');
@@ -3191,7 +3255,7 @@ export async function delegateTestToAgent(
     tc.expected ? `Expected: ${tc.expected}` : '',
     tc.command ? `Command: \`${tc.command}\`` : '',
     extra ? `Provided input / context:\n${extra}` : '',
-    'Check mcp__harbor__harbor_list_secrets / mcp__harbor__harbor_get_secret for any dev/staging logins, tokens, or URLs you need in addition to the provided context, execute via CLI/curl or Playwright/Chrome, and update the test result via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence).',
+    'Check mcp__harbor__harbor_list_secrets for any dev/staging logins, tokens, or URLs needed (prefer harbor_run_with_secrets for CLI/curl, or harbor_get_secret for Playwright/Chrome), and update the test result via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence).',
   ].filter(Boolean);
   await api.sendFeedback(id, [], lines.join('\n\n'));
   announce('Sent test case to Claude');
@@ -3242,6 +3306,8 @@ export async function fetchSecrets(): Promise<void> {
     if (res.keyBackend) {
       setSecretsKeyBackend(res.keyBackend);
     }
+    setSecretsLocked(Boolean(res.locked));
+    setSecretsPassphraseProtected(Boolean(res.passphraseProtected));
   } catch (err) {
     setSecretsError(
       err instanceof Error ? err.message : 'Unable to load secrets',
@@ -3249,6 +3315,35 @@ export async function fetchSecrets(): Promise<void> {
   } finally {
     setSecretsLoading(false);
   }
+}
+
+export async function unlockSecretsVault(passphrase: string): Promise<void> {
+  await api.unlockSecrets(passphrase);
+  await fetchSecrets();
+  announce('Secrets vault unlocked');
+}
+
+export async function lockSecretsVault(): Promise<void> {
+  await api.lockSecrets();
+  await fetchSecrets();
+  announce('Secrets vault locked');
+}
+
+export async function setSecretsVaultPassphrase(
+  newPassphrase: string,
+  currentPassphrase?: string,
+): Promise<void> {
+  await api.setSecretsPassphrase(newPassphrase, currentPassphrase);
+  await fetchSecrets();
+  announce('Updated vault passphrase');
+}
+
+export async function removeSecretsVaultPassphrase(
+  currentPassphrase: string,
+): Promise<void> {
+  await api.removeSecretsPassphrase(currentPassphrase);
+  await fetchSecrets();
+  announce('Removed vault passphrase');
 }
 
 export function openSecrets(): void {
@@ -3290,8 +3385,86 @@ export async function toggleSecretMcp(id: string): Promise<void> {
   setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
 }
 
+export async function toggleSecretApproval(id: string): Promise<void> {
+  const target = secrets().find((s) => s.id === id);
+  if (!target) return;
+  const updated = await api.updateSecret(id, {
+    requireApproval: !target.requireApproval,
+  });
+  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
+}
+
+export async function toggleSecretProxy(id: string): Promise<void> {
+  const target = secrets().find((s) => s.id === id);
+  if (!target) return;
+  const updated = await api.updateSecret(id, {
+    proxyOnly: !target.proxyOnly,
+  });
+  setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
+}
+
+export async function resolveSecretApproval(
+  id: string,
+  decision: 'allow_once' | 'allow_session' | 'deny',
+): Promise<void> {
+  try {
+    await api.resolveSecretApproval(id, decision);
+  } finally {
+    setPendingSecretApprovals((prev) => prev.filter((p) => p.id !== id));
+  }
+}
+
 export async function revealSecretValue(id: string): Promise<string> {
   return api.revealSecret(id);
+}
+
+export async function sendTerminalPrompt(
+  agentId: string,
+  rawPrompt: string,
+  opts?: { submit?: boolean },
+): Promise<boolean> {
+  const cleanPrompt = rawPrompt.replace(/[\r\n]+$/, '');
+  if (!agentId || !cleanPrompt.trim()) return false;
+  const submit = opts?.submit !== false;
+
+  if (!isMockMode()) {
+    const res = await api.sendPrompt(agentId, cleanPrompt, opts);
+    if (res.injected) {
+      if (submit) {
+        setAgentStatus(agentId, 'working', 'Processing prompt');
+        announce('Sent prompt to terminal');
+      } else {
+        announce('Staged prompt in terminal');
+      }
+      return true;
+    }
+    return false;
+  }
+
+  if (!submit) {
+    appendTerminalOutput(
+      agentId,
+      `\r\n\x1b[90m[staged in prompt]\x1b[0m ${cleanPrompt.replace(/\n/g, '\r\n')}`,
+    );
+    announce('Staged prompt in terminal');
+    return true;
+  }
+
+  setAgentStatus(agentId, 'working', 'Processing prompt');
+  appendTerminalOutput(
+    agentId,
+    `\r\n\x1b[34m❯ [harbor composer]\x1b[0m\r\n${cleanPrompt.replace(/\n/g, '\r\n')}\r\n\x1b[32m✻ [mock claude] Working on multiline prompt...\x1b[0m\r\n`,
+  );
+  window.setTimeout(() => {
+    if (!hasAgent(agentId)) return;
+    appendTerminalOutput(
+      agentId,
+      '\x1b[90m(Simulated PTY — connect a local Harbor daemon for live Claude Code)\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m ',
+    );
+    setAgentStatus(agentId, 'idle', 'Awaiting next instruction');
+  }, 800);
+  announce('Sent prompt to terminal');
+  return true;
 }
 
 export {
@@ -3303,6 +3476,9 @@ export {
   setSecretsOpen,
   secrets,
   secretsKeyBackend,
+  secretsLocked,
+  secretsPassphraseProtected,
+  pendingSecretApprovals,
   secretsLoading,
   secretsError,
   globalStats,

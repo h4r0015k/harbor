@@ -1,16 +1,24 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { isMockMode } from '../lib/api';
 import {
   addSecret,
   closeSecrets,
   deleteSecret,
   fetchSecrets,
+  lockSecretsVault,
+  removeSecretsVaultPassphrase,
   revealSecretValue,
   secrets,
   secretsError,
   secretsKeyBackend,
   secretsLoading,
+  secretsLocked,
+  secretsPassphraseProtected,
+  setSecretsVaultPassphrase,
+  toggleSecretApproval,
   toggleSecretMcp,
+  toggleSecretProxy,
+  unlockSecretsVault,
   updateSecret,
 } from '../store/harborStore';
 import type { SecretEntry } from '../types';
@@ -21,9 +29,12 @@ import {
   IconEye,
   IconEyeOff,
   IconKey,
+  IconLock,
   IconPencil,
   IconPlus,
+  IconShield,
   IconTrash,
+  IconUnlock,
   IconX,
 } from './Icons';
 
@@ -94,6 +105,8 @@ export function SecretsView() {
   const [formUrl, setFormUrl] = createSignal('');
   const [formDesc, setFormDesc] = createSignal('');
   const [formAllowMcp, setFormAllowMcp] = createSignal(true);
+  const [formRequireApproval, setFormRequireApproval] = createSignal(false);
+  const [formProxyOnly, setFormProxyOnly] = createSignal(false);
   const [formError, setFormError] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
 
@@ -105,6 +118,29 @@ export function SecretsView() {
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(
     null,
   );
+
+  // Unlock / passphrase panel state
+  const [unlockPass, setUnlockPass] = createSignal('');
+  const [showUnlockPass, setShowUnlockPass] = createSignal(false);
+  const [unlocking, setUnlocking] = createSignal(false);
+  const [unlockError, setUnlockError] = createSignal<string | null>(null);
+
+  const [passPanelOpen, setPassPanelOpen] = createSignal(false);
+  const [passMode, setPassMode] = createSignal<'set' | 'remove'>('set');
+  const [curPass, setCurPass] = createSignal('');
+  const [newPass, setNewPass] = createSignal('');
+  const [confirmPass, setConfirmPass] = createSignal('');
+  const [passBusy, setPassBusy] = createSignal(false);
+  const [passError, setPassError] = createSignal<string | null>(null);
+
+  createEffect(() => {
+    if (secretsLocked()) {
+      setRevealedValues({});
+      setFormOpen(false);
+      setEditingId(null);
+      setPassPanelOpen(false);
+    }
+  });
 
   let copyTimer: number | undefined;
   onCleanup(() => {
@@ -159,6 +195,8 @@ export function SecretsView() {
     setFormUrl('');
     setFormDesc('');
     setFormAllowMcp(true);
+    setFormRequireApproval(false);
+    setFormProxyOnly(false);
     setFormError(null);
     setFormOpen(true);
   };
@@ -173,6 +211,8 @@ export function SecretsView() {
     setFormUrl(entry.url ?? '');
     setFormDesc(entry.description ?? '');
     setFormAllowMcp(entry.allowMcp);
+    setFormRequireApproval(Boolean(entry.requireApproval));
+    setFormProxyOnly(Boolean(entry.proxyOnly));
     setFormError(null);
     setFormOpen(true);
   };
@@ -203,6 +243,13 @@ export function SecretsView() {
       setFormError('Password / value is required when creating a secret.');
       return;
     }
+    const wantProxy = formAllowMcp() && formProxyOnly();
+    if (wantProxy && !safeHttpUrl(formUrl())) {
+      setFormError(
+        'Add an http:// or https:// URL so Proxy mode knows which host is allowed.',
+      );
+      return;
+    }
 
     setSaving(true);
     setFormError(null);
@@ -215,6 +262,8 @@ export function SecretsView() {
         url: formUrl().trim(),
         description: formDesc().trim(),
         allowMcp: formAllowMcp(),
+        requireApproval: formRequireApproval(),
+        proxyOnly: wantProxy,
       };
       if (currentEditingId) {
         await updateSecret(currentEditingId, payload);
@@ -289,12 +338,127 @@ export function SecretsView() {
     await deleteSecret(id);
   };
 
-  const vaultSubtitle = () => {
-    const backend = secretsKeyBackend();
-    if (!backend || backend === 'preview') {
-      return 'AES-256-GCM · local vault';
+  const openPassphrasePanel = () => {
+    setPassMode('set');
+    setCurPass('');
+    setNewPass('');
+    setConfirmPass('');
+    setPassError(null);
+    setPassPanelOpen(true);
+  };
+
+  const handleUnlockSubmit = async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (!unlockPass() || unlocking()) return;
+    setUnlocking(true);
+    setUnlockError(null);
+    try {
+      await unlockSecretsVault(unlockPass());
+      setUnlockPass('');
+      setShowUnlockPass(false);
+    } catch (err) {
+      setUnlockError(
+        err instanceof Error ? err.message : 'Invalid passphrase',
+      );
+    } finally {
+      setUnlocking(false);
     }
-    return `AES-256-GCM · ${backend}`;
+  };
+
+  const handleLockClick = async () => {
+    setRevealedValues({});
+    closeForm();
+    setPassPanelOpen(false);
+    await lockSecretsVault();
+  };
+
+  const handlePassphraseSubmit = async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (passBusy()) return;
+    setPassError(null);
+
+    if (passMode() === 'remove') {
+      if (!curPass()) {
+        setPassError('Enter your current passphrase to remove protection.');
+        return;
+      }
+      setPassBusy(true);
+      try {
+        await removeSecretsVaultPassphrase(curPass());
+        setCurPass('');
+        setPassPanelOpen(false);
+      } catch (err) {
+        setPassError(
+          err instanceof Error ? err.message : 'Failed to remove passphrase',
+        );
+      } finally {
+        setPassBusy(false);
+      }
+      return;
+    }
+
+    if (secretsPassphraseProtected() && !curPass()) {
+      setPassError('Enter your current passphrase.');
+      return;
+    }
+    if (newPass().length < 8) {
+      setPassError('Passphrase must be at least 8 characters.');
+      return;
+    }
+    if (newPass() !== confirmPass()) {
+      setPassError('Passphrases do not match.');
+      return;
+    }
+
+    setPassBusy(true);
+    try {
+      await setSecretsVaultPassphrase(
+        newPass(),
+        secretsPassphraseProtected() ? curPass() : undefined,
+      );
+      setCurPass('');
+      setNewPass('');
+      setConfirmPass('');
+      setPassPanelOpen(false);
+    } catch (err) {
+      setPassError(
+        err instanceof Error ? err.message : 'Failed to set passphrase',
+      );
+    } finally {
+      setPassBusy(false);
+    }
+  };
+
+  const backendBadge = () => {
+    const backend = secretsKeyBackend();
+    if (secretsPassphraseProtected() || backend === 'passphrase') {
+      return {
+        label: 'Argon2id · Passphrase',
+        cls: 'border-ok-border bg-ok-bg text-ok',
+      };
+    }
+    if (backend === 'keyring') {
+      return {
+        label: 'OS Keyring',
+        cls: 'border-border-strong bg-surface-2 text-fg-muted',
+      };
+    }
+    if (backend === 'env') {
+      return {
+        label: 'Env Key',
+        cls: 'border-border-strong bg-surface-2 text-fg-muted',
+      };
+    }
+    if (backend === 'keyfile') {
+      return {
+        label: 'Keyfile on disk',
+        cls: 'border-warn-border bg-warn-bg text-warn',
+      };
+    }
+    return {
+      label: backend && backend !== 'preview' ? backend : 'AES-256-GCM',
+      cls: 'border-border bg-surface-2 text-fg-subtle',
+    };
   };
 
   return (
@@ -304,8 +468,10 @@ export function SecretsView() {
         <div class="flex items-center gap-2.5 min-w-0">
           <IconKey class="h-3.5 w-3.5 shrink-0 text-accent" />
           <span class="text-[13px] font-semibold text-fg">Secrets</span>
-          <span class="hidden sm:inline text-xs text-fg-subtle truncate">
-            {vaultSubtitle()}
+          <span
+            class={`hidden sm:inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono-code text-[10px] ${backendBadge().cls}`}
+          >
+            {backendBadge().label}
           </span>
           <Show when={isMockMode()}>
             <span class="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono-code text-[10px] text-fg-subtle">
@@ -315,16 +481,48 @@ export function SecretsView() {
         </div>
 
         <div class="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              formOpen() && !editingId() ? closeForm() : openAddForm()
-            }
-            class="inline-flex h-6 items-center gap-1 rounded border border-border-strong bg-surface-2 px-2 text-2xs font-medium text-fg hover:bg-surface-2/80 transition cursor-pointer"
-          >
-            <IconPlus class="h-3 w-3" />
-            <span>Add secret</span>
-          </button>
+          <Show when={!isMockMode() && secretsPassphraseProtected() && !secretsLocked()}>
+            <button
+              type="button"
+              onClick={() => void handleLockClick()}
+              title="Wipe decrypted secrets from memory and lock vault"
+              class="inline-flex h-6 items-center gap-1 rounded border border-border bg-canvas px-2 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+            >
+              <IconLock class="h-3 w-3" />
+              <span>Lock</span>
+            </button>
+          </Show>
+          <Show when={!isMockMode() && !secretsLocked()}>
+            <button
+              type="button"
+              onClick={() =>
+                passPanelOpen() ? setPassPanelOpen(false) : openPassphrasePanel()
+              }
+              title={
+                secretsPassphraseProtected()
+                  ? 'Change or remove Argon2id passphrase'
+                  : 'Protect vault with an Argon2id master passphrase'
+              }
+              class="inline-flex h-6 items-center gap-1 rounded border border-border bg-canvas px-2 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+            >
+              <IconShield class="h-3 w-3" />
+              <span>
+                {secretsPassphraseProtected() ? 'Passphrase' : 'Set Passphrase'}
+              </span>
+            </button>
+          </Show>
+          <Show when={!secretsLocked()}>
+            <button
+              type="button"
+              onClick={() =>
+                formOpen() && !editingId() ? closeForm() : openAddForm()
+              }
+              class="inline-flex h-6 items-center gap-1 rounded border border-border-strong bg-surface-2 px-2 text-2xs font-medium text-fg hover:bg-surface-2/80 transition cursor-pointer"
+            >
+              <IconPlus class="h-3 w-3" />
+              <span>Add secret</span>
+            </button>
+          </Show>
           <button
             type="button"
             onClick={() => closeSecrets()}
@@ -353,6 +551,252 @@ export function SecretsView() {
               </div>
             )}
           </Show>
+
+          <Show
+            when={!secretsLocked()}
+            fallback={
+              <div class="mx-auto max-w-md py-10">
+                <form
+                  onSubmit={(e) => void handleUnlockSubmit(e)}
+                  class="rounded-xl border border-border-strong bg-surface p-6 space-y-4 shadow-lg"
+                >
+                  <div class="flex items-start gap-3">
+                    <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-strong bg-canvas text-accent">
+                      <IconLock class="h-4 w-4" />
+                    </div>
+                    <div class="space-y-1">
+                      <h2 class="text-sm font-semibold text-fg">
+                        Secrets Vault Locked
+                      </h2>
+                      <p class="text-xs text-fg-muted">
+                        Protected with Argon2id + AES-256-GCM. Unlock to view secrets or share MCP credentials with Claude.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1.5">
+                    <label class="block text-[11px] font-medium text-fg-muted">
+                      Master Passphrase
+                    </label>
+                    <div class="relative">
+                      <input
+                        type={showUnlockPass() ? 'text' : 'password'}
+                        value={unlockPass()}
+                        onInput={(e) => setUnlockPass(e.currentTarget.value)}
+                        placeholder="Enter vault passphrase"
+                        autocomplete="current-password"
+                        autofocus
+                        class="h-9 w-full rounded-md border border-border-strong bg-canvas px-3 pr-9 font-mono-code text-xs text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowUnlockPass((v) => !v)}
+                        aria-label={
+                          showUnlockPass() ? 'Hide passphrase' : 'Show passphrase'
+                        }
+                        class="absolute right-2.5 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg cursor-pointer"
+                      >
+                        <Show
+                          when={showUnlockPass()}
+                          fallback={<IconEye class="h-3.5 w-3.5" />}
+                        >
+                          <IconEyeOff class="h-3.5 w-3.5" />
+                        </Show>
+                      </button>
+                    </div>
+                  </div>
+
+                  <Show when={unlockError()}>
+                    {(err) => (
+                      <div class="rounded border border-danger-border bg-danger-bg/60 px-2.5 py-1.5 text-xs text-danger">
+                        {err()}
+                      </div>
+                    )}
+                  </Show>
+
+                  <button
+                    type="submit"
+                    disabled={unlocking() || !unlockPass()}
+                    class="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-md bg-primary-bg px-3 text-xs font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-50 transition cursor-pointer"
+                  >
+                    <IconUnlock class="h-3.5 w-3.5" />
+                    <span>{unlocking() ? 'Unlocking…' : 'Unlock Vault'}</span>
+                  </button>
+                </form>
+              </div>
+            }
+          >
+            {/* Keyfile Upgrade Prompt */}
+            <Show
+              when={
+                !isMockMode() &&
+                !secretsPassphraseProtected() &&
+                secretsKeyBackend() === 'keyfile' &&
+                !passPanelOpen()
+              }
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-warn-border/60 bg-warn-bg/50 px-3.5 py-2.5 text-xs">
+                <div class="flex items-center gap-2 text-fg-muted min-w-0">
+                  <IconShield class="h-3.5 w-3.5 shrink-0 text-warn" />
+                  <span>
+                    Master key is currently stored unencrypted on disk (<code class="font-mono-code text-fg">secrets.key</code>). Set an Argon2id passphrase to remove the keyfile and require unlock on restart.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={openPassphrasePanel}
+                  class="shrink-0 rounded border border-border-strong bg-surface px-2.5 py-1 text-2xs font-medium text-fg hover:bg-surface-2 transition cursor-pointer"
+                >
+                  Enable passphrase
+                </button>
+              </div>
+            </Show>
+
+            {/* Passphrase Settings Panel */}
+            <Show when={passPanelOpen()}>
+              <form
+                onSubmit={(e) => void handlePassphraseSubmit(e)}
+                class="rounded-md border border-border-strong bg-surface p-3.5 space-y-3"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <IconShield class="h-3.5 w-3.5 text-accent" />
+                    <span class="text-xs font-semibold text-fg">
+                      {secretsPassphraseProtected()
+                        ? 'Manage Argon2id Vault Passphrase'
+                        : 'Set Argon2id Master Passphrase'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPassPanelOpen(false)}
+                    aria-label="Close passphrase panel"
+                    class="text-fg-subtle hover:text-fg cursor-pointer"
+                  >
+                    <IconX class="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <Show when={secretsPassphraseProtected()}>
+                  <div class="flex items-center gap-1.5 text-2xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPassMode('set');
+                        setPassError(null);
+                      }}
+                      class={`rounded px-2 py-1 font-medium transition cursor-pointer ${
+                        passMode() === 'set'
+                          ? 'bg-surface-2 text-fg border border-border-strong'
+                          : 'text-fg-muted hover:text-fg'
+                      }`}
+                    >
+                      Change passphrase
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPassMode('remove');
+                        setPassError(null);
+                      }}
+                      class={`rounded px-2 py-1 font-medium transition cursor-pointer ${
+                        passMode() === 'remove'
+                          ? 'bg-danger-bg text-danger border border-danger-border'
+                          : 'text-fg-muted hover:text-fg'
+                      }`}
+                    >
+                      Disable passphrase
+                    </button>
+                  </div>
+                </Show>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <Show when={secretsPassphraseProtected()}>
+                    <div>
+                      <label class="block text-[11px] font-medium text-fg-muted mb-1">
+                        Current Passphrase
+                      </label>
+                      <input
+                        type="password"
+                        value={curPass()}
+                        onInput={(e) => setCurPass(e.currentTarget.value)}
+                        placeholder="Current passphrase"
+                        autocomplete="current-password"
+                        class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg focus:border-border-strong focus:outline-none"
+                      />
+                    </div>
+                  </Show>
+                  <Show when={passMode() === 'set'}>
+                    <div>
+                      <label class="block text-[11px] font-medium text-fg-muted mb-1">
+                        New Passphrase (min 8 chars)
+                      </label>
+                      <input
+                        type="password"
+                        value={newPass()}
+                        onInput={(e) => setNewPass(e.currentTarget.value)}
+                        placeholder="At least 8 characters"
+                        autocomplete="new-password"
+                        class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg focus:border-border-strong focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label class="block text-[11px] font-medium text-fg-muted mb-1">
+                        Confirm Passphrase
+                      </label>
+                      <input
+                        type="password"
+                        value={confirmPass()}
+                        onInput={(e) => setConfirmPass(e.currentTarget.value)}
+                        placeholder="Repeat passphrase"
+                        autocomplete="new-password"
+                        class="h-8 w-full rounded border border-border bg-canvas px-2.5 font-mono-code text-xs text-fg focus:border-border-strong focus:outline-none"
+                      />
+                    </div>
+                  </Show>
+                </div>
+
+                <Show when={passError()}>
+                  {(err) => (
+                    <div class="rounded border border-danger-border bg-danger-bg/60 px-2.5 py-1.5 text-xs text-danger">
+                      {err()}
+                    </div>
+                  )}
+                </Show>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 text-2xs text-fg-subtle">
+                  <span>
+                    {passMode() === 'remove'
+                      ? 'Removing the passphrase stores a local master key on disk/keyring for automatic unlock.'
+                      : 'Secrets are re-encrypted with Argon2id (64 MiB), secrets.key is shredded, and the vault cannot be recovered if you forget the passphrase.'}
+                  </span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPassPanelOpen(false)}
+                      class="h-7 rounded border border-border px-2.5 text-fg-muted hover:text-fg cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={passBusy()}
+                      class={`h-7 rounded px-3 font-semibold transition cursor-pointer ${
+                        passMode() === 'remove'
+                          ? 'bg-danger-bg border border-danger-border text-danger hover:opacity-90'
+                          : 'bg-primary-bg text-primary-fg hover:bg-primary-hover'
+                      }`}
+                    >
+                      {passBusy()
+                        ? 'Saving…'
+                        : passMode() === 'remove'
+                          ? 'Disable Passphrase'
+                          : 'Encrypt with Passphrase'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </Show>
 
           {/* Filter Bar */}
           <div class="flex flex-wrap items-center justify-between gap-2.5">
@@ -551,6 +995,46 @@ export function SecretsView() {
                   <span>Allow MCP</span>
                 </label>
 
+                <label
+                  title="Prompt for explicit approval in Harbor before Claude can use this secret"
+                  class={`inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs select-none ${
+                    formAllowMcp()
+                      ? 'text-fg cursor-pointer'
+                      : 'text-fg-subtle opacity-55 cursor-not-allowed'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!formAllowMcp()}
+                    checked={formRequireApproval()}
+                    onChange={(e) =>
+                      setFormRequireApproval(e.currentTarget.checked)
+                    }
+                    class="accent-[var(--accent)] cursor-pointer disabled:cursor-not-allowed"
+                  />
+                  <span>Ask approval</span>
+                </label>
+
+                <label
+                  title="Injects a fake placeholder in env and swaps it in flight only to the configured URL host; blocks harbor_get_secret"
+                  class={`inline-flex h-8 items-center gap-2 rounded border border-border bg-canvas px-2.5 text-xs select-none ${
+                    formAllowMcp()
+                      ? 'text-fg cursor-pointer'
+                      : 'text-fg-subtle opacity-55 cursor-not-allowed'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!formAllowMcp()}
+                    checked={formProxyOnly()}
+                    onChange={(e) =>
+                      setFormProxyOnly(e.currentTarget.checked)
+                    }
+                    class="accent-[var(--accent)] cursor-pointer disabled:cursor-not-allowed"
+                  />
+                  <span>Proxy only</span>
+                </label>
+
                 <div class="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -597,7 +1081,7 @@ export function SecretsView() {
               }
             >
               {/* Column Header */}
-              <div class="hidden md:grid grid-cols-[minmax(0,2.3fr)_minmax(0,1.4fr)_90px_150px_110px] items-center gap-3 border-b border-border bg-surface-2/40 px-4 py-2 text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
+              <div class="hidden md:grid grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_165px_145px_96px] items-center gap-3 border-b border-border bg-surface-2/40 px-4 py-2 text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
                 <span>Key &amp; Account</span>
                 <span>Password / Value</span>
                 <span>MCP</span>
@@ -619,7 +1103,7 @@ export function SecretsView() {
                     const linkUrl = () => safeHttpUrl(entry.url);
 
                     return (
-                      <li class="grid grid-cols-1 md:grid-cols-[minmax(0,2.3fr)_minmax(0,1.4fr)_90px_150px_110px] items-center gap-2.5 md:gap-3 px-4 py-3 hover:bg-surface-2/25 transition">
+                      <li class="grid grid-cols-1 md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.3fr)_165px_145px_96px] items-center gap-2.5 md:gap-3 px-4 py-3 hover:bg-surface-2/25 transition">
                         {/* Key, Env, Username, URL & Description */}
                         <div class="min-w-0">
                           <div class="flex flex-wrap items-center gap-2">
@@ -749,15 +1233,15 @@ export function SecretsView() {
                           </button>
                         </div>
 
-                        {/* MCP Toggle */}
-                        <div>
+                        {/* MCP & Approval Toggles */}
+                        <div class="flex items-center gap-1 flex-wrap">
                           <button
                             type="button"
                             onClick={() => void toggleSecretMcp(entry.id)}
                             title={
                               entry.allowMcp
-                                ? 'Claude can pull this value via harbor_get_secret'
-                                : 'Hidden from harbor_get_secret'
+                                ? 'Claude can request this secret via MCP (click to disable)'
+                                : 'Blocked from Claude MCP tools (click to enable)'
                             }
                             class={`inline-flex h-6 items-center rounded border px-2 text-[11px] font-medium transition cursor-pointer ${
                               entry.allowMcp
@@ -767,6 +1251,52 @@ export function SecretsView() {
                           >
                             {entry.allowMcp ? 'MCP On' : 'Off'}
                           </button>
+                          <Show when={entry.allowMcp}>
+                            <button
+                              type="button"
+                              onClick={() => void toggleSecretApproval(entry.id)}
+                              title={
+                                entry.requireApproval
+                                  ? 'Requires your click to approve each command/read (click to allow automatically)'
+                                  : 'Allowed automatically for MCP without prompt (click to require approval)'
+                              }
+                              class={`inline-flex h-6 items-center rounded border px-1.5 text-[11px] font-medium transition cursor-pointer ${
+                                entry.requireApproval
+                                  ? 'border-warn-border bg-warn-bg/80 text-warn hover:bg-warn-bg'
+                                  : 'border-border bg-canvas text-fg-subtle hover:border-border-strong hover:text-fg'
+                              }`}
+                            >
+                              {entry.requireApproval ? 'Ask' : 'Auto'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!linkUrl()) {
+                                  openEditForm(entry);
+                                  setFormProxyOnly(true);
+                                  setFormError(
+                                    'Add an http:// or https:// URL so Proxy mode knows which host is allowed.',
+                                  );
+                                  return;
+                                }
+                                void toggleSecretProxy(entry.id);
+                              }}
+                              title={
+                                entry.proxyOnly
+                                  ? 'Proxy mode: injects fake placeholder in env and swaps in flight only to allowed URL (blocks harbor_get_secret)'
+                                  : linkUrl()
+                                    ? 'Direct mode: injects real secret into subprocess env (click for placeholder Proxy mode)'
+                                    : 'Direct mode: click to set a URL and enable placeholder Proxy mode'
+                              }
+                              class={`inline-flex h-6 items-center rounded border px-1.5 text-[11px] font-medium transition cursor-pointer ${
+                                entry.proxyOnly
+                                  ? 'border-info-border bg-info-bg/80 text-info hover:bg-info-bg'
+                                  : 'border-border bg-canvas text-fg-subtle hover:border-border-strong hover:text-fg'
+                              }`}
+                            >
+                              {entry.proxyOnly ? 'Proxy' : 'Direct'}
+                            </button>
+                          </Show>
                         </div>
 
                         {/* Last Used */}
@@ -843,6 +1373,7 @@ export function SecretsView() {
             <code class="font-mono-code text-fg-muted">harbor_get_secret</code>{' '}
             only when <span class="text-fg-muted">MCP On</span> is enabled.
           </p>
+          </Show>
         </div>
       </div>
     </div>

@@ -22,6 +22,7 @@ import type {
   PullRequest,
   RepoDeployments,
   ReviewIssue,
+  SecretApprovalRequest,
   SecretEntry,
   TestCase,
   TestStatus,
@@ -122,6 +123,19 @@ export async function probeDaemon(baseUrl = daemonBaseUrl()): Promise<boolean> {
 
 export { isMockMode, setMockMode, daemonBaseUrl };
 
+export interface UploadedAttachment {
+  path: string;
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
+export interface AgentFileMatch {
+  path: string;
+  fullPath: string;
+  targetName: string;
+}
+
 /**
  * HarborAPI is the narrow contract between the SolidJS UI and the Go daemon.
  */
@@ -133,6 +147,7 @@ interface HarborAPI {
   archiveAgent(id: string): Promise<Agent>;
   restoreAgent(id: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
+  removeTarget(agentId: string, targetId: string): Promise<void>;
   restartAgent(
     id: string,
     opts?: { fresh?: boolean; handoff?: boolean },
@@ -212,6 +227,13 @@ interface HarborAPI {
     items: FeedbackItem[],
     prompt?: string,
   ): Promise<{ formattedPrompt: string; injected?: boolean }>;
+  sendPrompt(
+    agentId: string,
+    prompt: string,
+    opts?: { submit?: boolean },
+  ): Promise<{ injected?: boolean }>;
+  uploadAttachment(agentId: string, file: File): Promise<UploadedAttachment>;
+  searchAgentFiles(agentId: string, query: string): Promise<AgentFileMatch[]>;
   getDeployments(
     agentId: string,
     opts?: { refresh?: boolean },
@@ -282,7 +304,41 @@ interface HarborAPI {
     proxySecretId?: string,
   ): Promise<JenkinsDiscoverResult>;
   getGlobalStats(opts?: { refresh?: boolean }): Promise<GlobalStats>;
-  listSecrets(): Promise<{ secrets: SecretEntry[]; keyBackend?: string }>;
+  listSecrets(): Promise<{
+    secrets: SecretEntry[];
+    keyBackend?: string;
+    locked?: boolean;
+    passphraseProtected?: boolean;
+  }>;
+  unlockSecrets(passphrase: string): Promise<{
+    unlocked: boolean;
+    keyBackend?: string;
+    locked?: boolean;
+    passphraseProtected?: boolean;
+  }>;
+  lockSecrets(): Promise<{
+    locked: boolean;
+    keyBackend?: string;
+    passphraseProtected?: boolean;
+  }>;
+  setSecretsPassphrase(
+    newPassphrase: string,
+    currentPassphrase?: string,
+  ): Promise<{
+    keyBackend?: string;
+    locked?: boolean;
+    passphraseProtected?: boolean;
+  }>;
+  removeSecretsPassphrase(currentPassphrase: string): Promise<{
+    keyBackend?: string;
+    locked?: boolean;
+    passphraseProtected?: boolean;
+  }>;
+  listSecretApprovals(): Promise<SecretApprovalRequest[]>;
+  resolveSecretApproval(
+    id: string,
+    decision: 'allow_once' | 'allow_session' | 'deny',
+  ): Promise<void>;
   createSecret(input: UpsertSecretInput): Promise<SecretEntry>;
   updateSecret(
     id: string,
@@ -492,6 +548,19 @@ const mockApi: HarborAPI = {
     delete ms.plans[id];
     delete ms.prs[id];
     delete ms.issues[id];
+  },
+
+  async removeTarget(agentId, targetId) {
+    const ms = await getMockState();
+    const agent = ms.agents.find((a) => a.id === agentId);
+    if (agent) {
+      agent.targets = agent.targets.filter((t) => t.id !== targetId);
+    }
+    const diffs = ms.diffs[agentId];
+    if (diffs) {
+      diffs.working = diffs.working.filter((f) => f.targetId !== targetId);
+      diffs.branch = diffs.branch.filter((f) => f.targetId !== targetId);
+    }
   },
 
   async restartAgent(id, opts) {
@@ -720,6 +789,42 @@ const mockApi: HarborAPI = {
     };
   },
 
+  async sendPrompt(_agentId, _prompt, _opts) {
+    return { injected: true };
+  },
+
+  async uploadAttachment(agentId, file) {
+    const safeName = file.name || 'screenshot.png';
+    return {
+      path: `/tmp/harbor-attachments/${agentId}/${safeName}`,
+      name: safeName,
+      size: file.size || 1024,
+      mimeType: file.type || 'image/png',
+    };
+  },
+
+  async searchAgentFiles(agentId, query) {
+    const ms = await getMockState();
+    const q = query.trim().toLowerCase();
+    const seen = new Set<string>();
+    const out: AgentFileMatch[] = [];
+    const diffs = ms.diffs[agentId];
+    for (const f of [...(diffs?.working ?? []), ...(diffs?.branch ?? [])]) {
+      const key = `${f.targetName}:${f.path}`;
+      if (seen.has(key)) continue;
+      if (!q || f.path.toLowerCase().includes(q) || f.targetName.toLowerCase().includes(q)) {
+        seen.add(key);
+        out.push({
+          path: f.path,
+          fullPath: f.path,
+          targetName: f.targetName,
+        });
+      }
+      if (out.length >= 50) break;
+    }
+    return out;
+  },
+
   async getDeployments(agentId) {
     const ms = await getMockState();
     return structuredClone(ms.deployments[agentId] ?? []);
@@ -858,8 +963,49 @@ const mockApi: HarborAPI = {
     return {
       secrets: structuredClone(ms.secrets),
       keyBackend: 'preview',
+      locked: false,
+      passphraseProtected: false,
     };
   },
+
+  async unlockSecrets() {
+    return {
+      unlocked: true,
+      keyBackend: 'preview',
+      locked: false,
+      passphraseProtected: false,
+    };
+  },
+
+  async lockSecrets() {
+    return {
+      locked: false,
+      keyBackend: 'preview',
+      passphraseProtected: false,
+    };
+  },
+
+  async setSecretsPassphrase() {
+    return {
+      keyBackend: 'preview',
+      locked: false,
+      passphraseProtected: false,
+    };
+  },
+
+  async removeSecretsPassphrase() {
+    return {
+      keyBackend: 'preview',
+      locked: false,
+      passphraseProtected: false,
+    };
+  },
+
+  async listSecretApprovals() {
+    return [];
+  },
+
+  async resolveSecretApproval() {},
 
   async createSecret(input) {
     const ms = await getMockState();
@@ -1044,7 +1190,11 @@ const mockApi: HarborAPI = {
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  if (init?.body !== undefined && !headers.has('Content-Type')) {
+  if (
+    init?.body !== undefined &&
+    !(init.body instanceof FormData) &&
+    !headers.has('Content-Type')
+  ) {
     headers.set('Content-Type', 'application/json');
   }
   const res = await fetch(url, {
@@ -1114,6 +1264,15 @@ const httpApi: HarborAPI = {
     return jsonRequest<void>(apiUrl(`/api/agents/${encodeURIComponent(id)}`), {
       method: 'DELETE',
     });
+  },
+
+  removeTarget(agentId, targetId) {
+    return jsonRequest<void>(
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/targets/${encodeURIComponent(targetId)}`,
+      ),
+      { method: 'DELETE' },
+    );
   },
 
   restartAgent(id, opts) {
@@ -1313,6 +1472,39 @@ const httpApi: HarborAPI = {
     );
   },
 
+  sendPrompt(agentId, prompt, opts) {
+    return jsonRequest<{ injected?: boolean }>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/prompt`),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt,
+          ...(opts?.submit !== undefined ? { submit: opts.submit } : {}),
+        }),
+      },
+    );
+  },
+
+  uploadAttachment(agentId, file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return jsonRequest<UploadedAttachment>(
+      apiUrl(`/api/agents/${encodeURIComponent(agentId)}/attachments`),
+      {
+        method: 'POST',
+        body: fd,
+      },
+    );
+  },
+
+  searchAgentFiles(agentId, query) {
+    return jsonRequest<AgentFileMatch[]>(
+      apiUrl(
+        `/api/agents/${encodeURIComponent(agentId)}/files?q=${encodeURIComponent(query)}`,
+      ),
+    );
+  },
+
   getDeployments(agentId, opts) {
     const qs = opts?.refresh ? '?refresh=1' : '';
     return jsonRequest<RepoDeployments[]>(
@@ -1382,8 +1574,58 @@ const httpApi: HarborAPI = {
   },
 
   listSecrets() {
-    return jsonRequest<{ secrets: SecretEntry[]; keyBackend?: string }>(
-      apiUrl('/api/secrets'),
+    return jsonRequest<{
+      secrets: SecretEntry[];
+      keyBackend?: string;
+      locked?: boolean;
+      passphraseProtected?: boolean;
+    }>(apiUrl('/api/secrets'));
+  },
+
+  unlockSecrets(passphrase) {
+    return jsonRequest(apiUrl('/api/secrets/unlock'), {
+      method: 'POST',
+      body: JSON.stringify({ passphrase }),
+    });
+  },
+
+  lockSecrets() {
+    return jsonRequest(apiUrl('/api/secrets/lock'), {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  setSecretsPassphrase(newPassphrase, currentPassphrase) {
+    return jsonRequest(apiUrl('/api/secrets/passphrase'), {
+      method: 'POST',
+      body: JSON.stringify({
+        newPassphrase,
+        currentPassphrase: currentPassphrase ?? '',
+      }),
+    });
+  },
+
+  removeSecretsPassphrase(currentPassphrase) {
+    return jsonRequest(apiUrl('/api/secrets/passphrase/remove'), {
+      method: 'POST',
+      body: JSON.stringify({ currentPassphrase }),
+    });
+  },
+
+  listSecretApprovals() {
+    return jsonRequest<{ approvals: SecretApprovalRequest[] }>(
+      apiUrl('/api/secrets/approvals'),
+    ).then((res) => res.approvals ?? []);
+  },
+
+  resolveSecretApproval(id, decision) {
+    return jsonRequest<void>(
+      apiUrl(`/api/secrets/approvals/${encodeURIComponent(id)}`),
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      },
     );
   },
 
@@ -1469,6 +1711,8 @@ export const api: HarborAPI = {
   archiveAgent: (id) => currentApi().archiveAgent(id),
   restoreAgent: (id) => currentApi().restoreAgent(id),
   deleteAgent: (id) => currentApi().deleteAgent(id),
+  removeTarget: (agentId, targetId) =>
+    currentApi().removeTarget(agentId, targetId),
   restartAgent: (id, opts) => currentApi().restartAgent(id, opts),
   discardDiffFile: (agentId, targetId, filePath) =>
     currentApi().discardDiffFile(agentId, targetId, filePath),
@@ -1498,6 +1742,11 @@ export const api: HarborAPI = {
     currentApi().postIssuesGitHubReview(agentId, payload),
   sendFeedback: (agentId, items, prompt) =>
     currentApi().sendFeedback(agentId, items, prompt),
+  sendPrompt: (agentId, prompt, opts) => currentApi().sendPrompt(agentId, prompt, opts),
+  uploadAttachment: (agentId, file) =>
+    currentApi().uploadAttachment(agentId, file),
+  searchAgentFiles: (agentId, query) =>
+    currentApi().searchAgentFiles(agentId, query),
   getDeployments: (agentId, opts) =>
     currentApi().getDeployments(agentId, opts),
   dispatchDeployment: (agentId, input) =>
@@ -1512,6 +1761,15 @@ export const api: HarborAPI = {
     currentApi().sendDeploymentFailureToAgent(agentId, payload),
   getGlobalStats: (opts) => currentApi().getGlobalStats(opts),
   listSecrets: () => currentApi().listSecrets(),
+  unlockSecrets: (passphrase) => currentApi().unlockSecrets(passphrase),
+  lockSecrets: () => currentApi().lockSecrets(),
+  setSecretsPassphrase: (newPassphrase, currentPassphrase) =>
+    currentApi().setSecretsPassphrase(newPassphrase, currentPassphrase),
+  removeSecretsPassphrase: (currentPassphrase) =>
+    currentApi().removeSecretsPassphrase(currentPassphrase),
+  listSecretApprovals: () => currentApi().listSecretApprovals(),
+  resolveSecretApproval: (id, decision) =>
+    currentApi().resolveSecretApproval(id, decision),
   createSecret: (input) => currentApi().createSecret(input),
   updateSecret: (id, patch) => currentApi().updateSecret(id, patch),
   deleteSecret: (id) => currentApi().deleteSecret(id),
