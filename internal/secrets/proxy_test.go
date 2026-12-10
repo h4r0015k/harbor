@@ -27,14 +27,39 @@ func TestVaultProxyOnlyValidationAndGetBlock(t *testing.T) {
 
 	proxyTrue := true
 	allowTrue := true
-	if _, err := v.Create(model.UpsertSecretInput{
+	noURL, err := v.Create(model.UpsertSecretInput{
 		Key:       "NO_URL_PROXY",
 		Value:     "secret-1234",
 		Env:       "dev",
 		AllowMCP:  &allowTrue,
 		ProxyOnly: &proxyTrue,
-	}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput when ProxyOnly without URL, got %v", err)
+	})
+	if err != nil {
+		t.Fatalf("Create ProxyOnly without URL: %v", err)
+	}
+	if !noURL.ProxyOnly {
+		t.Fatalf("expected ProxyOnly=true without URL")
+	}
+	if _, _, err := v.GetForMCP("NO_URL_PROXY", "agent"); !errors.Is(err, ErrProxyOnly) {
+		t.Fatalf("GetForMCP on NO_URL_PROXY = %v, want ErrProxyOnly", err)
+	}
+
+	mongoEntry, err := v.Create(model.UpsertSecretInput{
+		Key:       "MONGO_PROXY_KEY",
+		Value:     "mongo-pass-123",
+		Env:       "prod",
+		URL:       "mongodb://user@10.0.0.5:27017/?authSource=admin",
+		AllowMCP:  &allowTrue,
+		ProxyOnly: &proxyTrue,
+	})
+	if err != nil {
+		t.Fatalf("Create ProxyOnly with mongodb URL: %v", err)
+	}
+	if !mongoEntry.ProxyOnly {
+		t.Fatalf("expected ProxyOnly=true for mongodb URL")
+	}
+	if _, _, err := v.GetForMCP("MONGO_PROXY_KEY", "agent"); !errors.Is(err, ErrProxyOnly) {
+		t.Fatalf("GetForMCP on MONGO_PROXY_KEY = %v, want ErrProxyOnly", err)
 	}
 
 	created, err := v.Create(model.UpsertSecretInput{
@@ -61,8 +86,8 @@ func TestVaultProxyOnlyValidationAndGetBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Update clear URL: %v", err)
 	}
-	if updated.ProxyOnly {
-		t.Fatalf("expected ProxyOnly auto-cleared when URL removed")
+	if !updated.ProxyOnly {
+		t.Fatalf("expected ProxyOnly preserved when URL removed")
 	}
 }
 

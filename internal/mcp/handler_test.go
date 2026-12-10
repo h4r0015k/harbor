@@ -594,10 +594,14 @@ func TestMCPSecretsTools(t *testing.T) {
 		t.Fatalf("Create disabled secret: %v", err)
 	}
 
-	h := NewHandler(st, events.NewBroker(), nil, nil)
+	broker := events.NewBroker()
+	h := NewHandler(st, broker, nil, nil)
 	h.SetSecretsVault(vault)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp/agents/{id}", h)
+
+	subCh, unsub := broker.Subscribe()
+	defer unsub()
 
 	// List returns metadata + URL without any secret values.
 	listRec := postRPC(t, mux, ag.ID, map[string]any{
@@ -655,6 +659,36 @@ func TestMCPSecretsTools(t *testing.T) {
 	entries := vault.List("dev3")
 	if len(entries) != 1 || entries[0].LastUsedBy != "JUNO-3444" || entries[0].LastUsedAt == "" {
 		t.Fatalf("expected LastUsedBy=JUNO-3444, got %+v", entries)
+	}
+
+	var accessEvent *events.Event
+drainAccess:
+	for {
+		select {
+		case ev := <-subCh:
+			if ev.Type == "secret.accessed" {
+				evCopy := ev
+				accessEvent = &evCopy
+			}
+		default:
+			break drainAccess
+		}
+	}
+	if accessEvent == nil {
+		t.Fatalf("expected secret.accessed event after harbor_get_secret")
+	}
+	payloadBytes, err := json.Marshal(accessEvent.Payload)
+	if err != nil {
+		t.Fatalf("marshal secret.accessed payload: %v", err)
+	}
+	payloadStr := string(payloadBytes)
+	if !strings.Contains(payloadStr, `"key":"DEV3_TEST_PASSWORD"`) ||
+		!strings.Contains(payloadStr, `"agentName":"JUNO-3444"`) ||
+		!strings.Contains(payloadStr, `"tool":"harbor_get_secret"`) {
+		t.Fatalf("unexpected secret.accessed payload: %s", payloadStr)
+	}
+	if strings.Contains(payloadStr, "super-secret-value-123") {
+		t.Fatalf("secret.accessed event leaked plaintext secret: %s", payloadStr)
 	}
 
 	// Disabled secret must be denied cleanly.

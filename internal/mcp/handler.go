@@ -1056,7 +1056,7 @@ func (h *Handler) toolGetSecret(ctx context.Context, agent model.Agent, rawArgs 
 		case errors.Is(err, secrets.ErrVaultLocked):
 			return "Harbor Secrets vault is locked. Ask the user to unlock it in Harbor's Secrets view.", true
 		case errors.Is(err, secrets.ErrProxyOnly):
-			return fmt.Sprintf("%s is restricted to Proxy mode; use harbor_run_with_secrets to make HTTP/HTTPS requests to its configured URL.", meta.Key), true
+			return fmt.Sprintf("%s is restricted to Proxy/script-only mode; use harbor_run_with_secrets instead of harbor_get_secret.", meta.Key), true
 		case errors.Is(err, secrets.ErrMCPDenied):
 			return fmt.Sprintf("MCP access is disabled for %s; enable 'MCP On' in Harbor Secrets to share it.", meta.Key), true
 		case errors.Is(err, secrets.ErrNotFound):
@@ -1069,6 +1069,18 @@ func (h *Handler) toolGetSecret(ctx context.Context, agent model.Agent, rawArgs 
 	if h.broker != nil {
 		h.broker.Publish(events.Event{
 			Type: "secrets.updated",
+		})
+		h.broker.Publish(events.Event{
+			Type:    "secret.accessed",
+			AgentID: agent.ID,
+			Payload: map[string]any{
+				"key":       meta.Key,
+				"env":       meta.Env,
+				"agentId":   agent.ID,
+				"agentName": agent.Name,
+				"tool":      "harbor_get_secret",
+				"at":        time.Now().UTC().Format(time.RFC3339),
+			},
 		})
 	}
 
@@ -1229,7 +1241,7 @@ func (h *Handler) toolRunWithSecrets(ctx context.Context, agent model.Agent, raw
 	var proxyToken string
 	needsProxy := false
 	for _, entry := range entries {
-		if entry.ProxyOnly {
+		if entry.ProxyOnly && secrets.IsValidHTTPURL(entry.URL) {
 			needsProxy = true
 			break
 		}

@@ -294,9 +294,6 @@ func (v *Vault) Create(in model.UpsertSecretInput) (model.SecretEntry, error) {
 	proxyOnly := false
 	rawURL := strings.TrimSpace(in.URL)
 	if in.ProxyOnly != nil && *in.ProxyOnly {
-		if !IsValidHTTPURL(rawURL) {
-			return model.SecretEntry{}, fmt.Errorf("%w: proxy mode requires an http:// or https:// URL", ErrInvalidInput)
-		}
 		proxyOnly = true
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -397,12 +394,7 @@ func (v *Vault) Update(id string, in model.UpdateSecretInput) (model.SecretEntry
 		rec.Entry.RequireApproval = *in.RequireApproval
 	}
 	if in.ProxyOnly != nil {
-		if *in.ProxyOnly && !IsValidHTTPURL(rec.Entry.URL) {
-			return model.SecretEntry{}, fmt.Errorf("%w: proxy mode requires an http:// or https:// URL", ErrInvalidInput)
-		}
 		rec.Entry.ProxyOnly = *in.ProxyOnly
-	} else if rec.Entry.ProxyOnly && !IsValidHTTPURL(rec.Entry.URL) {
-		rec.Entry.ProxyOnly = false
 	}
 	if in.Value != nil {
 		trimmed := strings.TrimSpace(*in.Value)
