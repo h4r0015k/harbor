@@ -13,7 +13,7 @@ export function useDismissible(
     const selector = anchorSelector();
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.target instanceof HTMLElement && e.target.closest(selector)) {
+      if (e.target instanceof Element && e.target.closest(selector)) {
         return;
       }
       onClose();

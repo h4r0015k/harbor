@@ -1,4 +1,5 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import { daemonBaseUrl, IS_HOSTED_BUILD, isMockMode } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
 import type { Agent } from '../types';
@@ -77,15 +78,54 @@ function agentMonogram(name: string): string {
 export function AgentSidebar() {
   const [editingId, setEditingId] = createSignal<string | null>(null);
   const [archivedOpen, setArchivedOpen] = createSignal(false);
+  const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(
+    null,
+  );
+  const [hoveredRail, setHoveredRail] = createSignal<{
+    agentId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  createEffect(() => {
+    if (!sidebarCompact()) {
+      setHoveredRail(null);
+    }
+  });
+
+  const showRailBubble = (agentId: string, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const top = Math.max(
+      56,
+      Math.min(rect.top + rect.height / 2, window.innerHeight - 72),
+    );
+    setHoveredRail({
+      agentId,
+      top,
+      left: rect.right + 10,
+    });
+  };
 
   const startEditing = (agent: Agent, e?: MouseEvent) => {
     e?.stopPropagation();
+    setConfirmDeleteId(null);
     setEditingId(agent.id);
   };
 
   const handleArchive = (e: MouseEvent, agent: Agent) => {
     e.stopPropagation();
+    setConfirmDeleteId(null);
     void archiveAgent(agent.id);
+  };
+
+  const handleDirectDelete = (e: MouseEvent, agent: Agent) => {
+    e.stopPropagation();
+    if (confirmDeleteId() !== agent.id) {
+      setConfirmDeleteId(agent.id);
+      return;
+    }
+    setConfirmDeleteId(null);
+    void deleteAgentPermanently(agent.id);
   };
 
   const currentTheme = () => getThemeDefinition(theme());
@@ -159,7 +199,10 @@ export function AgentSidebar() {
               </button>
             </div>
 
-            <ul class="flex-1 overflow-y-auto py-2 space-y-1.5 flex flex-col items-center">
+            <ul
+              onScroll={() => setHoveredRail(null)}
+              class="flex-1 overflow-y-auto py-2 space-y-1.5 flex flex-col items-center"
+            >
               <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () =>
@@ -167,28 +210,28 @@ export function AgentSidebar() {
                     !overviewOpen() &&
                     !secretsOpen();
                   const meta = () => AGENT_STATUS_META[agent.status];
-                  const stats = () => getAgentStats(agent);
                   const paneNumber = () => getAgentPaneNumber(agent.id);
-                  const tooltip = () => {
-                    const targets = agent.targets
-                      .map((t) => (t.branch ? `${t.name}:${t.branch}` : t.name))
-                      .join(', ');
-                    const detail = agent.statusDetail
-                      ? `\n${agent.statusDetail}`
-                      : '';
-                    return `${agent.name} · ${meta().label}${detail}\n${targets} (+${stats().additions} -${stats().deletions})\nDrag into terminal or Shift+Click to split`;
-                  };
 
                   return (
                     <li>
                       <button
                         type="button"
                         draggable={true}
-                        onDragStart={(e) => startAgentDrag(e, agent.id)}
+                        onMouseEnter={(e) =>
+                          showRailBubble(agent.id, e.currentTarget)
+                        }
+                        onMouseLeave={() => setHoveredRail(null)}
+                        onFocus={(e) =>
+                          showRailBubble(agent.id, e.currentTarget)
+                        }
+                        onBlur={() => setHoveredRail(null)}
+                        onDragStart={(e) => {
+                          setHoveredRail(null);
+                          startAgentDrag(e, agent.id);
+                        }}
                         onDragEnd={() => setDraggingAgentId(null)}
                         aria-label={`${agent.name} (${meta().label})`}
                         aria-current={isSelected() ? 'true' : undefined}
-                        title={tooltip()}
                         onClick={(e) =>
                           e.shiftKey
                             ? openAgentInSplit(agent.id, 'right')
@@ -225,6 +268,82 @@ export function AgentSidebar() {
                 }}
               </For>
             </ul>
+
+            <Show when={hoveredRail()}>
+              {(pos) => {
+                const hoveredAgent = () =>
+                  activeAgents().find((a) => a.id === pos().agentId);
+                return (
+                  <Show when={hoveredAgent()}>
+                    {(agent) => {
+                      const meta = () => AGENT_STATUS_META[agent().status];
+                      const stats = () => getAgentStats(agent());
+                      const targetSummary = () =>
+                        agent()
+                          .targets.map((t) =>
+                            t.branch ? `${t.name}:${t.branch}` : t.name,
+                          )
+                          .join(', ');
+                      return (
+                        <Portal>
+                          <div
+                            role="tooltip"
+                            style={{
+                              top: `${pos().top}px`,
+                              left: `${pos().left}px`,
+                              transform: 'translateY(-50%)',
+                            }}
+                            class="fixed z-50 pointer-events-none select-none"
+                          >
+                            <div class="relative w-64 rounded-xl border border-border-strong/90 bg-surface/95 px-3 py-2.5 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.05)]">
+                              <span class="absolute -left-1.5 top-1/2 -translate-y-1/2 h-2.5 w-2.5 rotate-45 border-l border-b border-border-strong/90 bg-surface" />
+
+                              <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-semibold text-fg truncate">
+                                  {agent().name}
+                                </span>
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-canvas/80 px-1.5 py-0.5 text-[10px] font-medium text-fg-muted shrink-0">
+                                  <span
+                                    class={`h-1.5 w-1.5 rounded-full ${meta().dotClass}`}
+                                  />
+                                  <span>{meta().label}</span>
+                                </span>
+                              </div>
+
+                              <Show when={agent().statusDetail}>
+                                <div class="mt-1 text-[11px] leading-snug text-fg-muted line-clamp-2">
+                                  {agent().statusDetail}
+                                </div>
+                              </Show>
+
+                              <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                <span class="font-mono-code text-fg-subtle truncate">
+                                  {targetSummary() || agent().cwd}
+                                </span>
+                                <span class="font-mono-code tabular-nums shrink-0 space-x-1">
+                                  <span class="text-ok">+{stats().additions}</span>
+                                  <span class="text-danger">-{stats().deletions}</span>
+                                </span>
+                              </div>
+
+                              <div class="mt-2 flex items-center justify-between border-t border-border/60 pt-1.5 text-[10px] text-fg-subtle">
+                                <span>Drag to terminal</span>
+                                <span>
+                                  <kbd class="rounded border border-border bg-canvas/70 px-1 py-px font-mono-code text-[9px] text-fg-muted">
+                                    Shift+Click
+                                  </kbd>{' '}
+                                  split
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </Portal>
+                      );
+                    }}
+                  </Show>
+                );
+              }}
+            </Show>
 
             <div class="shrink-0 border-t border-border py-2 flex flex-col items-center gap-1">
               <button
@@ -366,7 +485,7 @@ export function AgentSidebar() {
                 </div>
               }
             >
-              <ul class="divide-y divide-border border-t border-border/60">
+              <ul class="px-2 pb-2 space-y-1">
               <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () =>
@@ -375,6 +494,8 @@ export function AgentSidebar() {
                     !secretsOpen();
                   const meta = () => AGENT_STATUS_META[agent.status];
                   const stats = () => getAgentStats(agent);
+                  const hasDiffStats = () =>
+                    stats().additions > 0 || stats().deletions > 0;
                   const displayTargets = () => getPrimaryDisplayTargets(agent);
                   const primaryTarget = () => displayTargets()[0];
                   const isMultiTarget = () => displayTargets().length > 1;
@@ -388,6 +509,7 @@ export function AgentSidebar() {
                     );
                   const controlLine = () => agentControlLine(agent);
                   const paneNumber = () => getAgentPaneNumber(agent.id);
+                  const isConfirmDelete = () => confirmDeleteId() === agent.id;
 
                   return (
                     <li
@@ -397,14 +519,19 @@ export function AgentSidebar() {
                         startAgentDrag(e, agent.id);
                       }}
                       onDragEnd={() => setDraggingAgentId(null)}
-                      class={`group relative transition ${
+                      onMouseLeave={() => {
+                        if (confirmDeleteId() === agent.id) {
+                          setConfirmDeleteId(null);
+                        }
+                      }}
+                      class={`group relative rounded-lg transition-colors ${
                         isSelected()
-                          ? 'bg-surface-2'
-                          : 'hover:bg-surface-2/60'
+                          ? 'bg-surface-2/95 ring-1 ring-inset ring-border-strong/70'
+                          : 'hover:bg-surface-2/55'
                       }`}
                     >
                       <Show when={isSelected()}>
-                        <div class="absolute inset-y-0 left-0 w-[2px] bg-accent" />
+                        <div class="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent" />
                       </Show>
 
                       <Show
@@ -419,18 +546,17 @@ export function AgentSidebar() {
                                 : selectAgent(agent.id)
                             }
                             onDblClick={(e) => startEditing(agent, e)}
-                            title="Click to focus · Drag to terminal or Shift+Click to split"
-                            class="block w-full px-3 py-2.5 text-left transition cursor-pointer"
+                            class="block w-full rounded-lg px-2.5 py-2 text-left transition cursor-pointer"
                           >
                             {/* Row 1: status dot + name + pane/time */}
                             <div class="flex items-center justify-between gap-2">
-                              <div class="flex items-center gap-2 min-w-0 flex-1 pr-10">
+                              <div class="flex items-center gap-2 min-w-0 flex-1 pr-1">
                                 <span
                                   title={meta().label}
-                                  class={`h-1.5 w-1.5 shrink-0 rounded-full ${meta().dotClass}`}
+                                  class={`h-2 w-2 shrink-0 rounded-full ${meta().dotClass}`}
                                 />
                                 <span
-                                  class={`truncate text-sm font-medium ${
+                                  class={`truncate text-[13px] font-medium leading-tight ${
                                     isSelected() ? 'text-fg' : 'text-fg-muted group-hover:text-fg'
                                   }`}
                                 >
@@ -438,22 +564,28 @@ export function AgentSidebar() {
                                 </span>
                               </div>
 
-                              <div class="flex items-center gap-1 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
+                              <div
+                                class={`flex items-center gap-1 shrink-0 transition-opacity ${
+                                  isConfirmDelete()
+                                    ? 'opacity-0'
+                                    : 'group-hover:opacity-0 group-focus-within:opacity-0'
+                                }`}
+                              >
                                 <Show when={paneNumber()}>
                                   {(num) => (
-                                    <span class="rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-subtle">
+                                    <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[10px] text-fg-subtle">
                                       {num()}
                                     </span>
                                   )}
                                 </Show>
-                                <span class="text-2xs text-fg-subtle">
+                                <span class="text-[10px] text-fg-subtle/80 tabular-nums">
                                   {agent.updatedAt}
                                 </span>
                               </div>
                             </div>
 
                             {/* Row 2: target scope(s) + PRs + diff stats */}
-                            <div class="mt-1 flex items-center justify-between gap-2 pl-3.5 text-xs">
+                            <div class="mt-1 flex items-center justify-between gap-2 pl-4 text-[11px]">
                               <div class="flex items-center gap-1.5 min-w-0">
                                 <Show
                                   when={isMultiTarget()}
@@ -477,7 +609,7 @@ export function AgentSidebar() {
                                   >
                                     {targetSummary()}
                                   </span>
-                                  <span class="shrink-0 rounded border border-border bg-canvas px-1 text-2xs text-fg-subtle tabular-nums">
+                                  <span class="shrink-0 rounded-md border border-border bg-canvas/80 px-1.5 py-px text-[10px] text-fg-subtle tabular-nums">
                                     {displayTargets().length}
                                   </span>
                                 </Show>
@@ -486,7 +618,7 @@ export function AgentSidebar() {
                                   {(pt) => (
                                     <span
                                       title={`Editing directly on ${pt().branch}`}
-                                      class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-2xs text-warn"
+                                      class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[10px] text-warn"
                                     >
                                       {pt().branch}
                                     </span>
@@ -495,42 +627,49 @@ export function AgentSidebar() {
 
                                 <For each={stats().prNumbers}>
                                   {(prNum) => (
-                                    <span class="shrink-0 font-mono-code text-2xs text-fg-subtle">
+                                    <span class="shrink-0 font-mono-code text-[10px] text-fg-subtle">
                                       #{prNum}
                                     </span>
                                   )}
                                 </For>
                               </div>
 
-                              <div class="flex items-center gap-1 shrink-0 font-mono-code tabular-nums text-xs">
-                                <span class="text-ok">
-                                  +{stats().additions}
-                                </span>
-                                <span class="text-danger">
-                                  -{stats().deletions}
-                                </span>
-                              </div>
+                              <Show when={hasDiffStats()}>
+                                <div class="flex items-center gap-1 shrink-0 font-mono-code tabular-nums text-[11px]">
+                                  <span class="text-ok">
+                                    +{stats().additions}
+                                  </span>
+                                  <span class="text-danger">
+                                    -{stats().deletions}
+                                  </span>
+                                </div>
+                              </Show>
                             </div>
 
                             {/* Row 3: high-signal control summary */}
                             <Show when={controlLine()}>
                               {(line) => (
-                                <p
-                                  class={`mt-1 pl-3.5 truncate text-xs ${
-                                    line().warn ? 'text-warn' : 'text-fg-subtle'
-                                  }`}
+                                <Show
+                                  when={line().warn}
+                                  fallback={
+                                    <p class="mt-1 pl-4 truncate text-[11px] text-fg-subtle">
+                                      {line().text}
+                                    </p>
+                                  }
                                 >
-                                  {line().text}
-                                </p>
+                                  <div class="mt-1.5 ml-4 inline-flex max-w-[calc(100%-1rem)] items-center rounded-md border border-warn-border/40 bg-warn-bg/60 px-1.5 py-0.5 text-[11px] font-medium text-warn">
+                                    <span class="truncate">{line().text}</span>
+                                  </div>
+                                </Show>
                               )}
                             </Show>
                           </button>
                         }
                       >
-                        <div class="px-3 py-2.5">
+                        <div class="px-2.5 py-2">
                           <div class="flex items-center gap-2">
                             <span
-                              class={`h-1.5 w-1.5 shrink-0 rounded-full ${meta().dotClass}`}
+                              class={`h-2 w-2 shrink-0 rounded-full ${meta().dotClass}`}
                             />
                             <InlineRenameInput
                               initialValue={agent.name}
@@ -544,9 +683,15 @@ export function AgentSidebar() {
                         </div>
                       </Show>
 
-                      {/* Sibling actions (avoids invalid nested interactive elements) */}
+                      {/* Floating Row Actions Pill */}
                       <Show when={editingId() !== agent.id}>
-                        <div class="absolute right-2 top-2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                        <div
+                          class={`absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md border border-border-strong/80 bg-surface/95 p-0.5 shadow-md backdrop-blur-sm transition-opacity ${
+                            isConfirmDelete()
+                              ? 'opacity-100'
+                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                          }`}
+                        >
                           <Show
                             when={
                               activeAgents().length > 1 &&
@@ -557,9 +702,10 @@ export function AgentSidebar() {
                             <button
                               type="button"
                               aria-label={`Open ${agent.name} in split pane`}
-                              title="Open in split pane (or drag to terminal / Shift+Click)"
+                              title="Open in split pane (or Shift+Click)"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                setConfirmDeleteId(null);
                                 openAgentInSplit(agent.id, 'right');
                               }}
                               class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
@@ -570,7 +716,7 @@ export function AgentSidebar() {
                           <button
                             type="button"
                             aria-label={`Rename ${agent.name}`}
-                            title="Rename agent (or double-click row)"
+                            title="Rename session (or double-click row)"
                             onClick={(e) => startEditing(agent, e)}
                             class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
                           >
@@ -579,12 +725,40 @@ export function AgentSidebar() {
                           <button
                             type="button"
                             aria-label={`Archive ${agent.name}`}
-                            title="Archive agent & clean up session"
+                            title="Archive session"
                             onClick={(e) => handleArchive(e, agent)}
-                            class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-danger focus-visible:opacity-100 transition cursor-pointer"
+                            class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
                           >
                             <IconX class="h-3 w-3" />
                           </button>
+                          <Show
+                            when={isConfirmDelete()}
+                            fallback={
+                              <button
+                                type="button"
+                                aria-label={`Delete ${agent.name} permanently`}
+                                title="Delete session permanently"
+                                onClick={(e) => handleDirectDelete(e, agent)}
+                                class="rounded p-1 text-fg-subtle hover:bg-danger-bg hover:text-danger focus-visible:opacity-100 transition cursor-pointer"
+                              >
+                                <IconTrash class="h-3 w-3" />
+                              </button>
+                            }
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Confirm delete ${agent.name}`}
+                              onClick={(e) => handleDirectDelete(e, agent)}
+                              onBlur={() =>
+                                setConfirmDeleteId((cur) =>
+                                  cur === agent.id ? null : cur,
+                                )
+                              }
+                              class="rounded border border-danger-border bg-danger-bg px-1.5 py-0.5 text-[10px] font-semibold text-danger hover:opacity-90 transition cursor-pointer"
+                            >
+                              Delete?
+                            </button>
+                          </Show>
                         </div>
                       </Show>
                     </li>
@@ -595,12 +769,12 @@ export function AgentSidebar() {
           </Show>
 
           <Show when={archivedAgents().length > 0}>
-            <div class="border-t border-border bg-canvas/40">
+            <div class="border-t border-border/70 bg-canvas/35">
               <button
                 type="button"
                 aria-expanded={archivedOpen()}
                 onClick={() => setArchivedOpen((v) => !v)}
-                class="flex w-full items-center justify-between px-3 py-2 text-2xs font-semibold uppercase tracking-wider text-fg-subtle hover:text-fg-muted transition cursor-pointer"
+                class="flex w-full items-center justify-between px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle hover:text-fg-muted transition cursor-pointer"
               >
                 <span class="inline-flex items-center gap-1">
                   <Show
@@ -613,15 +787,15 @@ export function AgentSidebar() {
                 </span>
               </button>
               <Show when={archivedOpen()}>
-                <ul class="divide-y divide-border/70 border-t border-border/70">
+                <ul class="px-2 pb-2 space-y-1">
                   <For each={archivedAgents()}>
                     {(arch) => (
-                      <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs text-fg-muted hover:bg-surface-2/40">
+                      <li class="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-fg-muted hover:bg-surface-2/50 transition-colors">
                         <div class="min-w-0 flex-1">
                           <div class="truncate font-medium text-fg-muted">
                             {arch.name}
                           </div>
-                          <div class="truncate font-mono-code text-2xs text-fg-subtle">
+                          <div class="truncate font-mono-code text-[10px] text-fg-subtle">
                             {arch.cwd}
                           </div>
                         </div>
@@ -630,7 +804,7 @@ export function AgentSidebar() {
                             type="button"
                             onClick={() => void restoreAgent(arch.id)}
                             title="Restore session"
-                            class="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+                            class="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-1.5 py-0.5 text-[10px] text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
                           >
                             <IconRotate class="h-2.5 w-2.5" />
                             <span>Restore</span>
@@ -640,7 +814,7 @@ export function AgentSidebar() {
                             aria-label={`Delete ${arch.name} permanently`}
                             title="Delete permanently"
                             onClick={() => void deleteAgentPermanently(arch.id)}
-                            class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-danger transition cursor-pointer"
+                            class="rounded-md p-1 text-fg-subtle hover:bg-danger-bg hover:text-danger transition cursor-pointer"
                           >
                             <IconTrash class="h-3 w-3" />
                           </button>
