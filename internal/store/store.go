@@ -272,6 +272,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 	}
 
 	name := strings.TrimSpace(in.Name)
+	nameSource := model.AgentNameSourceManual
 	if name == "" {
 		if cwdRaw == "" {
 			return model.Agent{}, fmt.Errorf("%w: agent name is required", ErrInvalidInput)
@@ -282,6 +283,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 			base = "session"
 		}
 		name = base
+		nameSource = model.AgentNameSourceDefault
 	}
 
 	slug := slugify(name, "agent")
@@ -338,6 +340,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 	agent := model.Agent{
 		ID:             fmt.Sprintf("agent-%s-%s", slug, shortRand()),
 		Name:           name,
+		NameSource:     nameSource,
 		Cwd:            cwd,
 		Command:        strings.TrimSpace(in.Command),
 		Model:          strings.TrimSpace(in.Model),
@@ -389,6 +392,7 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 			return model.Agent{}, fmt.Errorf("%w: agent name cannot be empty", ErrInvalidInput)
 		}
 		agent.Name = trimmed
+		agent.NameSource = model.AgentNameSourceManual
 	}
 	if in.Model != nil {
 		agent.Model = strings.TrimSpace(*in.Model)
@@ -425,6 +429,7 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		agent.ClaudeSessionID = strings.TrimSpace(*in.ClaudeSessionID)
 	}
 	if agent.Name == prev.Name &&
+		agent.NameSource == prev.NameSource &&
 		agent.Model == prev.Model &&
 		agent.Archived == prev.Archived &&
 		agent.ContextPercent == prev.ContextPercent &&
@@ -441,6 +446,89 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		return model.Agent{}, err
 	}
 	return cloneAgent(agent), nil
+}
+
+const maxAutoSessionNameRunes = 48
+
+func sanitizeAutoSessionName(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	collapsed := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(collapsed)
+	if len(runes) > maxAutoSessionNameRunes {
+		collapsed = strings.TrimSpace(string(runes[:maxAutoSessionNameRunes]))
+	}
+	return collapsed
+}
+
+func isDefaultAgentName(name, cwd string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || strings.EqualFold(trimmed, "session") {
+		return true
+	}
+	if strings.TrimSpace(cwd) == "" {
+		return false
+	}
+	base := filepath.Base(filepath.Clean(model.ExpandHome(cwd)))
+	return base != "" && base != "." && base != string(filepath.Separator) && strings.EqualFold(trimmed, base)
+}
+
+// NeedsAutoTitle reports whether the session still has an unlocked default title eligible for auto-naming.
+func NeedsAutoTitle(agent model.Agent) bool {
+	return agent.NameSource == model.AgentNameSourceDefault ||
+		(agent.NameSource == "" && isDefaultAgentName(agent.Name, agent.Cwd))
+}
+
+// AutoRenameAgent renames an agent session only when its title was not manually set by the user.
+func (s *Store) AutoRenameAgent(id, rawName string) (model.Agent, bool, error) {
+	cleanName := sanitizeAutoSessionName(rawName)
+	if cleanName == "" {
+		return model.Agent{}, false, fmt.Errorf("%w: session name cannot be empty", ErrInvalidInput)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(id)
+	if idx == -1 {
+		return model.Agent{}, false, ErrNotFound
+	}
+
+	agent := s.snap.Agents[idx]
+	eligible := agent.NameSource == model.AgentNameSourceDefault ||
+		agent.NameSource == model.AgentNameSourceAuto ||
+		(agent.NameSource == "" && isDefaultAgentName(agent.Name, agent.Cwd))
+	if !eligible {
+		return cloneAgent(agent), false, nil
+	}
+
+	if agent.Name == cleanName {
+		if agent.NameSource != model.AgentNameSourceAuto {
+			agent.NameSource = model.AgentNameSourceAuto
+			s.snap.Agents[idx] = agent
+			if err := s.saveLocked(); err != nil {
+				return model.Agent{}, false, err
+			}
+		}
+		return cloneAgent(agent), false, nil
+	}
+
+	agent.Name = cleanName
+	agent.NameSource = model.AgentNameSourceAuto
+	agent.UpdatedAt = "just now"
+	s.snap.Agents[idx] = agent
+
+	if err := s.saveLocked(); err != nil {
+		return model.Agent{}, false, err
+	}
+	return cloneAgent(agent), true, nil
 }
 
 func (s *Store) DeleteAgent(id string) error {
@@ -506,7 +594,15 @@ func (s *Store) RemoveTarget(agentID, targetID string) error {
 		return ErrNotFound
 	}
 
+	cleanPath := filepath.Clean(model.ExpandHome(targets[tIdx].Path))
 	s.snap.Agents[idx].Targets = slices.Delete(targets, tIdx, tIdx+1)
+	if cleanPath != "" && cleanPath != "." && s.snap.Agents[idx].TouchedRepos != nil {
+		for k := range s.snap.Agents[idx].TouchedRepos {
+			if filepath.Clean(model.ExpandHome(k)) == cleanPath {
+				delete(s.snap.Agents[idx].TouchedRepos, k)
+			}
+		}
+	}
 	s.snap.Agents[idx].UpdatedAt = "just now"
 
 	return s.saveLocked()
@@ -1194,9 +1290,11 @@ func (s *Store) UpsertIssuesScoped(agentID string, incoming []model.ReviewIssue,
 
 	if !replaceAll {
 		for _, entry := range prevList {
-			if entry.status == model.IssueStatusDismissed &&
-				!matchedPrevIDs[entry.id] &&
-				strings.EqualFold(strings.TrimSpace(entry.resolution), "dismissed by user") {
+			if matchedPrevIDs[entry.id] {
+				continue
+			}
+			if len(incoming) > 0 || (entry.status == model.IssueStatusDismissed &&
+				strings.EqualFold(strings.TrimSpace(entry.resolution), "dismissed by user")) {
 				kept = append(kept, entry.raw)
 			}
 		}

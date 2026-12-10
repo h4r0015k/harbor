@@ -75,6 +75,7 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateDeployCache(id)
 	s.invalidatePRCache(id)
+	cleanupAgentAttachments(id)
 	s.bashMu.Lock()
 	delete(s.bashSnaps, id)
 	s.bashMu.Unlock()
@@ -145,6 +146,7 @@ func (s *Server) handleAddTarget(w http.ResponseWriter, r *http.Request) {
 
 	if agent, ok := s.store.GetAgent(id); ok {
 		s.invalidatePRCache(id)
+		s.invalidateDeployCache(id)
 		if s.watcher != nil {
 			s.watcher.SyncAgent(agent)
 		}
@@ -168,6 +170,7 @@ func (s *Server) handleRemoveTarget(w http.ResponseWriter, r *http.Request) {
 
 	if agent, ok := s.store.GetAgent(id); ok {
 		s.invalidatePRCache(id)
+		s.invalidateDeployCache(id)
 		if s.watcher != nil {
 			s.watcher.SyncAgent(agent)
 		}

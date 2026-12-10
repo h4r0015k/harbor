@@ -1063,7 +1063,7 @@ func formatPlanExecutionReminder(plan model.AgentPlan) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"HARBOR EXECUTION REMINDER: Plan v%d (%s) is now executing. Call mcp__harbor__harbor_update_plan_step (via ToolSearch with query \"select:mcp__harbor__harbor_update_plan_step\" if deferred) with stepId and status (\"in_progress\", \"done\", or \"skipped\") as you progress. Remaining steps: %s.",
+		"HARBOR PLAN EXEC: Plan v%d (%s) is executing — update progress via mcp__harbor__harbor_update_plan_step. Remaining: %s.",
 		plan.Version,
 		plan.Title,
 		strings.Join(remaining, "; "),
@@ -1090,6 +1090,18 @@ func promptRequestsReview(prompt string) bool {
 		return true
 	}
 	return false
+}
+
+func promptHasTopicForTitle(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	switch strings.ToLower(trimmed) {
+	case "y", "n", "yes", "no", "ok", "okay", "continue", "proceed", "go ahead", "approve", "approved", "fetch it", "do it":
+		return false
+	}
+	return len(trimmed) >= 8 || len(strings.Fields(trimmed)) >= 3
 }
 
 func readTranscriptContextUsage(path string) (tokens int, percent int, ok bool) {
@@ -1186,7 +1198,7 @@ func formatPreCompactReminder(plan *model.AgentPlan, issues []model.ReviewIssue)
 	if len(parts) == 0 {
 		return ""
 	}
-	return "HARBOR STATE PRESERVED ACROSS COMPACTION: " + strings.Join(parts, ". ")
+	return "HARBOR STATE: " + strings.Join(parts, ". ")
 }
 
 func isReadOnlyBashCommand(raw string) bool {
@@ -1494,32 +1506,36 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
-		case eventName == "UserPromptSubmit" && promptRequestsReview(in.Prompt):
-			log.Printf("hook agent=%s event=UserPromptSubmit injectedReviewHint=true", id)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"hookSpecificOutput": map[string]any{
-					"hookEventName":     "UserPromptSubmit",
-					"additionalContext": `HARBOR REVIEW REMINDER: The user is asking for a review. Before finishing your reply, load mcp__harbor__harbor_raise_issues (via ToolSearch with query "select:mcp__harbor__harbor_raise_issues" if deferred) and publish your findings ranked critical | high | medium | low. If reviewing a GitHub PR, set top-level pr: { repo, number, url, headSha } and repo-relative filePath + exact diff lineNumber (plus optional endLine and concise prComment) on each issue so Harbor can post them inline to GitHub. When previously raised findings are fixed or deferred/ignored/accepted, mark them fixed or dismissed with mcp__harbor__harbor_update_issue. Keep your terminal reply brief pointing to Harbor's Issues tab.`,
-				},
-			})
-			return
-		case eventName == "UserPromptSubmit" && promptRequestsPlan(in.Prompt):
-			log.Printf("hook agent=%s event=UserPromptSubmit injectedPlanHint=true", id)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"hookSpecificOutput": map[string]any{
-					"hookEventName":     "UserPromptSubmit",
-					"additionalContext": `HARBOR PLAN MODE REMINDER: The user is asking for a plan. Before finishing your reply, load mcp__harbor__harbor_submit_plan (via ToolSearch with query "select:mcp__harbor__harbor_submit_plan" if deferred) and call it with concise, easy-to-scan pointer steps (short title, 1-2 sentence summary, crisp 1-sentence step details with file refs, open questions, and key risks). Then keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing the full plan in the terminal.`,
-				},
-			})
-			return
-		case eventName == "UserPromptSubmit" && planExecReminder != "":
-			log.Printf("hook agent=%s event=UserPromptSubmit injectedPlanExecHint=true", id)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"hookSpecificOutput": map[string]any{
-					"hookEventName":     "UserPromptSubmit",
-					"additionalContext": planExecReminder,
-				},
-			})
+		case eventName == "UserPromptSubmit":
+			var hints []string
+			switch {
+			case promptRequestsReview(in.Prompt):
+				log.Printf("hook agent=%s event=UserPromptSubmit injectedReviewHint=true", id)
+				hints = append(hints, `HARBOR REVIEW: Publish findings via mcp__harbor__harbor_raise_issues (with pr metadata for PRs), resolve old ones via harbor_update_issue, and keep terminal reply brief.`)
+			case promptRequestsPlan(in.Prompt):
+				log.Printf("hook agent=%s event=UserPromptSubmit injectedPlanHint=true", id)
+				hints = append(hints, `HARBOR PLAN: Publish concise pointer steps via mcp__harbor__harbor_submit_plan and reply in 1-2 lines pointing to the Plan tab.`)
+			case planExecReminder != "":
+				log.Printf("hook agent=%s event=UserPromptSubmit injectedPlanExecHint=true", id)
+				hints = append(hints, planExecReminder)
+			}
+			if store.NeedsAutoTitle(agent) && promptHasTopicForTitle(in.Prompt) {
+				log.Printf("hook agent=%s event=UserPromptSubmit injectedTitleHint=true", id)
+				hints = append(hints, fmt.Sprintf(
+					`HARBOR TITLE: Session still uses default name %q. Load and call mcp__harbor__harbor_rename_session with a concise 2-4 word title or ticket ID for this task.`,
+					agent.Name,
+				))
+			}
+			if len(hints) > 0 {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"hookSpecificOutput": map[string]any{
+						"hookEventName":     "UserPromptSubmit",
+						"additionalContext": strings.Join(hints, "\n"),
+					},
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		case eventName == "PostToolUse" && exitedPlanMode:
 			if plan, err := s.store.GetPlan(id); err == nil && plan != nil {

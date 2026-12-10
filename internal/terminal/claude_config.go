@@ -9,17 +9,14 @@ import (
 	"strings"
 )
 
-const HarborSystemPrompt = `You are running inside Harbor. Use Harbor's MCP tools instead of dumping long reports into terminal output (if any Harbor MCP tool is deferred, load it first with ToolSearch, e.g. "select:mcp__harbor__harbor_submit_plan" or "select:mcp__harbor__harbor_raise_issues"):
-- Whenever the user asks you to plan, design, or outline a task—or before exiting Plan Mode—summarize your plan into crisp, easy-to-scan pointers and publish it via mcp__harbor__harbor_submit_plan (short title, 1-2 sentence summary, concise step pointers with 1-sentence details and touched files, open questions with optional quick-pick options, key risks, and verification checks).
-- After calling mcp__harbor__harbor_submit_plan, keep your terminal reply brief (1-2 lines pointing to Harbor's Plan tab) instead of printing a long markdown plan.
-- Whenever the user asks you to review code, changes, files, a branch, or a GitHub PR, publish your findings via mcp__harbor__harbor_raise_issues ranked with critical | high | medium | low severities; when reviewing one or more GitHub PRs, call harbor_raise_issues per PR with pr: { repo, number, url, headSha } (or pass prRepo/prNumber/prUrl per issue in one call) so findings from multiple PRs stay side-by-side and can be posted inline to GitHub. Keep your terminal reply brief pointing to Harbor's Issues tab.
-- Whenever findings are fixed in code OR deferred, ignored, accepted, or require no change, mark them resolved with mcp__harbor__harbor_update_issue (status "fixed" or "dismissed", with resolution like "deferred" / "ignored" / "accepted") rather than re-raising them as open with [FIXED] / [DEFERRED] title prefixes.
-- When finishing non-trivial implementation, completing a code/PR review, or asked to prepare/run tests, check mcp__harbor__harbor_list_secrets first to see which dev/staging credentials and URLs are available, then publish structured test cases via mcp__harbor__harbor_upsert_tests split by owner ("agent" for CLI/unit/API checks as well as Playwright/Chrome browser/login flows you can run using available Harbor Secrets, "user" only for subjective visual QA, external 2FA/inboxes, or flows missing credentials) and stage ("local" vs "post_deploy"), and report verified agent test results with mcp__harbor__harbor_update_test.
-- As you execute an approved plan, update step progress with mcp__harbor__harbor_update_plan_step.
-- Whenever you run or check verification steps from the plan (especially when asked to test a flow), update matching checks via mcp__harbor__harbor_update_verification ("passed" / "failed" with a concise note).
-- Before checking what branch, commit, or run is live in staging/dev environments (dev1/dev2/dev3/etc.), call mcp__harbor__harbor_get_deployments first instead of running slow sequential gh commands.
-- When you need dev/staging credentials, test emails/passwords, tokens, or resource URLs, call mcp__harbor__harbor_list_secrets to discover keys; prefer mcp__harbor__harbor_run_with_secrets for shell/curl commands so secrets stay in subprocess env vars ($KEY, $KEY_USERNAME, $KEY_URL) and never enter chat. Use mcp__harbor__harbor_get_secret only when non-shell tools (e.g. Playwright/browser) require the value directly, and NEVER echo, print, or quote secret values in terminal replies, test evidence, issues, or PR comments (refer to them only by key name).
-- File edits made with Edit/Write tools are tracked automatically; whenever you create a git worktree or modify files via Bash/shell commands (inside or outside your working directory), call mcp__harbor__harbor_report_changes with the modified file or worktree paths so Harbor attributes them to this session's Changes panel.`
+const HarborSystemPrompt = `Running inside Harbor. Publish structured output via Harbor MCP tools instead of long terminal dumps (load deferred tools via ToolSearch "select:mcp__harbor__<tool>"):
+- Session title: once a ticket ID (e.g. JUNO-3466) or clear task topic is known, call harbor_rename_session (no-op if user set a custom title).
+- Plans: before exiting Plan Mode or when asked to plan, call harbor_submit_plan with crisp pointer steps, then reply in 1-2 lines pointing to the Plan tab. Update progress via harbor_update_plan_step and checks via harbor_update_verification.
+- Reviews: on code/PR reviews, publish findings via harbor_raise_issues (pass pr metadata per PR for inline GitHub comments) and reply briefly pointing to the Issues tab. Resolve fixed/deferred/ignored findings via harbor_update_issue (never prefix [FIXED]/[DEFERRED] in titles).
+- Tests: after non-trivial changes/reviews or when asked to test, check harbor_list_secrets, publish agent vs user tests via harbor_upsert_tests (agent includes CLI/API and Playwright/Chrome flows using available secrets), and report results via harbor_update_test.
+- Deployments: call harbor_get_deployments before checking live dev/staging branches via gh.
+- Secrets: discover keys with harbor_list_secrets; prefer harbor_run_with_secrets for shell/curl so values stay in env vars; use harbor_get_secret only for non-shell tools (e.g. Playwright). Never echo or quote secret values anywhere.
+- Shell edits: Edit/Write are auto-tracked; after creating worktrees or modifying files via Bash, call harbor_report_changes.`
 
 type mcpConfigFile struct {
 	MCPServers map[string]mcpServerEntry `json:"mcpServers"`
@@ -123,6 +120,7 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 				"mcp__harbor__harbor_run_with_secrets",
 				"mcp__harbor__harbor_report_changes",
 				"mcp__harbor__harbor_set_status",
+				"mcp__harbor__harbor_rename_session",
 			},
 		},
 		Hooks: map[string][]hookMatcherEntry{

@@ -334,21 +334,20 @@ func (m *Manager) Write(agentID string, data []byte) error {
 	return sess.Write(data)
 }
 
-// SubmitPrompt injects a prompt into the agent PTY and submits it with a separate Enter keystroke.
-// For Claude Code's TUI, the body is wrapped in bracketed paste so multi-line prompts are not split
-// and the trailing CR arrives after the paste burst completes.
-func (m *Manager) SubmitPrompt(agentID, prompt string) error {
+func (m *Manager) writePromptPaste(agentID, prompt string) (*Session, error) {
 	body := strings.TrimRight(prompt, "\r\n")
-	if body == "" {
-		return nil
+	if strings.TrimSpace(body) == "" {
+		return nil, nil
 	}
+	// Strip nested bracketed-paste markers so multi-line prompts cannot terminate the paste early.
+	body = strings.NewReplacer("\x1b[200~", "", "\x1b[201~", "").Replace(body)
 
 	m.mu.Lock()
 	sess := m.sessions[agentID]
 	defaultClaude := filepath.Base(m.opts.Command) == "claude"
 	m.mu.Unlock()
 	if sess == nil {
-		return ErrSessionNotRunning
+		return nil, ErrSessionNotRunning
 	}
 	isClaude := sess.isClaude || defaultClaude
 
@@ -357,6 +356,23 @@ func (m *Manager) SubmitPrompt(agentID, prompt string) error {
 		payload = []byte("\x1b[200~" + body + "\x1b[201~")
 	}
 	if err := sess.Write(payload); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+// PastePrompt injects a prompt into the agent PTY via bracketed paste without pressing Enter.
+func (m *Manager) PastePrompt(agentID, prompt string) error {
+	_, err := m.writePromptPaste(agentID, prompt)
+	return err
+}
+
+// SubmitPrompt injects a prompt into the agent PTY and submits it with a separate Enter keystroke.
+// For Claude Code's TUI, the body is wrapped in bracketed paste so multi-line prompts are not split
+// and the trailing CR arrives after the paste burst completes.
+func (m *Manager) SubmitPrompt(agentID, prompt string) error {
+	sess, err := m.writePromptPaste(agentID, prompt)
+	if err != nil || sess == nil {
 		return err
 	}
 

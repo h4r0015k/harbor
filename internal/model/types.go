@@ -70,9 +70,16 @@ type SessionRepoTouch struct {
 	AllFiles bool     `json:"allFiles,omitempty"`
 }
 
+const (
+	AgentNameSourceDefault = "default"
+	AgentNameSourceAuto    = "auto"
+	AgentNameSourceManual  = "manual"
+)
+
 type Agent struct {
 	ID              string                      `json:"id"`
 	Name            string                      `json:"name"`
+	NameSource      string                      `json:"nameSource,omitempty"`
 	Cwd             string                      `json:"cwd"`
 	Command         string                      `json:"command,omitempty"`
 	Model           string                      `json:"model,omitempty"`
@@ -1102,35 +1109,51 @@ type GlobalStats struct {
 }
 
 type SecretEntry struct {
-	ID          string `json:"id"`
-	Key         string `json:"key"`
-	Env         string `json:"env"`
-	URL         string `json:"url,omitempty"`
-	Username    string `json:"username,omitempty"`
-	Description string `json:"description,omitempty"`
-	AllowMCP    bool   `json:"allowMcp"`
-	HasValue    bool   `json:"hasValue"`
-	UpdatedAt   string `json:"updatedAt"`
-	LastUsedAt  string `json:"lastUsedAt,omitempty"`
-	LastUsedBy  string `json:"lastUsedBy,omitempty"`
+	ID              string `json:"id"`
+	Key             string `json:"key"`
+	Env             string `json:"env"`
+	URL             string `json:"url,omitempty"`
+	Username        string `json:"username,omitempty"`
+	Description     string `json:"description,omitempty"`
+	AllowMCP        bool   `json:"allowMcp"`
+	RequireApproval bool   `json:"requireApproval,omitempty"`
+	ProxyOnly       bool   `json:"proxyOnly,omitempty"`
+	HasValue        bool   `json:"hasValue"`
+	UpdatedAt       string `json:"updatedAt"`
+	LastUsedAt      string `json:"lastUsedAt,omitempty"`
+	LastUsedBy      string `json:"lastUsedBy,omitempty"`
 }
 
 type UpsertSecretInput struct {
-	Key         string `json:"key"`
-	Value       string `json:"value,omitempty"`
-	Env         string `json:"env"`
-	URL         string `json:"url,omitempty"`
-	Username    string `json:"username,omitempty"`
-	Description string `json:"description,omitempty"`
-	AllowMCP    *bool  `json:"allowMcp,omitempty"`
+	Key             string `json:"key"`
+	Value           string `json:"value,omitempty"`
+	Env             string `json:"env"`
+	URL             string `json:"url,omitempty"`
+	Username        string `json:"username,omitempty"`
+	Description     string `json:"description,omitempty"`
+	AllowMCP        *bool  `json:"allowMcp,omitempty"`
+	RequireApproval *bool  `json:"requireApproval,omitempty"`
+	ProxyOnly       *bool  `json:"proxyOnly,omitempty"`
 }
 
 type UpdateSecretInput struct {
-	Key         *string `json:"key,omitempty"`
-	Value       *string `json:"value,omitempty"`
-	Env         *string `json:"env,omitempty"`
-	URL         *string `json:"url,omitempty"`
-	Username    *string `json:"username,omitempty"`
-	Description *string `json:"description,omitempty"`
-	AllowMCP    *bool   `json:"allowMcp,omitempty"`
+	Key             *string `json:"key,omitempty"`
+	Value           *string `json:"value,omitempty"`
+	Env             *string `json:"env,omitempty"`
+	URL             *string `json:"url,omitempty"`
+	Username        *string `json:"username,omitempty"`
+	Description     *string `json:"description,omitempty"`
+	AllowMCP        *bool   `json:"allowMcp,omitempty"`
+	RequireApproval *bool   `json:"requireApproval,omitempty"`
+	ProxyOnly       *bool   `json:"proxyOnly,omitempty"`
+}
+
+type SecretApprovalRequest struct {
+	ID         string   `json:"id"`
+	AgentID    string   `json:"agentId"`
+	AgentName  string   `json:"agentName"`
+	Tool       string   `json:"tool"`
+	SecretKeys []string `json:"secretKeys"`
+	Command    string   `json:"command,omitempty"`
+	CreatedAt  string   `json:"createdAt"`
 }
