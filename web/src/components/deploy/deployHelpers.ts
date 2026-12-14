@@ -1,4 +1,18 @@
-import type { DeploymentRun, DeploymentState } from '../../types';
+import type {
+  DeploymentRun,
+  DeploymentState,
+  RepoDeployments,
+  WorkflowOption,
+} from '../../types';
+
+export interface MultiRepoDispatchPlan {
+  repoObj: RepoDeployments;
+  wf: WorkflowOption | undefined;
+  mode: 'workflow' | 'deployment';
+  twoStage: boolean;
+  strategy: 'build_only' | 'build_and_deploy' | undefined;
+  inputs: Record<string, string> | undefined;
+}
 
 export const STATE_DOT: Record<
   DeploymentState,
