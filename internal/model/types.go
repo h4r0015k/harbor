@@ -1118,6 +1118,7 @@ type SecretEntry struct {
 	AllowMCP        bool   `json:"allowMcp"`
 	RequireApproval bool   `json:"requireApproval,omitempty"`
 	ProxyOnly       bool   `json:"proxyOnly,omitempty"`
+	ValueKind       string `json:"valueKind,omitempty"`
 	HasValue        bool   `json:"hasValue"`
 	UpdatedAt       string `json:"updatedAt"`
 	LastUsedAt      string `json:"lastUsedAt,omitempty"`

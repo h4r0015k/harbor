@@ -214,6 +214,41 @@ func normalizeEnv(raw string) string {
 	return env
 }
 
+func classifySecretValueKind(val string) string {
+	s := strings.TrimSpace(val)
+	if s == "" {
+		return ""
+	}
+	if !strings.ContainsAny(s, " \t\r\n") {
+		if idx := strings.Index(s, "://"); idx >= 2 && idx <= 24 {
+			scheme := s[:idx]
+			if isValidURIScheme(scheme) {
+				return "uri"
+			}
+		}
+	}
+	return "secret"
+}
+
+func isValidURIScheme(scheme string) bool {
+	if len(scheme) == 0 {
+		return false
+	}
+	c0 := scheme[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) {
+		return false
+	}
+	for i := 1; i < len(scheme); i++ {
+		c := scheme[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '+' && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // List returns secret metadata without plaintext values.
 func (v *Vault) List(envFilter string) []model.SecretEntry {
 	filter := strings.ToLower(strings.TrimSpace(envFilter))
@@ -230,6 +265,7 @@ func (v *Vault) List(envFilter string) []model.SecretEntry {
 		}
 		entry := rec.Entry
 		entry.HasValue = rec.Value != ""
+		entry.ValueKind = classifySecretValueKind(rec.Value)
 		out = append(out, entry)
 	}
 	return out

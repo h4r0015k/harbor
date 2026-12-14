@@ -341,3 +341,47 @@ func TestVaultPassphraseLifecycleAndMigration(t *testing.T) {
 		t.Fatalf("secret lost after RemovePassphrase: got=%q err=%v", got, err)
 	}
 }
+
+func TestVaultListClassifiesValueKind(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	v, err := NewVault(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewVault() error = %v", err)
+	}
+
+	cases := []struct {
+		key  string
+		val  string
+		want string
+	}{
+		{key: "MONGO_URI", val: "mongodb+srv://user:p%40ss@cluster.example.net/prod", want: "uri"},
+		{key: "API_HOST", val: "https://api.example.com/v1", want: "uri"},
+		{key: "DB_PASS", val: "p@ss:w0rd/with#chars", want: "secret"},
+		{key: "NOTE_LIKE", val: "not a uri://with spaces", want: "secret"},
+		{key: "BAD_SCHEME", val: "1http://starts-with-digit", want: "secret"},
+	}
+	for _, tc := range cases {
+		if _, err := v.Create(model.UpsertSecretInput{
+			Key:   tc.key,
+			Value: tc.val,
+			Env:   "dev",
+		}); err != nil {
+			t.Fatalf("Create(%s) error = %v", tc.key, err)
+		}
+	}
+
+	listed := v.List("dev")
+	byKey := make(map[string]model.SecretEntry, len(listed))
+	for _, e := range listed {
+		byKey[e.Key] = e
+	}
+	for _, tc := range cases {
+		got := byKey[tc.key]
+		if got.ValueKind != tc.want {
+			t.Fatalf("%s ValueKind = %q, want %q", tc.key, got.ValueKind, tc.want)
+		}
+		if !got.HasValue {
+			t.Fatalf("%s HasValue = false, want true", tc.key)
+		}
+	}
+}

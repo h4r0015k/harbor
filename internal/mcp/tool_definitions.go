@@ -316,7 +316,7 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "harbor_run_with_secrets",
-			Description: "Run a shell command with MCP-enabled Harbor Secrets injected as env vars ($KEY, $KEY_USERNAME, $KEY_URL) and stdout/stderr redaction.",
+			Description: `Run a shell command with MCP-enabled Harbor Secrets injected as env vars ($KEY, $KEY_USERNAME, $KEY_URL) and stdout/stderr redaction. If harbor_list_secrets reports valueKind="uri", use $KEY directly as the full URI (do not splice into $KEY_URL); when embedding a password $KEY into a URI, URL-encode $KEY or pass it via client auth options.`,
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

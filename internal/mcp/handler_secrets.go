@@ -99,11 +99,19 @@ func (h *Handler) toolListSecrets(rawArgs json.RawMessage) (string, bool) {
 		AllowMCP        bool   `json:"allowMcp"`
 		RequireApproval bool   `json:"requireApproval,omitempty"`
 		ProxyOnly       bool   `json:"proxyOnly,omitempty"`
+		Mode            string `json:"mode,omitempty"`
+		ValueKind       string `json:"valueKind,omitempty"`
 		LastUsedAt      string `json:"lastUsedAt,omitempty"`
 		LastUsedBy      string `json:"lastUsedBy,omitempty"`
 	}
 	items := make([]secretMeta, 0, len(entries))
 	for _, e := range entries {
+		mode := "direct"
+		if e.ProxyOnly && secrets.IsValidHTTPURL(e.URL) {
+			mode = "proxy"
+		} else if e.ProxyOnly {
+			mode = "script"
+		}
 		items = append(items, secretMeta{
 			Key:             e.Key,
 			Env:             e.Env,
@@ -113,6 +121,8 @@ func (h *Handler) toolListSecrets(rawArgs json.RawMessage) (string, bool) {
 			AllowMCP:        e.AllowMCP,
 			RequireApproval: e.RequireApproval,
 			ProxyOnly:       e.ProxyOnly,
+			Mode:            mode,
+			ValueKind:       e.ValueKind,
 			LastUsedAt:      e.LastUsedAt,
 			LastUsedBy:      e.LastUsedBy,
 		})

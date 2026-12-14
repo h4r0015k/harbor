@@ -1238,3 +1238,107 @@ func TestMCPSecretProxyOnlyBlocksGetAndMasksEnv(t *testing.T) {
 		t.Fatalf("target server Authorization = %q, want Bearer real-token-xyz-789", receivedHeader)
 	}
 }
+
+func TestMCPListSecretsValueKindAndMode(t *testing.T) {
+	t.Setenv("HARBOR_DISABLE_KEYRING", "1")
+	st, err := store.New("")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	vault, err := secrets.NewVault(t.TempDir())
+	if err != nil {
+		t.Fatalf("secrets.NewVault: %v", err)
+	}
+
+	allowMCP := true
+	proxyTrue := true
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:       "PROD_MONGO",
+		Value:     "mongodb://user:p%40ss@10.4.2.20:27017/?authSource=app",
+		Env:       "prod",
+		URL:       "mongodb://user@10.4.2.20:27017/?authSource=app",
+		AllowMCP:  &allowMCP,
+		ProxyOnly: &proxyTrue,
+	}); err != nil {
+		t.Fatalf("Create PROD_MONGO: %v", err)
+	}
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:       "PROD_HTTP_TOKEN",
+		Value:     "tok_secret_value_999",
+		Env:       "prod",
+		URL:       "https://api.acme.example",
+		AllowMCP:  &allowMCP,
+		ProxyOnly: &proxyTrue,
+	}); err != nil {
+		t.Fatalf("Create PROD_HTTP_TOKEN: %v", err)
+	}
+	if _, err := vault.Create(model.UpsertSecretInput{
+		Key:      "PROD_DIRECT_PASS",
+		Value:    "plain-pw-only",
+		Env:      "prod",
+		AllowMCP: &allowMCP,
+	}); err != nil {
+		t.Fatalf("Create PROD_DIRECT_PASS: %v", err)
+	}
+
+	h := NewHandler(st, events.NewBroker(), nil, nil)
+	h.SetSecretsVault(vault)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp/agents/{id}", h)
+
+	ag, err := st.CreateAgent(model.CreateAgentInput{Name: "secrets-meta", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	rec := postRPC(t, mux, ag.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "harbor_list_secrets",
+			"arguments": map[string]any{"env": "prod"},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_list_secrets status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rpcResp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rpcResp); err != nil {
+		t.Fatalf("decode rpcResp: %v", err)
+	}
+	payloadText := rpcResp.Result.Content[0].Text
+	if strings.Contains(payloadText, "p%40ss") || strings.Contains(payloadText, "tok_secret_value_999") || strings.Contains(payloadText, "plain-pw-only") {
+		t.Fatalf("harbor_list_secrets leaked secret value: %s", payloadText)
+	}
+
+	var parsed struct {
+		Secrets []struct {
+			Key       string `json:"key"`
+			Mode      string `json:"mode"`
+			ValueKind string `json:"valueKind"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal([]byte(payloadText), &parsed); err != nil {
+		t.Fatalf("decode secrets payload: %v", err)
+	}
+	got := make(map[string][2]string, len(parsed.Secrets))
+	for _, s := range parsed.Secrets {
+		got[s.Key] = [2]string{s.Mode, s.ValueKind}
+	}
+	if got["PROD_MONGO"] != [2]string{"script", "uri"} {
+		t.Fatalf("PROD_MONGO (mode, valueKind) = %v, want [script uri]", got["PROD_MONGO"])
+	}
+	if got["PROD_HTTP_TOKEN"] != [2]string{"proxy", "secret"} {
+		t.Fatalf("PROD_HTTP_TOKEN (mode, valueKind) = %v, want [proxy secret]", got["PROD_HTTP_TOKEN"])
+	}
+	if got["PROD_DIRECT_PASS"] != [2]string{"direct", "secret"} {
+		t.Fatalf("PROD_DIRECT_PASS (mode, valueKind) = %v, want [direct secret]", got["PROD_DIRECT_PASS"])
+	}
+}
