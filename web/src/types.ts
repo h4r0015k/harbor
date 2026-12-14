@@ -133,7 +133,7 @@ export interface PRThreadReply {
   url?: string;
 }
 
-interface PRThread {
+export interface PRThread {
   id: string;
   kind?: 'inline' | 'comment' | 'review';
   reviewState?: string;

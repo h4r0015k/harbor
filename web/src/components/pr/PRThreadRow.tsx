@@ -1,0 +1,235 @@
+import { For, Show } from 'solid-js';
+import { safeExternalUrl } from '../../lib/format';
+import { TOKEN_CLASS, tokenizeCodeLine } from '../../lib/syntax';
+import type { PRThread } from '../../types';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconExternal,
+} from '../Icons';
+import { RichInlineText } from '../RichInlineText';
+
+export interface PRThreadRowProps {
+  thread: PRThread;
+  prUrl: string;
+  checked: boolean;
+  expanded: boolean;
+  onToggleSelect: () => void;
+  onToggleExpand: () => void;
+}
+
+export function PRThreadRow(props: PRThreadRowProps) {
+  const tokens = () => tokenizeCodeLine(props.thread.codeSnippet);
+  const replies = () => props.thread.replies ?? [];
+  const replyCount = () =>
+    Math.max(props.thread.replyCount ?? 0, replies().length);
+
+  const kindPill = () => {
+    if (props.thread.kind === 'review') {
+      if (props.thread.reviewState === 'approved') {
+        return {
+          label: 'Approved',
+          cls: 'border-ok-border bg-ok-bg text-ok',
+        };
+      }
+      if (props.thread.reviewState === 'changes_requested') {
+        return {
+          label: 'Changes requested',
+          cls: 'border-warn-border bg-warn-bg text-warn',
+        };
+      }
+      return {
+        label: props.thread.reviewState
+          ? `Review · ${props.thread.reviewState.replace(/_/g, ' ')}`
+          : 'Review',
+        cls: 'border-border bg-surface-2 text-fg-muted',
+      };
+    }
+    return {
+      label: 'Comment',
+      cls: 'border-border bg-surface-2 text-fg-muted',
+    };
+  };
+
+  return (
+    <div
+      onClick={() => {
+        if (window.getSelection()?.toString()) return;
+        props.onToggleExpand();
+      }}
+      class={`px-3.5 cursor-pointer transition ${
+        props.expanded ? 'py-2.5' : 'py-2'
+      } ${props.checked ? 'bg-surface-2' : 'hover:bg-surface/45'}`}
+    >
+      <div class="flex items-start gap-2.5">
+        <input
+          type="checkbox"
+          aria-label={
+            props.thread.filePath
+              ? `Select comment on ${props.thread.filePath}:${props.thread.lineNumber}`
+              : `Select comment from @${props.thread.author}`
+          }
+          checked={props.checked}
+          onClick={(e) => e.stopPropagation()}
+          onChange={() => props.onToggleSelect()}
+          class="mt-1 rounded border-border-strong bg-canvas accent-accent cursor-pointer shrink-0"
+        />
+
+        <div class="min-w-0 flex-1 space-y-1">
+          {/* Row 1: Chevron + Author + Semantic Badge/File + Replies + Time + GitHub */}
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-1.5 min-w-0 flex-1">
+              <button
+                type="button"
+                aria-expanded={props.expanded}
+                aria-label={props.expanded ? 'Minimize comment' : 'Expand comment'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onToggleExpand();
+                }}
+                class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              >
+                <Show
+                  when={props.expanded}
+                  fallback={<IconChevronRight class="h-3 w-3" />}
+                >
+                  <IconChevronDown class="h-3 w-3" />
+                </Show>
+              </button>
+
+              <span class="font-semibold text-fg shrink-0">
+                @{props.thread.author}
+              </span>
+
+              <Show
+                when={props.thread.filePath}
+                fallback={
+                  <span
+                    class={`rounded border px-1.5 py-px text-2xs font-medium shrink-0 ${kindPill().cls}`}
+                  >
+                    {kindPill().label}
+                  </span>
+                }
+              >
+                <span class="truncate rounded border border-border/70 bg-canvas/80 px-1.5 py-px font-mono-code text-2xs text-info">
+                  {props.thread.filePath}:{props.thread.lineNumber}
+                </span>
+              </Show>
+
+              <Show when={replyCount() > 0}>
+                <span class="inline-flex shrink-0 items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-px text-2xs font-medium text-ok">
+                  <IconCheck class="h-2.5 w-2.5" />
+                  <span>
+                    {replyCount() === 1
+                      ? 'Replied'
+                      : `${replyCount()} replies`}
+                  </span>
+                </span>
+              </Show>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="text-2xs text-fg-subtle tabular-nums">
+                {props.thread.createdAt}
+              </span>
+              <Show when={safeExternalUrl(props.thread.url)}>
+                <a
+                  href={safeExternalUrl(props.thread.url)}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open comment on GitHub"
+                  onClick={(e) => e.stopPropagation()}
+                  class="inline-flex items-center rounded p-0.5 text-fg-subtle hover:bg-surface-2 hover:text-fg transition"
+                >
+                  <IconExternal class="h-3 w-3" />
+                </a>
+              </Show>
+            </div>
+          </div>
+
+          {/* Row 2: Scannable 1-line summary when collapsed, full details when expanded */}
+          <Show
+            when={props.expanded}
+            fallback={
+              <Show when={props.thread.body}>
+                <p class="pl-5 text-xs text-fg-muted line-clamp-1 leading-relaxed">
+                  <RichInlineText text={props.thread.body} />
+                </p>
+              </Show>
+            }
+          >
+            <div class="pl-5 pt-1 space-y-2">
+              <Show when={props.thread.codeSnippet}>
+                <pre class="rounded border border-border bg-canvas/80 px-2.5 py-1.5 font-mono-code text-xs overflow-x-auto whitespace-pre">
+                  <For each={tokens()}>
+                    {(tok) => (
+                      <span class={TOKEN_CLASS[tok.kind]}>{tok.text}</span>
+                    )}
+                  </For>
+                </pre>
+              </Show>
+
+              <p class="text-[13px] leading-[1.6] text-fg/90 whitespace-pre-wrap break-words">
+                <RichInlineText text={props.thread.body} />
+              </p>
+
+              <Show when={replies().length > 0}>
+                <div class="mt-2 space-y-2 border-l-2 border-ok-border/70 pl-3">
+                  <For each={replies()}>
+                    {(reply) => (
+                      <div class="space-y-0.5 text-xs">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-medium text-fg">
+                            @{reply.author}
+                          </span>
+                          <div class="flex items-center gap-1.5 shrink-0">
+                            <span class="text-2xs text-fg-subtle tabular-nums">
+                              {reply.createdAt}
+                            </span>
+                            <Show when={safeExternalUrl(reply.url)}>
+                              <a
+                                href={safeExternalUrl(reply.url)}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Open reply on GitHub"
+                                onClick={(e) => e.stopPropagation()}
+                                class="inline-flex items-center text-fg-subtle hover:text-fg transition"
+                              >
+                                <IconExternal class="h-2.5 w-2.5" />
+                              </a>
+                            </Show>
+                          </div>
+                        </div>
+                        <p class="text-xs leading-[1.55] text-fg/85 whitespace-pre-wrap break-words">
+                          <RichInlineText text={reply.body} />
+                        </p>
+                      </div>
+                    )}
+                  </For>
+                  <Show when={replyCount() > replies().length}>
+                    <a
+                      href={safeExternalUrl(props.thread.url || props.prUrl)}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      class="inline-flex items-center gap-1 text-2xs text-fg-subtle hover:text-fg transition"
+                    >
+                      <span>
+                        +{replyCount() - replies().length} more{' '}
+                        {replyCount() - replies().length === 1
+                          ? 'reply'
+                          : 'replies'}
+                      </span>
+                      <IconExternal class="h-2.5 w-2.5" />
+                    </a>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}
