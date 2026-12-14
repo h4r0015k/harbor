@@ -82,7 +82,6 @@ export interface IssueCardProps {
   targetPrefix?: string;
   prBadge?: string;
   displayPath: string;
-  compact: boolean;
   expanded: boolean;
   checked: boolean;
   focused: boolean;
@@ -120,7 +119,7 @@ export function IssueCard(props: IssueCardProps) {
   const isOpen = () => props.issue.status === 'open';
   const isCritical = () => props.issue.severity === 'critical';
   const isLow = () => props.issue.severity === 'low';
-  const showDetails = () => !props.compact || props.expanded;
+  const showDetails = () => props.expanded;
   const hasPR = () => Boolean(props.issue.prRepo && props.issue.prNumber);
   const lineLabel = () =>
     props.issue.endLine && props.issue.endLine > props.issue.lineNumber
@@ -135,8 +134,14 @@ export function IssueCard(props: IssueCardProps) {
   return (
     <div
       ref={(el) => props.onMountRef(el)}
-      onClick={() => props.onFocus()}
-      class={`group relative transition ${props.compact ? 'px-3 py-2' : 'px-3.5 py-2.5'} ${
+      onClick={() => {
+        props.onFocus();
+        if (window.getSelection()?.toString()) return;
+        props.onToggleExpand();
+      }}
+      class={`group relative cursor-pointer transition ${
+        showDetails() ? 'px-3.5 py-2.5' : 'px-3.5 py-2'
+      } ${
         props.focused ? 'ring-1 ring-inset ring-accent/50 bg-surface/50' : ''
       } ${
         isCritical() && isOpen()
@@ -173,26 +178,25 @@ export function IssueCard(props: IssueCardProps) {
           {/* Row 1: Title + optional flat severity badge + inline actions */}
           <div class="flex items-start justify-between gap-2">
             <div class="flex items-start gap-1.5 min-w-0 flex-1">
-              <Show when={props.compact}>
-                <button
-                  type="button"
-                  aria-expanded={props.expanded}
-                  aria-label={props.expanded ? 'Hide details' : 'Show details'}
-                  title={props.expanded ? 'Hide details' : 'Show details'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onToggleExpand();
-                  }}
-                  class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              <button
+                type="button"
+                aria-expanded={props.expanded}
+                aria-label={props.expanded ? 'Hide details' : 'Show details'}
+                title={props.expanded ? 'Hide details' : 'Show details'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onFocus();
+                  props.onToggleExpand();
+                }}
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+              >
+                <Show
+                  when={props.expanded}
+                  fallback={<IconChevronRight class="h-3 w-3" />}
                 >
-                  <Show
-                    when={props.expanded}
-                    fallback={<IconChevronRight class="h-3 w-3" />}
-                  >
-                    <IconChevronDown class="h-3 w-3" />
-                  </Show>
-                </button>
-              </Show>
+                  <IconChevronDown class="h-3 w-3" />
+                </Show>
+              </button>
               <Show when={!props.grouped}>
                 <span
                   class={`mt-0.5 rounded border px-1.5 py-0.2 font-mono-code text-2xs font-semibold uppercase shrink-0 ${sev().badge}`}
@@ -201,12 +205,7 @@ export function IssueCard(props: IssueCardProps) {
                 </span>
               </Show>
               <h4
-                onClick={() => {
-                  if (props.compact) props.onToggleExpand();
-                }}
-                class={`text-sm leading-snug min-w-0 ${
-                  props.compact ? 'cursor-pointer hover:text-accent/90' : ''
-                } ${
+                class={`text-sm leading-snug min-w-0 group-hover:text-accent/90 transition-colors ${
                   isCritical() || props.issue.severity === 'high'
                     ? 'font-semibold text-fg'
                     : isLow()
@@ -400,7 +399,16 @@ export function IssueCard(props: IssueCardProps) {
           </div>
 
           {/* Row 3: Detail & Smart Suggestion */}
-          <Show when={showDetails()}>
+          <Show
+            when={showDetails()}
+            fallback={
+              <Show when={props.issue.detail}>
+                <p class="pt-0.5 text-xs text-fg-subtle line-clamp-1 leading-relaxed">
+                  <RichInlineText text={props.issue.detail} />
+                </p>
+              </Show>
+            }
+          >
             <div class="pt-1 space-y-2">
               <p class="text-sm text-fg-muted leading-[1.55]">
                 <RichInlineText text={props.issue.detail} />

@@ -55,7 +55,7 @@ const SEVERITY_ORDER: IssueSeverity[] = ['critical', 'high', 'medium', 'low'];
 export function IssuesReviewView() {
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('open');
   const [selectedPRKey, setSelectedPRKey] = createSignal<'all' | string>('all');
-  const [compactMode, setCompactMode] = createSignal(false);
+  const [expandAll, setExpandAll] = createSignal(false);
   const [expandedIds, setExpandedIds] = createSignal<Record<string, boolean>>(
     {},
   );
@@ -116,6 +116,7 @@ export function IssuesReviewView() {
     setSelectedIds([]);
     setStatusFilter('open');
     setSelectedPRKey('all');
+    setExpandAll(false);
     setExpandedIds({});
     setCollapsedSeverities({
       critical: false,
@@ -332,6 +333,9 @@ export function IssuesReviewView() {
       ) {
         e.preventDefault();
         openPRComposer(current);
+      } else if ((e.key === 'Enter' || e.key === ' ') && current) {
+        e.preventDefault();
+        toggleExpanded(current.id);
       }
     };
 
@@ -345,8 +349,17 @@ export function IssuesReviewView() {
     );
   };
 
+  const isIssueExpanded = (id: string) =>
+    expandAll() ? expandedIds()[id] !== false : Boolean(expandedIds()[id]);
+
   const toggleExpanded = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+    const next = !isIssueExpanded(id);
+    setExpandedIds((prev) => ({ ...prev, [id]: next }));
+  };
+
+  const toggleExpandAll = () => {
+    setExpandAll((v) => !v);
+    setExpandedIds({});
   };
 
   const toggleSeverityCollapse = (sev: IssueSeverity) => {
@@ -608,8 +621,7 @@ export function IssuesReviewView() {
         targetPrefix={targetPrefix()}
         prBadge={prBadge()}
         displayPath={displayPath()}
-        compact={compactMode()}
-        expanded={Boolean(expandedIds()[issue.id])}
+        expanded={isIssueExpanded(issue.id)}
         checked={selectedIds().includes(issue.id)}
         focused={idx() !== undefined && focusedIdx() === idx()}
         canJumpDiff={hasDiffFile(issue)}
@@ -784,16 +796,16 @@ export function IssuesReviewView() {
 
         <button
           type="button"
-          aria-pressed={compactMode()}
-          onClick={() => setCompactMode((v) => !v)}
-          title="Toggle compact scan mode (hide details until expanded)"
+          aria-pressed={expandAll()}
+          onClick={toggleExpandAll}
+          title={expandAll() ? 'Collapse all issue details' : 'Expand all issue details'}
           class={`rounded border px-2 py-0.5 transition cursor-pointer ${
-            compactMode()
+            expandAll()
               ? 'border-border-strong bg-surface-2 text-fg font-medium'
               : 'border-border bg-canvas text-fg-subtle hover:text-fg-muted'
           }`}
         >
-          Compact
+          {expandAll() ? 'Collapse all' : 'Expand all'}
         </button>
       </div>
 

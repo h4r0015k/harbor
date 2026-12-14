@@ -30,7 +30,7 @@ export const DEFAULT_COMPOSER_TEMPLATES: ComposerTemplate[] = [
   {
     id: 'tpl-review-diff',
     title: 'Review diff for bugs & edge cases',
-    body: 'Review my current changes carefully for correctness, security loopholes, edge cases, and missing tests before we commit.',
+    body: 'Review my current changes for real bugs, security loopholes, edge cases, and plan drift (skip style nits). Publish findings via mcp__harbor__harbor_raise_issues in plain, easy-to-understand English with concrete fixes. Do not repeat the review details in chat — reply only in 1-2 lines with counts pointing to the Issues tab.',
     builtin: true,
   },
   {
