@@ -1,5 +1,22 @@
 import { formatDisplayPath } from '../../lib/format';
-import type { AgentPlan, PlanStatus } from '../../types';
+import type { AgentPlan, PlanNoteKind, PlanStatus } from '../../types';
+
+export type ActiveComposer =
+  | { scope: 'question'; index: number; text: string }
+  | {
+      scope: 'step';
+      stepId: string;
+      stepTitle: string;
+      kind: PlanNoteKind;
+      text: string;
+    }
+  | { scope: 'risk'; index: number; text: string };
+
+export interface StepEditDraft {
+  stepId: string;
+  title: string;
+  detail: string;
+}
 
 export const STATUS_LABEL: Record<PlanStatus, string> = {
   draft: 'Draft',

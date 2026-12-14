@@ -7,7 +7,7 @@ import {
   onMount,
   Show,
 } from 'solid-js';
-import { fileBaseName, isFileInPlan, isTypingContext } from '../lib/format';
+import { isFileInPlan, isTypingContext } from '../lib/format';
 import { useDismissible } from '../lib/useDismissible';
 import type {
   DiffFile,
@@ -34,7 +34,6 @@ import {
   fixIssuesNow,
   getFileReviewState,
   isFileViewed,
-  isProtectedBranch,
   jumpTarget,
   jumpToDiffLocation,
   loadSingleFileDiff,
@@ -59,10 +58,11 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconSend,
   IconSidebar,
-  IconTrash,
 } from './Icons';
+import { DiffFileChecklistPopover } from './diff/DiffFileChecklistPopover';
+import { DiffFileRail } from './diff/DiffFileRail';
+import { DiffReviewDock } from './diff/DiffReviewDock';
 
 export function LocalDiffView() {
   const [viewLayout, setViewLayout] = createSignal<'step' | 'all'>('step');
@@ -751,163 +751,23 @@ export function LocalDiffView() {
 
           {/* File Tree Checklist Popover */}
           <Show when={fileMenuOpen()}>
-            <div
-              role="menu"
-              aria-label="Changed files"
-              class="absolute left-0 top-full mt-1 z-30 w-[min(28rem,calc(100vw-2rem))] rounded-md border border-border-strong bg-surface shadow-2xl overflow-hidden"
-            >
-              <Show when={isMultiTarget()}>
-                <div class="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto border-b border-border px-2.5 py-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTargetId('all')}
-                    class={`shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-2xs transition cursor-pointer ${
-                      selectedTargetId() === 'all'
-                        ? 'bg-surface-2 text-fg font-medium'
-                        : 'text-fg-subtle hover:text-fg-muted'
-                    }`}
-                  >
-                    All ({activeDiffs().length})
-                  </button>
-                  <For each={agentTargets()}>
-                    {(target) => {
-                      const count = () =>
-                        activeDiffs().filter((f) => f.targetId === target.id)
-                          .length;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedTargetId(target.id)}
-                          title={`${target.name} (${count()})`}
-                          class={`inline-flex max-w-[180px] items-center gap-1 rounded px-2 py-0.5 font-mono-code text-2xs transition cursor-pointer ${
-                            selectedTargetId() === target.id
-                              ? 'bg-surface-2 text-fg font-medium'
-                              : 'text-fg-subtle hover:text-fg-muted'
-                          }`}
-                        >
-                          <span class="truncate">{target.name}</span>
-                          <span class="shrink-0 opacity-70 tabular-nums">
-                            ({count()})
-                          </span>
-                        </button>
-                      );
-                    }}
-                  </For>
-                </div>
-              </Show>
-
-              <Show when={filteredDiffs().length >= 6}>
-                <div class="border-b border-border px-2.5 py-1.5">
-                  <input
-                    type="text"
-                    value={fileFilter()}
-                    onInput={(e) => setFileFilter(e.currentTarget.value)}
-                    placeholder="Filter files..."
-                    class="w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                  />
-                </div>
-              </Show>
-
-              <div class="max-h-72 overflow-y-auto divide-y divide-border">
-                <For
-                  each={filteredDiffs()
-                    .map((file, index) => ({ file, index }))
-                    .filter(({ file }) => {
-                      const q = fileFilter().trim().toLowerCase();
-                      return !q || file.path.toLowerCase().includes(q);
-                    })}
-                >
-                  {({ file, index }) => {
-                    const fKey = () => diffFileKey(file.targetId, file.path);
-                    const isCurrent = () => currentIndex() === index;
-                    const viewed = () => {
-                      const id = activeAgentId();
-                      return id
-                        ? isFileViewed(id, file.targetId, file.path)
-                        : false;
-                    };
-                    const queuedCount = () =>
-                      commentIndex().countByFile.get(fKey()) ?? 0;
-                    const openSev = () =>
-                      issueIndex().openSeverityByFile.get(fKey());
-                    const slash = file.path.lastIndexOf('/');
-                    const fileName =
-                      slash === -1 ? file.path : file.path.slice(slash + 1);
-                    const dirName = slash === -1 ? '' : file.path.slice(0, slash);
-                    const metaLine = () => {
-                      if (isMultiTarget() && selectedTargetId() === 'all') {
-                        return dirName
-                          ? `${file.targetName} · ${dirName}`
-                          : file.targetName;
-                      }
-                      return dirName;
-                    };
-
-                    return (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        title={
-                          isMultiTarget()
-                            ? `${file.targetName} · ${file.path}`
-                            : file.path
-                        }
-                        onClick={() => {
-                          goToChange(index);
-                          setFileMenuOpen(false);
-                        }}
-                        class={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition cursor-pointer ${
-                          isCurrent()
-                            ? 'bg-surface-2 text-fg font-medium'
-                            : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
-                        }`}
-                      >
-                        <div class="flex flex-1 items-center gap-2 min-w-0">
-                          <span
-                            class={`font-mono-code text-2xs font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
-                          >
-                            {FILE_STATUS_META[file.status].label}
-                          </span>
-                          <div class="min-w-0 flex-1">
-                            <div class="truncate font-mono-code text-xs font-medium">
-                              {fileName}
-                            </div>
-                            <Show when={metaLine()}>
-                              {(line) => (
-                                <div class="truncate font-mono-code text-2xs text-fg-subtle">
-                                  {line()}
-                                </div>
-                              )}
-                            </Show>
-                          </div>
-                        </div>
-
-                        <div class="flex items-center gap-2 shrink-0">
-                          <Show when={openSev()}>
-                            {(sev) => (
-                              <span
-                                class={`h-1.5 w-1.5 rounded-full ${ISSUE_SEVERITY_META[sev()].dot}`}
-                              />
-                            )}
-                          </Show>
-                          <Show when={queuedCount() > 0}>
-                            <span class="rounded bg-primary-bg px-1 text-2xs font-semibold text-primary-fg tabular-nums">
-                              {queuedCount()}
-                            </span>
-                          </Show>
-                          <span class="font-mono-code tabular-nums text-2xs text-fg-subtle">
-                            +{file.additions} -{file.deletions}
-                          </span>
-                          <Show when={viewed()}>
-                            <IconCheck class="h-3 w-3 text-ok" />
-                          </Show>
-                        </div>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-            </div>
+            <DiffFileChecklistPopover
+              isMultiTarget={isMultiTarget()}
+              selectedTargetId={selectedTargetId()}
+              agentTargets={agentTargets()}
+              allDiffs={activeDiffs()}
+              filteredDiffs={filteredDiffs()}
+              fileFilter={fileFilter()}
+              currentIndex={currentIndex()}
+              countByFile={commentIndex().countByFile}
+              openSeverityByFile={issueIndex().openSeverityByFile}
+              onSelectTarget={setSelectedTargetId}
+              onFileFilterInput={setFileFilter}
+              onSelectFile={(index) => {
+                goToChange(index);
+                setFileMenuOpen(false);
+              }}
+            />
           </Show>
         </div>
 
@@ -1095,157 +955,17 @@ export function LocalDiffView() {
       {/* Two-Column Body: Persistent Grouped File Rail (Wide/Full) + Diff Canvas */}
       <div class="flex flex-1 min-h-0">
         <Show when={showFileRail()}>
-          <aside
-            aria-label="Changed files rail"
-            class="flex w-56 shrink-0 flex-col border-r border-border bg-surface/40 min-h-0"
-          >
-            <Show when={activeDiffs().length >= 5}>
-              <div class="border-b border-border p-2">
-                <input
-                  type="text"
-                  value={fileFilter()}
-                  onInput={(e) => setFileFilter(e.currentTarget.value)}
-                  placeholder="Filter files..."
-                  class="w-full rounded border border-border bg-canvas px-2 py-1 text-xs text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
-                />
-              </div>
-            </Show>
-
-            <div class="flex-1 min-h-0 overflow-y-auto divide-y divide-border/70">
-              <For each={railGroups()}>
-                {(group) => {
-                  const protectedGrp = () =>
-                    isProtectedBranch(group.targetBranch);
-                  return (
-                    <div class="py-1.5">
-                      <div class="flex items-center justify-between gap-1.5 px-2.5 py-1 text-2xs">
-                        <span
-                          title={
-                            group.targetBranch
-                              ? `${group.targetName} (${group.targetBranch})`
-                              : group.targetName
-                          }
-                          class="truncate font-medium text-fg-muted"
-                        >
-                          {group.targetName}
-                        </span>
-                        <Show when={group.targetBranch && protectedGrp()}>
-                          <span
-                            title={`Protected branch: ${group.targetBranch}`}
-                            class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-2xs text-warn"
-                          >
-                            {group.targetBranch}
-                          </span>
-                        </Show>
-                      </div>
-
-                      <div class="space-y-0.5 px-1.5">
-                        <For each={group.items}>
-                          {({ file, index }) => {
-                            const fKey = () =>
-                              diffFileKey(file.targetId, file.path);
-                            const isCurrent = () => currentIndex() === index;
-                            const rState = () => {
-                              const id = activeAgentId();
-                              return id
-                                ? getFileReviewState(id, file)
-                                : 'unreviewed';
-                            };
-                            const openSev = () =>
-                              issueIndex().openSeverityByFile.get(fKey());
-                            const queued = () =>
-                              commentIndex().countByFile.get(fKey()) ?? 0;
-                            const slash = file.path.lastIndexOf('/');
-                            const fileName =
-                              slash === -1
-                                ? file.path
-                                : file.path.slice(slash + 1);
-                            const dirName =
-                              slash === -1 ? '' : file.path.slice(0, slash);
-
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => goToChange(index)}
-                                title={file.path}
-                                class={`group flex w-full items-start justify-between gap-1.5 rounded px-2 py-1.5 text-left transition cursor-pointer ${
-                                  isCurrent()
-                                    ? 'bg-surface-2 text-fg'
-                                    : rState() === 'viewed'
-                                      ? 'text-fg-subtle hover:bg-surface-2/60 hover:text-fg-muted'
-                                      : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
-                                }`}
-                              >
-                                <div class="flex items-start gap-1.5 min-w-0">
-                                  <span
-                                    class={`mt-0.5 font-mono-code text-2xs font-semibold shrink-0 ${FILE_STATUS_META[file.status].textClass}`}
-                                  >
-                                    {FILE_STATUS_META[file.status].label}
-                                  </span>
-                                  <div class="min-w-0">
-                                    <div class="truncate font-mono-code text-xs font-medium">
-                                      {fileName}
-                                    </div>
-                                    <Show when={dirName}>
-                                      <div class="truncate font-mono-code text-2xs text-fg-subtle">
-                                        {dirName}
-                                      </div>
-                                    </Show>
-                                  </div>
-                                </div>
-
-                                <div class="flex items-center gap-1 shrink-0 pt-0.5">
-                                  <Show when={offPlanKeys().has(fKey())}>
-                                    <span
-                                      title="File not listed in current plan steps"
-                                      class="rounded px-1 font-mono-code text-2xs text-fg-subtle bg-surface-2"
-                                    >
-                                      off
-                                    </span>
-                                  </Show>
-                                  <Show when={openSev()}>
-                                    {(sev) => (
-                                      <span
-                                        class={`h-1.5 w-1.5 rounded-full ${ISSUE_SEVERITY_META[sev()].dot}`}
-                                      />
-                                    )}
-                                  </Show>
-                                  <Show when={queued() > 0}>
-                                    <span class="rounded bg-primary-bg px-1 text-2xs font-semibold text-primary-fg tabular-nums">
-                                      {queued()}
-                                    </span>
-                                  </Show>
-                                  <Show
-                                    when={rState() === 'viewed'}
-                                    fallback={
-                                      <span
-                                        title={
-                                          rState() === 'outdated'
-                                            ? 'Changed since viewed'
-                                            : 'Unreviewed'
-                                        }
-                                        class={`h-1.5 w-1.5 rounded-full ${
-                                          rState() === 'outdated'
-                                            ? 'bg-warn'
-                                            : 'bg-accent'
-                                        }`}
-                                      />
-                                    }
-                                  >
-                                    <IconCheck class="h-3 w-3 text-ok" />
-                                  </Show>
-                                </div>
-                              </button>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-          </aside>
+          <DiffFileRail
+            totalDiffsCount={activeDiffs().length}
+            fileFilter={fileFilter()}
+            railGroups={railGroups()}
+            currentIndex={currentIndex()}
+            offPlanKeys={offPlanKeys()}
+            openSeverityByFile={issueIndex().openSeverityByFile}
+            countByFile={commentIndex().countByFile}
+            onFileFilterInput={setFileFilter}
+            onGoToChange={goToChange}
+          />
         </Show>
 
         {/* Diff Canvas */}
@@ -1358,174 +1078,34 @@ export function LocalDiffView() {
       </div>
 
       {/* Unified Bottom Review Dock */}
-      <div class="shrink-0 border-t border-border bg-surface">
-        {/* Expandable Queued Messages Drawer */}
-        <Show when={queueOpen() && activeDraftComments().length > 0}>
-          <div class="max-h-52 overflow-y-auto border-b border-border bg-canvas p-3 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-medium text-fg">
-                Queued messages ({activeDraftComments().length})
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  clearActiveDraftComments();
-                  setQueueOpen(false);
-                }}
-                class="text-xs text-fg-subtle hover:text-danger cursor-pointer"
-              >
-                Clear all
-              </button>
-            </div>
-            <For each={activeDraftComments()}>
-              {(item) => (
-                <div class="flex items-start justify-between gap-2 rounded border border-border bg-surface px-2.5 py-1.5 text-xs">
-                  <div class="min-w-0">
-                    <div class="font-mono-code text-xs text-fg-muted">
-                      [{item.targetName}] {item.filePath}
-                      {item.lineNumber !== undefined
-                        ? `:${item.lineNumber}`
-                        : ''}
-                    </div>
-                    <p class="mt-0.5 text-fg whitespace-pre-wrap">
-                      {item.body}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Remove queued comment"
-                    title="Remove queued comment"
-                    onClick={() => removeDraftComment(item.id)}
-                    class="shrink-0 p-0.5 text-fg-subtle hover:text-danger cursor-pointer"
-                  >
-                    <IconTrash class="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
-
-        {/* Anchored Note Bar (in Step mode) */}
-        <Show when={viewLayout() === 'step' && activeFile()}>
-          {(file) => {
-            const compositeKey = () =>
-              diffFileKey(file().targetId, file().path);
-
-            return (
-              <div class="flex items-end gap-2 border-b border-border px-3 py-2">
-                <textarea
-                  rows={expandDockNote() ? 2 : 1}
-                  value={activeDockNote()}
-                  onFocus={() => setDockNoteFocused(true)}
-                  onBlur={() => setDockNoteFocused(false)}
-                  onInput={(e) =>
-                    setDraftChangeNote(compositeKey(), e.currentTarget.value)
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                      e.preventDefault();
-                      queueChangeMessage(file(), true);
-                    }
-                  }}
-                  placeholder={`Note on ${fileBaseName(file().path)} (${file().targetName}) · Ctrl+Enter to queue`}
-                  class="flex-1 min-w-0 rounded border border-border bg-canvas px-2.5 py-1 text-sm text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none resize-none leading-5"
-                />
-
-                <Show when={activeDockNote().trim().length > 0}>
-                  <button
-                    type="button"
-                    disabled={sending()}
-                    onClick={() => void sendOnlyThisChangeMessage(file())}
-                    class="shrink-0 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-xs text-fg transition cursor-pointer"
-                  >
-                    Send now
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => queueChangeMessage(file(), true)}
-                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-xs font-medium text-fg transition cursor-pointer"
-                  >
-                    <span>Queue</span>
-                    <IconChevronRight class="h-3 w-3" />
-                  </button>
-                </Show>
-
-                <Show when={activeDockNote().trim().length === 0}>
-                  <button
-                    type="button"
-                    onClick={() => advanceToNextUnreviewed(file())}
-                    title="Next unreviewed file (n)"
-                    class="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2.5 py-1 text-xs text-fg transition cursor-pointer"
-                  >
-                    <span>Next</span>
-                    <IconChevronRight class="h-3 w-3" />
-                  </button>
-                </Show>
-              </div>
-            );
-          }}
-        </Show>
-
-        {/* Slim h-9 Status & Batch Send Row */}
-        <div class="flex h-9 items-center justify-between gap-3 px-3">
-          <div class="flex items-center gap-2 text-xs min-w-0">
-            <Show
-              when={totals().files > 0 && viewedCount() === totals().files}
-              fallback={
-                <span class="inline-flex items-center gap-1.5 tabular-nums text-fg-muted">
-                  <span>
-                    {viewedCount()}/{totals().files} reviewed
-                  </span>
-                </span>
-              }
-            >
-              <span class="inline-flex items-center gap-1 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 text-2xs font-medium text-ok tabular-nums">
-                <IconCheck class="h-3 w-3" />
-                <span>All reviewed</span>
-              </span>
-            </Show>
-
-            <Show when={outdatedCount() > 0}>
-              <span class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-2xs font-medium text-warn tabular-nums">
-                {outdatedCount()} changed
-              </span>
-            </Show>
-
-            <Show when={activeDraftComments().length > 0}>
-              <button
-                type="button"
-                aria-expanded={queueOpen()}
-                onClick={() => setQueueOpen((v) => !v)}
-                class="inline-flex items-center gap-1 rounded border border-border bg-surface-2 hover:border-border-strong px-2 py-0.5 text-fg tabular-nums cursor-pointer"
-              >
-                <span>{activeDraftComments().length} queued</span>
-                <IconChevronDown
-                  class={`h-3 w-3 text-fg-subtle transition-transform ${
-                    queueOpen() ? '' : 'rotate-180'
-                  }`}
-                />
-              </button>
-            </Show>
-          </div>
-
-          <button
-            type="button"
-            disabled={sending() || activeDraftComments().length === 0}
-            onClick={() => void handleSendAll()}
-            class="inline-flex items-center gap-1.5 rounded bg-primary-bg hover:bg-primary-hover disabled:bg-surface-2 disabled:text-fg-subtle disabled:border disabled:border-border px-3 py-1 text-xs font-medium text-primary-fg transition cursor-pointer"
-          >
-            <IconSend class="h-3 w-3" />
-            <span>
-              {sending()
-                ? 'Sending...'
-                : activeDraftComments().length > 0
-                  ? `Send All (${activeDraftComments().length})`
-                  : 'Send All'}
-            </span>
-          </button>
-        </div>
-      </div>
+      <DiffReviewDock
+        queueOpen={queueOpen()}
+        draftComments={activeDraftComments()}
+        viewLayout={viewLayout()}
+        activeFile={activeFile()}
+        expandDockNote={expandDockNote()}
+        activeDockNote={activeDockNote()}
+        sending={sending()}
+        totalFiles={totals().files}
+        viewedCount={viewedCount()}
+        outdatedCount={outdatedCount()}
+        onToggleQueueOpen={() => setQueueOpen((v) => !v)}
+        onClearDraftComments={() => {
+          clearActiveDraftComments();
+          setQueueOpen(false);
+        }}
+        onRemoveDraftComment={(id) => removeDraftComment(id)}
+        onDockNoteFocusChange={setDockNoteFocused}
+        onDraftChangeNoteInput={(compositeKey, val) =>
+          setDraftChangeNote(compositeKey, val)
+        }
+        onQueueChangeMessage={(file, advanceAfter) =>
+          queueChangeMessage(file, advanceAfter)
+        }
+        onSendOnlyThis={(file) => void sendOnlyThisChangeMessage(file)}
+        onAdvanceToNextUnreviewed={(file) => advanceToNextUnreviewed(file)}
+        onSendAll={() => void handleSendAll()}
+      />
     </div>
   );
 }

@@ -29,9 +29,6 @@ import {
 } from './Icons';
 import {
   type ComposerTemplate,
-  formatChangedFilesContext,
-  formatFailedTestsContext,
-  formatOpenIssuesContext,
   formatSecretRefSnippet,
   loadComposerHistory,
   loadComposerTemplates,
@@ -39,92 +36,25 @@ import {
   saveComposerTemplates,
   SLASH_COMMANDS,
 } from './composer/composerData';
+import {
+  type AttachedImage,
+  type AutocompleteMode,
+  type AutocompleteOption,
+  type ComposerPanel,
+  COLLAPSED_HEIGHT,
+  COLLAPSE_THRESHOLD,
+  clampComposerHeight,
+  detectAutocompleteToken,
+  HEIGHT_STORAGE_KEY,
+  loadInitialHeight,
+} from './composer/composerHelpers';
+import {
+  AutocompletePopover,
+  ComposerToolbarPopover,
+} from './composer/ComposerPopovers';
 
 interface TerminalComposerProps {
   agentId: string;
-}
-
-interface AttachedImage {
-  id: string;
-  name: string;
-  path: string;
-  previewUrl: string;
-}
-
-type AutocompleteMode =
-  | { kind: 'slash'; start: number; end: number; query: string }
-  | { kind: 'at'; start: number; end: number; query: string };
-
-interface AutocompleteOption {
-  key: string;
-  label: string;
-  detail: string;
-  badge: string;
-  insertText: string;
-}
-
-const HEIGHT_STORAGE_KEY = 'harbor.terminalComposerHeight';
-const DEFAULT_HEIGHT = 152;
-const MIN_EXPANDED_HEIGHT = 104;
-const COLLAPSE_THRESHOLD = 64;
-const COLLAPSED_HEIGHT = 28;
-
-function maxComposerHeight(): number {
-  if (typeof window === 'undefined') return 520;
-  return Math.max(180, Math.min(520, Math.floor(window.innerHeight * 0.6)));
-}
-
-function clampComposerHeight(h: number): number {
-  return Math.max(MIN_EXPANDED_HEIGHT, Math.min(maxComposerHeight(), Math.round(h)));
-}
-
-function loadInitialHeight(): number {
-  try {
-    const raw = window.localStorage.getItem(HEIGHT_STORAGE_KEY);
-    if (raw) {
-      const parsed = Number.parseInt(raw, 10);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        return clampComposerHeight(parsed);
-      }
-    }
-  } catch {
-    // Ignore storage failures in restricted contexts
-  }
-  return DEFAULT_HEIGHT;
-}
-
-function detectAutocompleteToken(
-  text: string,
-  caret: number,
-): AutocompleteMode | null {
-  if (caret < 0 || caret > text.length) return null;
-  const before = text.slice(0, caret);
-  const lineStart = before.lastIndexOf('\n') + 1;
-  const linePrefix = before.slice(lineStart);
-
-  const slashMatch = linePrefix.match(/^\/([^\s/]*)$/);
-  if (slashMatch) {
-    return {
-      kind: 'slash',
-      start: lineStart,
-      end: caret,
-      query: slashMatch[1].toLowerCase(),
-    };
-  }
-
-  const atMatch = linePrefix.match(/(?:^|\s)@([^\s@]*)$/);
-  if (atMatch) {
-    const rawQuery = atMatch[1];
-    const tokenStart = caret - rawQuery.length - 1;
-    return {
-      kind: 'at',
-      start: tokenStart,
-      end: caret,
-      query: rawQuery.toLowerCase(),
-    };
-  }
-
-  return null;
 }
 
 export function TerminalComposer(props: TerminalComposerProps) {
@@ -151,9 +81,7 @@ export function TerminalComposer(props: TerminalComposerProps) {
   );
   const [newTemplateTitle, setNewTemplateTitle] = createSignal('');
 
-  const [openPanel, setOpenPanel] = createSignal<
-    'context' | 'templates' | 'history' | null
-  >(null);
+  const [openPanel, setOpenPanel] = createSignal<ComposerPanel>(null);
 
   const [acToken, setAcToken] = createSignal<AutocompleteMode | null>(null);
   const [acDismissedKey, setAcDismissedKey] = createSignal<string | null>(null);
@@ -770,225 +698,38 @@ export function TerminalComposer(props: TerminalComposerProps) {
           </button>
 
           {/* Floating Autocomplete Popover (/ commands & @ files/vault) */}
-          <Show when={autocompleteOptions().length > 0}>
-            <div
-              ref={acListboxRef}
-              role="listbox"
-              aria-label="Composer suggestions"
-              class="absolute left-0 right-0 bottom-full mb-2 layer-popover max-h-56 max-w-xl overflow-y-auto rounded-xl border border-border-strong/90 bg-surface/95 p-1 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.55)] select-text"
-            >
-              <For each={autocompleteOptions()}>
-                {(opt, idx) => (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={idx() === acIndex()}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applyAutocompleteOption(opt);
-                    }}
-                    class={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                      idx() === acIndex()
-                        ? 'bg-surface-2 text-fg'
-                        : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
-                    }`}
-                  >
-                    <div class="flex items-center gap-2 min-w-0">
-                      <span class="rounded border border-border bg-canvas px-1.5 py-px font-mono-code text-[10px] text-fg-subtle shrink-0">
-                        {opt.badge}
-                      </span>
-                      <span class="font-mono-code text-fg truncate">
-                        {opt.label}
-                      </span>
-                    </div>
-                    <span class="font-mono-code text-[11px] text-fg-subtle truncate max-w-[200px] shrink-0">
-                      {opt.detail}
-                    </span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
+          <AutocompletePopover
+            options={autocompleteOptions()}
+            selectedIndex={acIndex()}
+            onMountRef={(el) => {
+              acListboxRef = el;
+            }}
+            onSelect={applyAutocompleteOption}
+          />
 
           {/* Toolbar Popovers: Context / Templates / History */}
-          <Show when={openPanel() !== null}>
-            <div class="absolute left-0 bottom-full mb-2 layer-popover w-80 max-w-[calc(100%-0.5rem)] max-h-64 overflow-y-auto rounded-xl border border-border-strong/90 bg-surface/95 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.55)] select-text">
-              <Show when={openPanel() === 'context'}>
-                <div class="p-2 space-y-2 text-xs">
-                  <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle px-1">
-                    Insert session context
-                  </div>
-                  <div class="space-y-1">
-                    <button
-                      type="button"
-                      disabled={activeDiffs().length === 0}
-                      onClick={() =>
-                        insertSnippet(formatChangedFilesContext(activeDiffs()))
-                      }
-                      class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-fg-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
-                    >
-                      <span>Changed files</span>
-                      <span class="font-mono-code text-2xs text-fg-subtle tabular-nums">
-                        {activeDiffs().length}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={openIssuesCount() === 0}
-                      onClick={() =>
-                        insertSnippet(formatOpenIssuesContext(activeIssues()))
-                      }
-                      class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-fg-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
-                    >
-                      <span>Open review issues</span>
-                      <span class="font-mono-code text-2xs text-fg-subtle tabular-nums">
-                        {openIssuesCount()}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={failedTestsCount() === 0}
-                      onClick={() =>
-                        insertSnippet(formatFailedTestsContext(activeTests()))
-                      }
-                      class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-fg-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
-                    >
-                      <span>Failed QA tests</span>
-                      <span class="font-mono-code text-2xs text-fg-subtle tabular-nums">
-                        {failedTestsCount()}
-                      </span>
-                    </button>
-                  </div>
-
-                  <Show when={enabledSecrets().length > 0}>
-                    <div class="border-t border-border pt-2 space-y-1">
-                      <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle px-1">
-                        Vault secret reference
-                      </div>
-                      <For each={enabledSecrets()}>
-                        {(sec) => (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              insertSnippet(formatSecretRefSnippet(sec))
-                            }
-                            class="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                          >
-                            <span class="font-mono-code text-xs text-fg truncate">
-                              {sec.key}
-                            </span>
-                            <span class="font-mono-code text-2xs text-fg-subtle shrink-0">
-                              {sec.env}
-                            </span>
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-
-              <Show when={openPanel() === 'templates'}>
-                <div class="p-2 space-y-2 text-xs">
-                  <div class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle px-1">
-                    Prompt templates
-                  </div>
-                  <Show when={draft().trim().length > 0}>
-                    <form
-                      onSubmit={handleSaveTemplate}
-                      class="flex items-center gap-1.5 px-1"
-                    >
-                      <input
-                        type="text"
-                        value={newTemplateTitle()}
-                        onInput={(e) => setNewTemplateTitle(e.currentTarget.value)}
-                        placeholder="Save draft as template…"
-                        class="min-w-0 flex-1 rounded-lg border border-border-strong bg-canvas px-2 py-1 text-2xs text-fg outline-none focus:border-accent"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!newTemplateTitle().trim()}
-                        class="rounded-lg bg-primary-bg px-2.5 py-1 text-2xs font-semibold text-primary-fg hover:bg-primary-hover disabled:opacity-45 cursor-pointer"
-                      >
-                        Save
-                      </button>
-                    </form>
-                  </Show>
-                  <div class="divide-y divide-border/60">
-                    <For each={templates()}>
-                      {(tpl) => (
-                        <div class="flex items-start justify-between gap-1.5 py-1.5 px-1 hover:bg-surface-2/60 rounded-lg transition">
-                          <button
-                            type="button"
-                            onClick={() => insertSnippet(tpl.body)}
-                            class="min-w-0 flex-1 text-left cursor-pointer"
-                          >
-                            <div class="font-medium text-fg truncate">
-                              {tpl.title}
-                            </div>
-                            <div class="text-2xs text-fg-subtle line-clamp-2">
-                              {tpl.body}
-                            </div>
-                          </button>
-                          <Show when={!tpl.builtin}>
-                            <button
-                              type="button"
-                              aria-label={`Delete template ${tpl.title}`}
-                              onClick={() => handleDeleteTemplate(tpl.id)}
-                              class="shrink-0 rounded-md p-1 text-fg-subtle hover:bg-surface-3 hover:text-danger cursor-pointer"
-                            >
-                              <IconX class="h-3 w-3" />
-                            </button>
-                          </Show>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </Show>
-
-              <Show when={openPanel() === 'history'}>
-                <div class="p-2 space-y-1.5 text-xs">
-                  <div class="flex items-center justify-between px-1">
-                    <span class="text-2xs font-semibold uppercase tracking-wider text-fg-subtle">
-                      Prompt history
-                    </span>
-                    <span class="font-mono-code text-[10px] text-fg-subtle">
-                      Alt+↑/↓
-                    </span>
-                  </div>
-                  <Show
-                    when={history().length > 0}
-                    fallback={
-                      <div class="px-2 py-2 text-2xs text-fg-subtle">
-                        Sent prompts will appear here.
-                      </div>
-                    }
-                  >
-                    <div class="divide-y divide-border/60">
-                      <For each={history()}>
-                        {(entry) => (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDraft(entry);
-                              setOpenPanel(null);
-                              focusTextarea();
-                            }}
-                            class="block w-full rounded-lg px-2 py-1.5 text-left hover:bg-surface-2 transition cursor-pointer"
-                          >
-                            <div class="font-mono-code text-2xs text-fg line-clamp-2 whitespace-pre-wrap">
-                              {entry}
-                            </div>
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-          </Show>
+          <ComposerToolbarPopover
+            openPanel={openPanel()}
+            diffs={activeDiffs()}
+            issues={activeIssues()}
+            tests={activeTests()}
+            openIssuesCount={openIssuesCount()}
+            failedTestsCount={failedTestsCount()}
+            enabledSecrets={enabledSecrets()}
+            draft={draft()}
+            templates={templates()}
+            newTemplateTitle={newTemplateTitle()}
+            history={history()}
+            onInsertSnippet={insertSnippet}
+            onNewTemplateTitleInput={setNewTemplateTitle}
+            onSaveTemplate={handleSaveTemplate}
+            onDeleteTemplate={handleDeleteTemplate}
+            onSelectHistory={(entry) => {
+              setDraft(entry);
+              setOpenPanel(null);
+              focusTextarea();
+            }}
+          />
 
           {/* Multiline Input */}
           <textarea
