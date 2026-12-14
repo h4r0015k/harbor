@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"harbor/internal/model"
 )
 
 const (
@@ -121,48 +119,4 @@ func (s *Store) TodayActivityCounts(now time.Time) (plansApproved, testsPassed, 
 		}
 	}
 	return plansApproved, testsPassed, commentsPosted, deploysTriggered, sessionsStarted
-}
-
-func (s *Store) ComputeWorkspaceStats() model.WorkspaceStats {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var stats model.WorkspaceStats
-	for _, ag := range s.snap.Agents {
-		if ag.Archived {
-			stats.ArchivedSessions++
-			continue
-		}
-		stats.ActiveSessions++
-		switch ag.Status {
-		case model.AgentStatusWorking, model.AgentStatusStarting:
-			stats.WorkingSessions++
-		case model.AgentStatusNeedsAttention:
-			stats.NeedsAttention++
-		default:
-			stats.IdleSessions++
-		}
-		for _, tgt := range ag.Targets {
-			stats.TotalAdditions += tgt.Additions
-			stats.TotalDeletions += tgt.Deletions
-			stats.TotalFilesChanged += tgt.FilesChanged
-		}
-		if plan := s.snap.Plans[ag.ID]; plan != nil && plan.Status == model.PlanStatusDraft {
-			stats.PendingPlans++
-		}
-		for _, iss := range s.snap.Issues[ag.ID] {
-			if iss.Status == model.IssueStatusOpen {
-				stats.OpenIssues++
-			}
-		}
-		for _, tc := range s.snap.Tests[ag.ID] {
-			if tc.Status == model.TestStatusPending || tc.Status == model.TestStatusRunning || tc.Status == model.TestStatusFailed {
-				stats.PendingTests++
-				if tc.Stage == model.TestStagePostDeploy {
-					stats.PendingPostDeployTests++
-				}
-			}
-		}
-	}
-	return stats
 }

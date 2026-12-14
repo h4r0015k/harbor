@@ -365,17 +365,6 @@ export function IconFlask(props: IconProps) {
   );
 }
 
-export function IconOverview(props: IconProps) {
-  return (
-    <SvgIcon class={props.class}>
-      <rect x="2.25" y="2.5" width="4.75" height="4.75" rx="1" />
-      <rect x="9" y="2.5" width="4.75" height="4.75" rx="1" />
-      <rect x="2.25" y="9" width="4.75" height="4.75" rx="1" />
-      <path d="M9 11.25h4.75M11.375 9v4.75" />
-    </SvgIcon>
-  );
-}
-
 export function IconKey(props: IconProps) {
   return (
     <SvgIcon class={props.class}>

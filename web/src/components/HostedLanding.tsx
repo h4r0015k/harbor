@@ -10,9 +10,7 @@ import {
   localDaemonDetected,
   newAgentModalOpen,
   openAgentInSplit,
-  openOverview,
   openSecrets,
-  overviewOpen,
   resetPreviewState,
   reviewTab,
   secretsOpen,
@@ -42,7 +40,6 @@ type ScenarioId =
   | 'issues'
   | 'tests'
   | 'deploy'
-  | 'overview'
   | 'secrets'
   | 'spawn';
 
@@ -71,11 +68,6 @@ const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
     id: 'deploy',
     label: 'Deploy',
     hint: 'Approve a pending production gate, open the in-pane deploy composer, or send failed run logs straight to Claude.',
-  },
-  {
-    id: 'overview',
-    label: 'Overview',
-    hint: 'Track GitHub PRs merged, opened, and reviewed today alongside workspace pulse and sessions needing attention.',
   },
   {
     id: 'secrets',
@@ -143,7 +135,6 @@ export function HostedLanding() {
   const currentTheme = () => getThemeDefinition(theme());
 
   const activeScenario = createMemo<ScenarioId>(() => {
-    if (overviewOpen()) return 'overview';
     if (secretsOpen()) return 'secrets';
     if (newAgentModalOpen() || workspacePanes().length > 1) return 'spawn';
     const tab = reviewTab();
@@ -178,12 +169,6 @@ export function HostedLanding() {
   });
 
   const applyScenario = (id: ScenarioId) => {
-    if (id === 'overview') {
-      setNewAgentModalOpen(false);
-      openOverview();
-      setMobilePane('terminal');
-      return;
-    }
     if (id === 'secrets') {
       setNewAgentModalOpen(false);
       openSecrets();
@@ -637,16 +622,15 @@ export function HostedLanding() {
 
             <div class="p-5">
               <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                06 · Overview &amp; Encrypted Secrets
+                06 · Encrypted Secrets
               </div>
               <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Daily PR pulse &amp; AES-256-GCM dev vault
+                Local AES-256-GCM dev vault
               </h3>
               <p class="text-sm leading-relaxed text-fg-muted">
-                Review GitHub PR activity, approvals, and sessions needing
-                attention in Overview, and store encrypted dev/staging logins,
-                tokens, and URLs with per-key <Code>MCP On</Code> access for{' '}
-                <Code>harbor_get_secret</Code>.
+                Store encrypted dev/staging logins, tokens, and URLs locally
+                with per-key <Code>MCP On</Code>, approval prompts, and HTTP
+                proxy isolation for <Code>harbor_run_with_secrets</Code>.
               </p>
             </div>
           </div>

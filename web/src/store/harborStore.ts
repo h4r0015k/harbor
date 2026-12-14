@@ -60,16 +60,6 @@ export {
   setJenkinsSavedHandler,
   testJenkinsConnection,
 } from './jenkinsStore';
-export {
-  closeOverview,
-  fetchGlobalStats,
-  globalStats,
-  globalStatsError,
-  globalStatsLoading,
-  overviewOpen,
-  refreshOverview,
-  setOverviewOpen,
-} from './overviewStore';
 import { announce } from './uiPrefs';
 import {
   fetchSecretAudit,
@@ -80,7 +70,6 @@ import {
   setSecretsOpen,
 } from './secretsStore';
 import { setJenkinsSavedHandler } from './jenkinsStore';
-import { fetchGlobalStats, setOverviewOpen } from './overviewStore';
 import {
   api,
   apiUrl,
@@ -1179,7 +1168,6 @@ export function openAgentInSplit(
   zone: DropZone = 'right',
 ): void {
   if (!hasAgent(agentId)) return;
-  setOverviewOpen(false);
   setSecretsOpen(false);
   const cur = normalizedWorkspacePanes();
 
@@ -1283,7 +1271,6 @@ export function toggleSplitNextAgent(): void {
 }
 
 export function selectAgent(id: string): void {
-  setOverviewOpen(false);
   setSecretsOpen(false);
   const previousMain = activeAgentId();
   const cur = workspacePanes().filter((paneId) => hasAgent(paneId));
@@ -3191,20 +3178,12 @@ export async function delegateTestToAgent(
 }
 
 export function openPostDeployTests(): void {
-  setOverviewOpen(false);
   setSecretsOpen(false);
   setTestsStageFilter('post_deploy');
   setReviewTab('tests');
 }
 
-export function openOverview(): void {
-  setSecretsOpen(false);
-  setOverviewOpen(true);
-  void fetchGlobalStats(false);
-}
-
 export function openSecrets(): void {
-  setOverviewOpen(false);
   setSecretsOpen(true);
   void fetchSecrets();
 }

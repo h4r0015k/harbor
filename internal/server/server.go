@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"harbor/internal/events"
-	"harbor/internal/github"
 	"harbor/internal/jenkins"
 	"harbor/internal/mcp"
 	"harbor/internal/secrets"
@@ -44,11 +42,8 @@ type Server struct {
 	bashSnaps   map[string]bashSnapEntry
 	deployMu    sync.Mutex
 	deployCache map[string]deployCacheEntry
-	prMu         sync.Mutex
-	prCache      map[string]prCacheEntry
-	statsMu      sync.Mutex
-	statsCache   statsCacheEntry
-	statsFetcher      func(ctx context.Context, now time.Time) (github.GlobalStatsResult, error)
+	prMu              sync.Mutex
+	prCache           map[string]prCacheEntry
 	deployAPI         deployClient
 	jenkinsCfg        *jenkins.ConfigStore
 	jenkinsChains     *jenkins.ChainManager
@@ -84,7 +79,6 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 		bashSnaps:     make(map[string]bashSnapEntry),
 		deployCache:   make(map[string]deployCacheEntry),
 		prCache:       make(map[string]prCacheEntry),
-		statsFetcher:  github.FetchGlobalStats,
 		deployAPI:     defaultDeployClient{},
 		jenkinsCfg:    jenkinsCfg,
 		jenkinsChains: jenkins.NewChainManager(),
@@ -103,7 +97,6 @@ func (s *Server) SetAuthToken(token string) {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
-	s.mux.HandleFunc("GET /api/stats", s.handleGetStats)
 	s.mux.HandleFunc("GET /api/secrets", s.handleListSecrets)
 	s.mux.HandleFunc("POST /api/secrets", s.handleCreateSecret)
 	s.mux.HandleFunc("POST /api/secrets/unlock", s.handleUnlockSecrets)

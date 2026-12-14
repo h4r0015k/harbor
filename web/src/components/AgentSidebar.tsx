@@ -17,9 +17,6 @@ import {
   isProtectedBranch,
   needsAttentionCount,
   openAgentInSplit,
-  openOverview,
-  overviewOpen,
-  closeOverview,
   openSecrets,
   secretsOpen,
   closeSecrets,
@@ -44,7 +41,6 @@ import {
   IconHelpCircle,
   IconKey,
   IconMoon,
-  IconOverview,
   IconPencil,
   IconPlus,
   IconRepo,
@@ -177,28 +173,6 @@ export function AgentSidebar() {
               </button>
             </div>
 
-            <div class="shrink-0 flex flex-col items-center border-b border-border py-2">
-              <button
-                type="button"
-                aria-label="Global overview"
-                aria-current={overviewOpen() ? 'page' : undefined}
-                title="Overview & PR stats"
-                onClick={() =>
-                  overviewOpen() ? closeOverview() : openOverview()
-                }
-                class={`relative flex h-8 w-8 items-center justify-center rounded-md border transition cursor-pointer ${
-                  overviewOpen()
-                    ? 'border-border-strong bg-surface-2 text-fg'
-                    : 'border-transparent text-fg-subtle hover:bg-surface-2 hover:text-fg'
-                }`}
-              >
-                <Show when={overviewOpen()}>
-                  <span class="absolute -left-[10px] inset-y-1.5 w-[2px] rounded-r bg-accent" />
-                </Show>
-                <IconOverview class="h-3.5 w-3.5" />
-              </button>
-            </div>
-
             <ul
               onScroll={() => setHoveredRail(null)}
               class="flex-1 overflow-y-auto py-2 space-y-1.5 flex flex-col items-center"
@@ -206,9 +180,7 @@ export function AgentSidebar() {
               <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () =>
-                    activeAgentId() === agent.id &&
-                    !overviewOpen() &&
-                    !secretsOpen();
+                    activeAgentId() === agent.id && !secretsOpen();
                   const meta = () => AGENT_STATUS_META[agent.status];
                   const paneNumber = () => getAgentPaneNumber(agent.id);
 
@@ -432,27 +404,6 @@ export function AgentSidebar() {
           </div>
         </div>
 
-        {/* Top Primary Nav: Overview */}
-        <div class="shrink-0 border-b border-border px-2 py-2">
-          <button
-            type="button"
-            aria-current={overviewOpen() ? 'page' : undefined}
-            onClick={() => (overviewOpen() ? closeOverview() : openOverview())}
-            class={`relative flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-              overviewOpen()
-                ? 'bg-surface-2 text-fg ring-1 ring-border-strong'
-                : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
-            }`}
-          >
-            <IconOverview
-              class={`h-3.5 w-3.5 ${
-                overviewOpen() ? 'text-accent' : 'text-fg-subtle'
-              }`}
-            />
-            <span>Overview</span>
-          </button>
-        </div>
-
         {/* Sessions Section Header & List */}
         <div class="flex-1 min-h-0 flex flex-col">
           <div class="flex shrink-0 items-center justify-between px-3 pt-2.5 pb-1.5">
@@ -489,9 +440,7 @@ export function AgentSidebar() {
               <For each={activeAgents()}>
                 {(agent) => {
                   const isSelected = () =>
-                    activeAgentId() === agent.id &&
-                    !overviewOpen() &&
-                    !secretsOpen();
+                    activeAgentId() === agent.id && !secretsOpen();
                   const meta = () => AGENT_STATUS_META[agent.status];
                   const stats = () => getAgentStats(agent);
                   const hasDiffStats = () =>

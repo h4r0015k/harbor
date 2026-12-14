@@ -12,7 +12,6 @@ import type {
   DirInfo,
   DispatchDeploymentInput,
   FeedbackItem,
-  GlobalStats,
   JenkinsConfig,
   JenkinsDiscoverResult,
   JenkinsJobMapping,
@@ -304,7 +303,6 @@ interface HarborAPI {
     repos: string[],
     proxySecretId?: string,
   ): Promise<JenkinsDiscoverResult>;
-  getGlobalStats(opts?: { refresh?: boolean }): Promise<GlobalStats>;
   listSecrets(): Promise<{
     secrets: SecretEntry[];
     keyBackend?: string;
@@ -955,11 +953,6 @@ const mockApi: HarborAPI = {
     return { injected: false };
   },
 
-  async getGlobalStats() {
-    const m = await import('./mockData');
-    return structuredClone(m.MOCK_GLOBAL_STATS);
-  },
-
   async listSecrets() {
     const ms = await getMockState();
     return {
@@ -1086,6 +1079,12 @@ const mockApi: HarborAPI = {
           : cur.description,
       allowMcp:
         patch.allowMcp !== undefined ? patch.allowMcp : cur.allowMcp,
+      requireApproval:
+        patch.requireApproval !== undefined
+          ? patch.requireApproval
+          : cur.requireApproval,
+      proxyOnly:
+        patch.proxyOnly !== undefined ? patch.proxyOnly : cur.proxyOnly,
       updatedAt: new Date().toISOString(),
     };
     ms.secrets[idx] = updated;
@@ -1574,11 +1573,6 @@ const httpApi: HarborAPI = {
     );
   },
 
-  getGlobalStats(opts) {
-    const qs = opts?.refresh ? '?refresh=1' : '';
-    return jsonRequest<GlobalStats>(apiUrl(`/api/stats${qs}`));
-  },
-
   listSecrets() {
     return jsonRequest<{
       secrets: SecretEntry[];
@@ -1771,7 +1765,6 @@ export const api: HarborAPI = {
     currentApi().cancelDeploymentRun(agentId, payload),
   sendDeploymentFailureToAgent: (agentId, payload) =>
     currentApi().sendDeploymentFailureToAgent(agentId, payload),
-  getGlobalStats: (opts) => currentApi().getGlobalStats(opts),
   listSecrets: () => currentApi().listSecrets(),
   unlockSecrets: (passphrase) => currentApi().unlockSecrets(passphrase),
   lockSecrets: () => currentApi().lockSecrets(),

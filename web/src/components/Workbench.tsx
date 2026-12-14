@@ -1,11 +1,9 @@
 import { type JSX, onCleanup, onMount, Show } from 'solid-js';
 import { isTypingContext } from '../lib/format';
 import {
-  closeOverview,
   closeSecrets,
   cycleReviewSize,
   cycleTheme,
-  overviewOpen,
   reviewOpen,
   reviewSize,
   reviewWidth,
@@ -26,7 +24,6 @@ import {
 } from '../store/harborStore';
 import { AgentSidebar } from './AgentSidebar';
 import { NewAgentModal } from './NewAgentModal';
-import { OverviewView } from './OverviewView';
 import { ReviewPanel } from './ReviewPanel';
 import { SecretApprovalToast } from './SecretApprovalToast';
 import { SecretsView } from './SecretsView';
@@ -66,7 +63,6 @@ export function Workbench(props: WorkbenchProps) {
       }
       if (e.altKey && !e.metaKey && !e.ctrlKey && e.key in ALT_TAB_KEYS) {
         e.preventDefault();
-        closeOverview();
         closeSecrets();
         setReviewOpen(true);
         setReviewTab(ALT_TAB_KEYS[e.key as keyof typeof ALT_TAB_KEYS]);
@@ -103,11 +99,10 @@ export function Workbench(props: WorkbenchProps) {
       if (
         e.key === 'Escape' &&
         !isTypingContext(e.target) &&
-        (overviewOpen() || secretsOpen())
+        secretsOpen()
       ) {
         e.preventDefault();
-        if (overviewOpen()) closeOverview();
-        if (secretsOpen()) closeSecrets();
+        closeSecrets();
         return;
       }
 
@@ -243,13 +238,6 @@ export function Workbench(props: WorkbenchProps) {
         </div>
       </Show>
 
-      {/* Full-Pane Overview */}
-      <Show when={overviewOpen()}>
-        <div class="flex-1 min-w-0 h-full overflow-hidden">
-          <OverviewView />
-        </div>
-      </Show>
-
       {/* Full-Pane Secrets Vault */}
       <Show when={secretsOpen()}>
         <div class="flex-1 min-w-0 h-full overflow-hidden">
@@ -257,10 +245,10 @@ export function Workbench(props: WorkbenchProps) {
         </div>
       </Show>
 
-      {/* Middle Pane: Active Agent Terminal (kept mounted when Overview/Secrets is open to preserve PTY WS) */}
+      {/* Middle Pane: Active Agent Terminal (kept mounted when Secrets is open to preserve PTY WS) */}
       <div
         class={
-          overviewOpen() || secretsOpen() || isReviewFull()
+          secretsOpen() || isReviewFull()
             ? 'hidden'
             : `flex-1 min-w-0 lg:min-w-[280px] h-full overflow-hidden ${
                 props.mobilePane && !showMobilePane('terminal')
@@ -273,7 +261,7 @@ export function Workbench(props: WorkbenchProps) {
       </div>
 
       {/* Right Pane: Code & PR Review */}
-      <Show when={!overviewOpen() && !secretsOpen() && reviewOpen()}>
+      <Show when={!secretsOpen() && reviewOpen()}>
         <Show when={!isReviewFull()}>
           <div
             role="separator"
