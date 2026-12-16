@@ -285,167 +285,137 @@ export function TerminalPane() {
                   {/* Clean single-slot target control */}
                   <Show when={primaryTarget()}>
                     {(target) => (
-                      <Show
-                        when={extraCount() > 0}
-                        fallback={
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyTarget(target())}
-                            title={`${target().kind} · ${target().path} (click to copy ${target().branch ? 'branch' : 'path'})${isWarnBranch() ? ' — editing directly on protected branch' : ''}`}
-                            class={`inline-flex max-w-[240px] items-center gap-1.5 rounded border px-2 py-0.5 font-mono-code text-xs transition cursor-pointer min-w-0 ${
-                              isWarnBranch()
-                                ? 'border-warn-border bg-warn-bg text-warn hover:brightness-110'
-                                : 'border-border bg-canvas hover:border-border-strong text-fg-muted'
-                            }`}
-                          >
-                            <Show
-                              when={copiedTargetId() === target().id}
-                              fallback={<TargetKindIcon kind={target().kind} />}
-                            >
-                              <IconCheck class="h-3 w-3 shrink-0 text-ok" />
-                            </Show>
-                            <span class="truncate">
-                              {copiedTargetId() === target().id
-                                ? 'copied'
-                                : (target().branch ?? target().name)}
+                      <div class="relative min-w-0" data-targets-picker>
+                        <button
+                          type="button"
+                          aria-haspopup="menu"
+                          aria-expanded={targetsOpen()}
+                          onClick={() => setTargetsOpen((v) => !v)}
+                          title={`${target().kind} · ${target().path} — click to view, copy, or detach targets${isWarnBranch() ? ' (editing directly on protected branch)' : ''}`}
+                          class={`inline-flex max-w-full items-center gap-1.5 rounded border px-2 py-0.5 font-mono-code text-xs transition cursor-pointer min-w-0 ${
+                            isWarnBranch()
+                              ? 'border-warn-border bg-warn-bg text-warn hover:brightness-110'
+                              : 'border-border bg-canvas hover:border-border-strong text-fg-muted'
+                          }`}
+                        >
+                          <TargetKindIcon kind={target().kind} />
+                          <span class="max-w-[140px] truncate">
+                            {target().branch ?? target().name}
+                          </span>
+                          <Show when={extraCount() > 0}>
+                            <span class="shrink-0 text-fg-subtle">
+                              +{extraCount()}
                             </span>
-                          </button>
-                        }
-                      >
-                        <div class="relative min-w-0" data-targets-picker>
-                          <button
-                            type="button"
-                            aria-haspopup="menu"
-                            aria-expanded={targetsOpen()}
-                            onClick={() => setTargetsOpen((v) => !v)}
-                            title="View all attached worktrees, repos, and folders"
-                            class="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 font-mono-code text-xs text-fg-muted transition cursor-pointer min-w-0"
-                          >
-                            <TargetKindIcon kind={target().kind} />
-                            <span class="max-w-[140px] truncate">
-                              {target().branch ?? target().name}
-                            </span>
-                            <span class="shrink-0 text-fg-subtle">+{extraCount()}</span>
-                            <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
-                          </button>
+                          </Show>
+                          <IconChevronDown class="h-3 w-3 shrink-0 text-fg-subtle" />
+                        </button>
 
-                          <Show when={targetsOpen()}>
-                            <div
-                              role="menu"
-                              aria-label="Attached workspace targets"
-                              class="absolute left-0 top-full mt-1 z-30 w-72 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
-                            >
-                              <div class="px-2.5 py-1 text-2xs font-medium uppercase tracking-wider text-fg-subtle">
-                                Attached targets ({agent().targets.length})
-                              </div>
-                              <div class="divide-y divide-border">
-                                <For each={agent().targets}>
-                                  {(t) => {
-                                    const copied = () =>
-                                      copiedTargetId() === t.id;
-                                    const warnBranch = () =>
-                                      t.filesChanged > 0 &&
-                                      isProtectedBranch(t.branch);
-                                    const canDetach = () =>
-                                      agent().targets.length > 1 &&
-                                      !(
-                                        t.kind === 'folder' &&
-                                        t.path === agent().cwd
-                                      );
-                                    return (
-                                      <div
-                                        role="menuitem"
-                                        class="flex items-start justify-between gap-2 px-2.5 py-2 hover:bg-surface-2 transition"
+                        <Show when={targetsOpen()}>
+                          <div
+                            role="menu"
+                            aria-label="Attached workspace targets"
+                            class="absolute left-0 top-full mt-1 z-30 w-72 rounded-md border border-border-strong bg-surface py-1 shadow-xl"
+                          >
+                            <div class="px-2.5 py-1 text-2xs font-medium uppercase tracking-wider text-fg-subtle">
+                              Attached targets ({agent().targets.length})
+                            </div>
+                            <div class="divide-y divide-border">
+                              <For each={agent().targets}>
+                                {(t) => {
+                                  const copied = () =>
+                                    copiedTargetId() === t.id;
+                                  const warnBranch = () =>
+                                    t.filesChanged > 0 &&
+                                    isProtectedBranch(t.branch);
+                                  return (
+                                    <div
+                                      role="menuitem"
+                                      class="flex items-start justify-between gap-2 px-2.5 py-2 hover:bg-surface-2 transition"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleCopyTarget(t)
+                                        }
+                                        title={`Click to copy ${t.branch ? 'branch' : 'path'}`}
+                                        class="flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
                                       >
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleCopyTarget(t)
-                                          }
-                                          title={`Click to copy ${t.branch ? 'branch' : 'path'}`}
-                                          class="flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
-                                        >
-                                          <div class="mt-0.5">
-                                            <Show
-                                              when={copied()}
-                                              fallback={
-                                                <TargetKindIcon kind={t.kind} />
-                                              }
-                                            >
-                                              <IconCheck class="h-3 w-3 text-ok" />
-                                            </Show>
-                                          </div>
-                                          <div class="min-w-0">
-                                            <div class="flex items-center gap-1.5">
-                                              <span class="text-xs font-medium text-fg">
-                                                {t.name}
-                                              </span>
-                                              <span class="rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-subtle">
-                                                {t.kind}
-                                              </span>
-                                              <Show when={warnBranch()}>
-                                                <span class="rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-2xs text-warn">
-                                                  protected
-                                                </span>
-                                              </Show>
-                                            </div>
-                                            <Show when={t.branch}>
-                                              <div
-                                                class={`truncate font-mono-code text-2xs ${
-                                                  warnBranch()
-                                                    ? 'text-warn'
-                                                    : 'text-fg-muted'
-                                                }`}
-                                              >
-                                                {copied() ? 'copied!' : t.branch}
-                                              </div>
-                                            </Show>
-                                            <div class="truncate font-mono-code text-2xs text-fg-subtle">
-                                              {t.path}
-                                            </div>
-                                          </div>
-                                        </button>
-                                        <div class="flex items-center gap-1.5 shrink-0 font-mono-code tabular-nums text-2xs">
-                                          <span>
-                                            <span class="text-ok">
-                                              +{t.additions}
-                                            </span>{' '}
-                                            <span class="text-danger">
-                                              -{t.deletions}
-                                            </span>
-                                          </span>
-                                          <Show when={canDetach()}>
-                                            <button
-                                              type="button"
-                                              aria-label={`Detach ${t.name} from session`}
-                                              title="Detach from session"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (
-                                                  agent().targets.length <= 2
-                                                ) {
-                                                  setTargetsOpen(false);
-                                                }
-                                                void removeAgentTarget(
-                                                  agent().id,
-                                                  t.id,
-                                                );
-                                              }}
-                                              class="rounded p-0.5 text-fg-subtle hover:bg-surface-3 hover:text-danger transition cursor-pointer"
-                                            >
-                                              <IconX class="h-3 w-3" />
-                                            </button>
+                                        <div class="mt-0.5">
+                                          <Show
+                                            when={copied()}
+                                            fallback={
+                                              <TargetKindIcon kind={t.kind} />
+                                            }
+                                          >
+                                            <IconCheck class="h-3 w-3 text-ok" />
                                           </Show>
                                         </div>
+                                        <div class="min-w-0">
+                                          <div class="flex items-center gap-1.5">
+                                            <span class="text-xs font-medium text-fg">
+                                              {t.name}
+                                            </span>
+                                            <span class="rounded border border-border bg-canvas px-1 font-mono-code text-2xs text-fg-subtle">
+                                              {t.kind}
+                                            </span>
+                                            <Show when={warnBranch()}>
+                                              <span class="rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-2xs text-warn">
+                                                protected
+                                              </span>
+                                            </Show>
+                                          </div>
+                                          <Show when={t.branch}>
+                                            <div
+                                              class={`truncate font-mono-code text-2xs ${
+                                                warnBranch()
+                                                  ? 'text-warn'
+                                                  : 'text-fg-muted'
+                                              }`}
+                                            >
+                                              {copied() ? 'copied!' : t.branch}
+                                            </div>
+                                          </Show>
+                                          <div class="truncate font-mono-code text-2xs text-fg-subtle">
+                                            {t.path}
+                                          </div>
+                                        </div>
+                                      </button>
+                                      <div class="flex items-center gap-1.5 shrink-0 font-mono-code tabular-nums text-2xs">
+                                        <span>
+                                          <span class="text-ok">
+                                            +{t.additions}
+                                          </span>{' '}
+                                          <span class="text-danger">
+                                            -{t.deletions}
+                                          </span>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          aria-label={`Detach ${t.name} from session`}
+                                          title="Detach from session"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (agent().targets.length <= 1) {
+                                              setTargetsOpen(false);
+                                            }
+                                            void removeAgentTarget(
+                                              agent().id,
+                                              t.id,
+                                            );
+                                          }}
+                                          class="rounded p-0.5 text-fg-subtle hover:bg-surface-3 hover:text-danger transition cursor-pointer"
+                                        >
+                                          <IconX class="h-3 w-3" />
+                                        </button>
                                       </div>
-                                    );
-                                  }}
-                                </For>
-                              </div>
+                                    </div>
+                                  );
+                                }}
+                              </For>
                             </div>
-                          </Show>
-                        </div>
-                      </Show>
+                          </div>
+                        </Show>
+                      </div>
                     )}
                   </Show>
                 </div>

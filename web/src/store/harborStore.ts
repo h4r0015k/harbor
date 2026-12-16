@@ -159,6 +159,9 @@ interface HarborState {
   deploymentsByAgent: Record<string, RepoDeployments[]>;
   deploymentsLoadingByAgent: Record<string, boolean>;
   deploymentsErrorByAgent: Record<string, string | null>;
+  reviewTabByAgent: Record<string, ReviewTab>;
+  diffModeByAgent: Record<string, DiffMode>;
+  testsStageFilterByAgent: Record<string, 'all' | TestStage>;
 }
 
 export type FileReviewState = 'unreviewed' | 'viewed' | 'outdated';
@@ -187,16 +190,27 @@ const [state, setState] = createStore<HarborState>({
   deploymentsByAgent: {},
   deploymentsLoadingByAgent: {},
   deploymentsErrorByAgent: {},
+  reviewTabByAgent: {},
+  diffModeByAgent: {},
+  testsStageFilterByAgent: {},
 });
 
 // Scalar UI signals
 const [activeAgentId, setActiveAgentId] = createSignal<string | null>(null);
-const [reviewTab, _setReviewTab] = createSignal<ReviewTab>(
+const [_fallbackReviewTab, _setFallbackReviewTab] = createSignal<ReviewTab>(
   IS_HOSTED_BUILD || isMockMode() ? 'plan' : 'local',
 );
-function setReviewTab(next: ReviewTab): void {
-  _setReviewTab(next);
+const reviewTab = (): ReviewTab => {
   const id = activeAgentId();
+  return (id && state.reviewTabByAgent[id]) || _fallbackReviewTab();
+};
+function setReviewTab(next: ReviewTab, agentId?: string): void {
+  const id = agentId ?? activeAgentId();
+  if (id) {
+    setState('reviewTabByAgent', id, next);
+  } else {
+    _setFallbackReviewTab(next);
+  }
   if (id && state.terminalBannerByAgent[id]?.tab === next) {
     setState('terminalBannerByAgent', id, null);
   }
@@ -212,13 +226,22 @@ function setReviewTab(next: ReviewTab): void {
     void loadAgentPRs(id);
   }
 }
-const [diffMode, _setDiffMode] = createSignal<DiffMode>('working');
+const [_fallbackDiffMode, _setFallbackDiffMode] =
+  createSignal<DiffMode>('working');
+const diffMode = (): DiffMode => {
+  const id = activeAgentId();
+  return (id && state.diffModeByAgent[id]) || _fallbackDiffMode();
+};
 function setDiffMode(
   next: DiffMode | ((prev: DiffMode) => DiffMode),
 ): void {
   const resolved = typeof next === 'function' ? next(diffMode()) : next;
-  _setDiffMode(resolved);
   const id = activeAgentId();
+  if (id) {
+    setState('diffModeByAgent', id, resolved);
+  } else {
+    _setFallbackDiffMode(resolved);
+  }
   if (!id || isMockMode()) return;
   void api
     .getDiff(id, resolved)
@@ -233,9 +256,23 @@ function setDiffMode(
 }
 const [diffViewStyle, setDiffViewStyle] =
   createSignal<DiffViewStyle>('unified');
-const [testsStageFilter, setTestsStageFilter] = createSignal<
+const [_fallbackTestsStageFilter, _setFallbackTestsStageFilter] = createSignal<
   'all' | TestStage
 >('all');
+const testsStageFilter = (): 'all' | TestStage => {
+  const id = activeAgentId();
+  return (
+    (id && state.testsStageFilterByAgent[id]) || _fallbackTestsStageFilter()
+  );
+};
+function setTestsStageFilter(next: 'all' | TestStage): void {
+  const id = activeAgentId();
+  if (id) {
+    setState('testsStageFilterByAgent', id, next);
+  } else {
+    _setFallbackTestsStageFilter(next);
+  }
+}
 const [jumpTarget, setJumpTarget] = createSignal<DiffJumpTarget | null>(null);
 const [sidebarOpen, setSidebarOpen] = createSignal(true);
 const [sidebarCompact, setSidebarCompact] = createSignal(false);
@@ -997,9 +1034,7 @@ function connectEventStream(): void {
       ev.payload.status === 'draft' &&
       (!prev || ev.payload.version > prev.version)
     ) {
-      if (ev.agentId === activeAgentId()) {
-        setReviewTab('plan');
-      }
+      setReviewTab('plan', ev.agentId);
       setState('terminalBannerByAgent', ev.agentId, {
         tab: 'plan',
         text: `Plan v${ev.payload.version} ready for review`,
@@ -1026,9 +1061,7 @@ function connectEventStream(): void {
     setState('issuesByAgent', ev.agentId, ev.payload);
     const openCount = ev.payload.filter((i) => i.status === 'open').length;
     if (hasNewOpen) {
-      if (ev.agentId === activeAgentId()) {
-        setReviewTab('issues');
-      }
+      setReviewTab('issues', ev.agentId);
       setState('terminalBannerByAgent', ev.agentId, {
         tab: 'issues',
         text: `${openCount} finding${openCount === 1 ? '' : 's'} posted`,
@@ -1563,6 +1596,9 @@ function removeAgentLocalState(id: string): void {
   setState('deploymentsByAgent', produce((m) => { delete m[id]; }));
   setState('deploymentsLoadingByAgent', produce((m) => { delete m[id]; }));
   setState('deploymentsErrorByAgent', produce((m) => { delete m[id]; }));
+  setState('reviewTabByAgent', produce((m) => { delete m[id]; }));
+  setState('diffModeByAgent', produce((m) => { delete m[id]; }));
+  setState('testsStageFilterByAgent', produce((m) => { delete m[id]; }));
 
   const nextPanes = workspacePanes().filter((paneId) => paneId !== id && hasAgent(paneId));
 
