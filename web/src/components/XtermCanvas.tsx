@@ -1,5 +1,5 @@
 import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
+import { type ILink, Terminal } from '@xterm/xterm';
 import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { isMockMode, wsUrl } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
@@ -10,11 +10,65 @@ import {
   getTerminalFontSize,
   getTerminalScrollback,
   hasAgent,
+  openImagePreview,
   recordTerminalHistoryOnly,
   setAgentStatus,
   subscribeTerminalOutput,
   theme,
 } from '../store/harborStore';
+
+const IMAGE_PATH_RE =
+  /(?:~\/|\/|\.\.?\/|[A-Za-z0-9_.-]+\/)[^\s"'`<>()[\]{}]+?\.(?:png|jpe?g|webp|gif|bmp|avif)/gi;
+
+const LEADING_BOUNDARY_RE = /[\s"'`(\[<=,:]/;
+const TRAILING_BOUNDARY_RE = /[\s"'`)\]>.,;:!?]/;
+
+interface ImageLineMatch {
+  path: string;
+  startIndex: number; // 0-based
+  endIndex: number;   // exclusive 0-based
+}
+
+function findImageMatchesInLine(text: string): ImageLineMatch[] {
+  const matches: ImageLineMatch[] = [];
+  IMAGE_PATH_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = IMAGE_PATH_RE.exec(text)) !== null) {
+    const raw = m[0];
+    const start = m.index;
+    const end = start + raw.length;
+    if (start > 0 && !LEADING_BOUNDARY_RE.test(text[start - 1])) {
+      continue;
+    }
+    if (start >= 2 && text.slice(Math.max(0, start - 7), start).includes('://')) {
+      continue;
+    }
+    if (end < text.length && !TRAILING_BOUNDARY_RE.test(text[end])) {
+      continue;
+    }
+    matches.push({ path: raw, startIndex: start, endIndex: end });
+  }
+  return matches;
+}
+
+function collectTerminalImagePaths(term: Terminal): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const buf = term.buffer.active;
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    if (!line) continue;
+    const text = line.translateToString(true);
+    if (!text) continue;
+    for (const match of findImageMatchesInLine(text)) {
+      if (!seen.has(match.path)) {
+        seen.add(match.path);
+        ordered.push(match.path);
+      }
+    }
+  }
+  return ordered;
+}
 
 interface XtermCanvasProps {
   agentId: string;
@@ -250,6 +304,48 @@ export function XtermCanvas(props: XtermCanvasProps) {
     term.open(containerRef);
     safeFit();
 
+    const linkProvider = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        if (!term) {
+          callback(undefined);
+          return;
+        }
+        const line = term.buffer.active.getLine(bufferLineNumber - 1);
+        if (!line) {
+          callback(undefined);
+          return;
+        }
+        const text = line.translateToString(true);
+        const matches = findImageMatchesInLine(text);
+        if (matches.length === 0) {
+          callback(undefined);
+          return;
+        }
+        const activeTerm = term;
+        const links: ILink[] = matches.map((m) => ({
+          range: {
+            start: { x: m.startIndex + 1, y: bufferLineNumber },
+            end: { x: m.endIndex, y: bufferLineNumber },
+          },
+          text: m.path,
+          decorations: {
+            pointerCursor: true,
+            underline: true,
+          },
+          activate() {
+            const allPaths = collectTerminalImagePaths(activeTerm);
+            const list = allPaths.length > 0 ? allPaths : [m.path];
+            const idx = Math.max(0, list.indexOf(m.path));
+            openImagePreview(
+              list.map((p) => ({ path: p, agentId: props.agentId })),
+              idx,
+            );
+          },
+        }));
+        callback(links);
+      },
+    });
+
     lastSessionKey = sessionKey();
 
     let cleanupIO: () => void;
@@ -290,6 +386,7 @@ export function XtermCanvas(props: XtermCanvasProps) {
       if (fitFrameId !== null) {
         cancelAnimationFrame(fitFrameId);
       }
+      linkProvider.dispose();
       resizeObserver.disconnect();
       cleanupIO();
       term?.dispose();

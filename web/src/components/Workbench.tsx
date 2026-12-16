@@ -23,6 +23,7 @@ import {
   toggleSplitNextAgent,
 } from '../store/harborStore';
 import { AgentSidebar } from './AgentSidebar';
+import { ImagePreviewModal } from './ImagePreviewModal';
 import { NewAgentModal } from './NewAgentModal';
 import { ReviewPanel } from './ReviewPanel';
 import { SecretApprovalToast } from './SecretApprovalToast';
@@ -297,6 +298,7 @@ export function Workbench(props: WorkbenchProps) {
       </Show>
 
       <NewAgentModal />
+      <ImagePreviewModal />
       <ShortcutsModal />
       <SecretApprovalToast />
     </div>

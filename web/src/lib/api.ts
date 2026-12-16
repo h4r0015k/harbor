@@ -87,6 +87,14 @@ export function apiUrl(path: string): string {
   return base ? `${base}${path}` : path;
 }
 
+export function localImageUrl(path: string, agentId?: string): string {
+  const params = new URLSearchParams({ path });
+  if (agentId) {
+    params.set('agentId', agentId);
+  }
+  return apiUrl(`/api/fs/image?${params.toString()}`);
+}
+
 export function wsUrl(path: string): string {
   const base = daemonBaseUrl();
   if (base) {

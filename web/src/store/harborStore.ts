@@ -249,6 +249,39 @@ const [sidebarWidth, setSidebarWidth] = createSignal(248);
 const [reviewWidth, setReviewWidth] = createSignal(540);
 const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
 const [newAgentParentId, setNewAgentParentId] = createSignal<string | null>(null);
+export interface ImagePreviewItem {
+  path: string;
+  agentId?: string;
+}
+
+export interface ImagePreviewState {
+  images: ImagePreviewItem[];
+  index: number;
+}
+
+const [imagePreview, setImagePreview] =
+  createSignal<ImagePreviewState | null>(null);
+
+export function openImagePreview(
+  images: ImagePreviewItem[],
+  index = 0,
+): void {
+  if (images.length === 0) return;
+  const clamped = Math.max(0, Math.min(index, images.length - 1));
+  setImagePreview({ images, index: clamped });
+}
+
+export function setImagePreviewIndex(index: number): void {
+  const cur = imagePreview();
+  if (!cur || cur.images.length === 0) return;
+  const clamped = Math.max(0, Math.min(index, cur.images.length - 1));
+  setImagePreview({ ...cur, index: clamped });
+}
+
+export function closeImagePreview(): void {
+  setImagePreview(null);
+}
+
 const [shortcutsModalOpen, setShortcutsModalOpen] = createSignal(false);
 
 export function openNewAgentModal(parentId?: string | null): void {
@@ -3319,6 +3352,7 @@ export {
   setNewAgentModalOpen,
   newAgentParentId,
   setNewAgentParentId,
+  imagePreview,
   shortcutsModalOpen,
   setShortcutsModalOpen,
   localDaemonDetected,
