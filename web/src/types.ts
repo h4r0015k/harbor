@@ -100,6 +100,8 @@ export interface DiffFile {
   deletions: number;
   binary?: boolean;
   generated?: boolean;
+  mustReview?: boolean;
+  mustReviewReason?: string;
   tooLarge?: boolean;
   truncated?: boolean;
   omittedLines?: number;

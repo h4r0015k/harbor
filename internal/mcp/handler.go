@@ -231,17 +231,22 @@ func (h *Handler) callTool(ctx context.Context, agent model.Agent, name string, 
 
 func (h *Handler) toolReportChanges(agent model.Agent, rawArgs json.RawMessage) (string, bool) {
 	var args struct {
-		Paths   []string `json:"paths"`
-		Summary string   `json:"summary"`
+		Paths      []string `json:"paths"`
+		MustReview []struct {
+			Path   string `json:"path"`
+			Reason string `json:"reason"`
+		} `json:"mustReview"`
+		Summary string `json:"summary"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return fmt.Sprintf("invalid arguments: %v", err), true
 	}
-	if len(args.Paths) == 0 {
-		return "paths array must contain at least one file or repository path", true
+	if len(args.Paths) == 0 && len(args.MustReview) == 0 {
+		return "supply paths and/or mustReview entries", true
 	}
 
 	var recorded []string
+	var flagged []string
 	var ignored []string
 	var latestAgent model.Agent
 	anyTargetAdded := false
@@ -276,8 +281,32 @@ func (h *Handler) toolReportChanges(agent model.Agent, rawArgs json.RawMessage) 
 		}
 	}
 
-	if len(recorded) == 0 {
-		return fmt.Sprintf("none of the supplied paths resolved to a git repository (%s)", strings.Join(ignored, ", ")), true
+	for _, mr := range args.MustReview {
+		p := strings.TrimSpace(mr.Path)
+		if p == "" {
+			continue
+		}
+		repoRoot, relPath, ok := git.ResolveRepoFile(p, agent.Cwd)
+		if !ok || relPath == "" {
+			ignored = append(ignored, p)
+			continue
+		}
+		updated, targetAdded, changed, err := h.store.RecordMustReview(agent.ID, repoRoot, relPath, mr.Reason)
+		if err != nil {
+			return fmt.Sprintf("failed to flag mustReview %q: %v", p, err), true
+		}
+		latestAgent = updated
+		if targetAdded {
+			anyTargetAdded = true
+		}
+		if changed {
+			anyChanged = true
+		}
+		flagged = append(flagged, repoRoot+":"+relPath)
+	}
+
+	if len(recorded) == 0 && len(flagged) == 0 {
+		return fmt.Sprintf("none of the supplied paths resolved to a git repository file (%s)", strings.Join(ignored, ", ")), true
 	}
 
 	if anyTargetAdded && h.watcher != nil {
@@ -294,7 +323,14 @@ func (h *Handler) toolReportChanges(agent model.Agent, rawArgs json.RawMessage) 
 		go h.refreshDiff(agent.ID)
 	}
 
-	msg := fmt.Sprintf("Recorded %d path(s) for session %s: %s", len(recorded), agent.ID, strings.Join(recorded, ", "))
+	var parts []string
+	if len(recorded) > 0 {
+		parts = append(parts, fmt.Sprintf("Recorded %d path(s): %s", len(recorded), strings.Join(recorded, ", ")))
+	}
+	if len(flagged) > 0 {
+		parts = append(parts, fmt.Sprintf("Flagged %d must-review file(s): %s", len(flagged), strings.Join(flagged, ", ")))
+	}
+	msg := strings.Join(parts, "; ")
 	if len(ignored) > 0 {
 		msg += fmt.Sprintf(" (skipped non-git paths: %s)", strings.Join(ignored, ", "))
 	}

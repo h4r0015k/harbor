@@ -478,6 +478,17 @@ export function DiffFileCard(props: DiffFileCardProps) {
           </Show>
 
           <div class="flex items-center gap-2 shrink-0">
+            <Show when={props.file.mustReview}>
+              <span
+                title={
+                  props.file.mustReviewReason ||
+                  'Flagged by Claude for careful review'
+                }
+                class="rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 text-2xs font-medium text-warn"
+              >
+                Must review
+              </span>
+            </Show>
             <Show when={props.isOffPlan}>
               <span
                 title="File not listed in current plan steps"
@@ -586,6 +597,17 @@ export function DiffFileCard(props: DiffFileCardProps) {
       </Show>
 
       <Show when={!props.collapsed}>
+        <Show when={props.file.mustReview}>
+          <div class="flex items-center gap-2 border-b border-border border-l-2 border-l-warn bg-warn-bg/35 px-3 py-1.5 text-xs">
+            <span class="shrink-0 rounded border border-warn-border bg-warn-bg px-1.5 py-px font-mono-code text-2xs font-semibold uppercase text-warn">
+              Must review
+            </span>
+            <span class="text-fg/90 leading-snug">
+              {props.file.mustReviewReason ||
+                'Flagged as a complex or sensitive change.'}
+            </span>
+          </div>
+        </Show>
         <Show
           when={!props.file.binary}
           fallback={

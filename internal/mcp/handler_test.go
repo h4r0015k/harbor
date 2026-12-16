@@ -151,6 +151,31 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 		t.Fatalf("expected auto-attached extRepo + touched file, got %+v", updated)
 	}
 
+	// 4b. harbor_report_changes with mustReview flag + reason
+	rec = postRPC(t, mux, agent.ID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      30,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "harbor_report_changes",
+			"arguments": map[string]any{
+				"mustReview": []map[string]any{
+					{
+						"path":   targetFile,
+						"reason": "State transition & refund guard needs careful review",
+					},
+				},
+			},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("harbor_report_changes mustReview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	updated, ok = st.GetAgent(agent.ID)
+	if !ok || updated.TouchedRepos[extRepo].MustReview["service.go"] != "State transition & refund guard needs careful review" {
+		t.Fatalf("expected mustReview reason persisted for service.go, got %+v", updated.TouchedRepos[extRepo])
+	}
+
 	// 5. harbor_submit_plan + harbor_update_plan_step + harbor_raise_issues
 	rec = postRPC(t, mux, agent.ID, map[string]any{
 		"jsonrpc": "2.0",

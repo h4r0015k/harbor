@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -55,8 +56,9 @@ func cloneAgent(a model.Agent) model.Agent {
 		cp := make(map[string]model.SessionRepoTouch, len(a.TouchedRepos))
 		for k, v := range a.TouchedRepos {
 			cp[k] = model.SessionRepoTouch{
-				Files:    slices.Clone(v.Files),
-				AllFiles: v.AllFiles,
+				Files:      slices.Clone(v.Files),
+				AllFiles:   v.AllFiles,
+				MustReview: maps.Clone(v.MustReview),
 			}
 		}
 		a.TouchedRepos = cp

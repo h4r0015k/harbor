@@ -91,6 +91,7 @@ export function LocalDiffView() {
   const [railOpen, setRailOpen] = createSignal(true);
   const [wrapLines, setWrapLines] = createSignal(true);
   const [offPlanOnly, setOffPlanOnly] = createSignal(false);
+  const [mustReviewOnly, setMustReviewOnly] = createSignal(false);
 
   let scrollContainerRef: HTMLDivElement | undefined;
 
@@ -98,6 +99,7 @@ export function LocalDiffView() {
     activeAgentId();
     setSelectedTargetId('all');
     setOffPlanOnly(false);
+    setMustReviewOnly(false);
     setQueueOpen(false);
     setFileMenuOpen(false);
     setHighlightedLineKey(null);
@@ -116,6 +118,7 @@ export function LocalDiffView() {
     diffMode();
     selectedTargetId();
     offPlanOnly();
+    mustReviewOnly();
     setCurrentIndex(0);
     setLineTarget(null);
   });
@@ -140,13 +143,21 @@ export function LocalDiffView() {
     return keys;
   });
 
+  const mustReviewCount = createMemo(
+    () => activeDiffs().filter((f) => f.mustReview).length,
+  );
+
   const filteredDiffs = createMemo<DiffFile[]>(() => {
     const scope = selectedTargetId();
     const onlyOffPlan = offPlanOnly() && offPlanKeys().size > 0;
+    const onlyMustReview = mustReviewOnly() && mustReviewCount() > 0;
     const offSet = offPlanKeys();
     return activeDiffs().filter((f) => {
       if (scope !== 'all' && f.targetId !== scope) return false;
       if (onlyOffPlan && !offSet.has(diffFileKey(f.targetId, f.path))) {
+        return false;
+      }
+      if (onlyMustReview && !f.mustReview) {
         return false;
       }
       return true;
@@ -865,6 +876,22 @@ export function LocalDiffView() {
             </div>
           </Show>
 
+          <Show when={mustReviewCount() > 0}>
+            <button
+              type="button"
+              aria-pressed={mustReviewOnly()}
+              onClick={() => setMustReviewOnly((v) => !v)}
+              title="Show only complex or critical files flagged by Claude for careful review"
+              class={`rounded border px-1.5 py-0.5 text-xs transition cursor-pointer ${
+                mustReviewOnly()
+                  ? 'border-warn-border bg-warn-bg text-warn font-medium'
+                  : 'border-warn-border/45 bg-warn-bg/35 text-warn hover:bg-warn-bg/60'
+              }`}
+            >
+              Must review ({mustReviewCount()})
+            </button>
+          </Show>
+
           <Show when={offPlanKeys().size > 0}>
             <button
               type="button"
@@ -977,9 +1004,11 @@ export function LocalDiffView() {
             when={visibleFiles().length > 0}
             fallback={
               <div class="p-8 text-center text-xs text-fg-subtle">
-                {offPlanOnly()
-                  ? 'No off-plan files changed.'
-                  : `No ${diffMode() === 'working' ? 'uncommitted' : 'branch'} changes made by this session yet.`}
+                {mustReviewOnly()
+                  ? 'No must-review files.'
+                  : offPlanOnly()
+                    ? 'No off-plan files changed.'
+                    : `No ${diffMode() === 'working' ? 'uncommitted' : 'branch'} changes made by this session yet.`}
               </div>
             }
           >

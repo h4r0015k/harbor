@@ -10,7 +10,7 @@ func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "harbor_report_changes",
-			Description: "Register files or external git repos modified by this session (e.g. via Bash or worktrees) so Harbor tracks their diffs.",
+			Description: "Register files or external git repos modified via Bash/worktrees, and/or flag complex/non-trivial files as mustReview so the user focuses review on them.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -19,12 +19,23 @@ func toolDefinitions() []toolDefinition {
 						"items":       map[string]any{"type": "string"},
 						"description": "Modified file or repository directory paths.",
 					},
+					"mustReview": map[string]any{
+						"type":        "array",
+						"description": "Files with complex, risky, security/auth, state-machine, or non-trivial logic that the user MUST review carefully (skip boilerplate/templates/simple edits).",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"path":   map[string]any{"type": "string", "description": "File path."},
+								"reason": map[string]any{"type": "string", "description": "Short plain-English reason why this file needs careful human review."},
+							},
+							"required": []string{"path", "reason"},
+						},
+					},
 					"summary": map[string]any{
 						"type":        "string",
 						"description": "Optional brief summary.",
 					},
 				},
-				"required": []string{"paths"},
 			},
 		},
 		{

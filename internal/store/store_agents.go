@@ -422,22 +422,10 @@ func (s *Store) UpdateTargetStats(agentID string, files []model.DiffFile, branch
 	return cloneAgent(s.snap.Agents[idx]), true
 }
 
-func (s *Store) RecordSessionTouch(agentID, repoRoot, relPath string, allFiles bool) (model.Agent, bool, bool, error) {
-	cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
-	if cleanRoot == "" || cleanRoot == "." {
-		return model.Agent{}, false, false, fmt.Errorf("%w: repoRoot is required", ErrInvalidInput)
-	}
-	normRel := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
-	if normRel == "." {
-		normRel = ""
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+func (s *Store) recordSessionTouchLocked(agentID, cleanRoot, normRel string, allFiles bool) (int, bool, bool, error) {
 	idx := s.agentIndexLocked(agentID)
 	if idx == -1 {
-		return model.Agent{}, false, false, ErrNotFound
+		return -1, false, false, ErrNotFound
 	}
 
 	agent := &s.snap.Agents[idx]
@@ -465,18 +453,89 @@ func (s *Store) RecordSessionTouch(agentID, repoRoot, relPath string, allFiles b
 		}
 	}
 	if !hasTarget {
+		dirInfo := git.InspectDir(cleanRoot)
+		kind := model.TargetKindRepo
+		if dirInfo.IsWorktree {
+			kind = model.TargetKindWorktree
+		}
 		newTarget := buildTarget(model.CreateTargetInput{
-			Name: filepath.Base(cleanRoot),
-			Path: cleanRoot,
-			Kind: model.TargetKindRepo,
+			Name:   filepath.Base(cleanRoot),
+			Path:   cleanRoot,
+			Kind:   kind,
+			Branch: dirInfo.Branch,
 		}, "repo")
 		agent.Targets = append(agent.Targets, newTarget)
 		targetAdded = true
 		changed = true
 	}
 
+	return idx, targetAdded, changed, nil
+}
+
+func (s *Store) RecordSessionTouch(agentID, repoRoot, relPath string, allFiles bool) (model.Agent, bool, bool, error) {
+	cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		return model.Agent{}, false, false, fmt.Errorf("%w: repoRoot is required", ErrInvalidInput)
+	}
+	normRel := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
+	if normRel == "." {
+		normRel = ""
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx, targetAdded, changed, err := s.recordSessionTouchLocked(agentID, cleanRoot, normRel, allFiles)
+	if err != nil {
+		return model.Agent{}, false, false, err
+	}
 	if !changed {
-		return cloneAgent(*agent), false, false, nil
+		return cloneAgent(s.snap.Agents[idx]), false, false, nil
+	}
+
+	s.snap.Agents[idx].UpdatedAt = "just now"
+	if err := s.saveLocked(); err != nil {
+		return model.Agent{}, false, false, err
+	}
+	return cloneAgent(s.snap.Agents[idx]), targetAdded, true, nil
+}
+
+// RecordMustReview marks a session-touched file as requiring careful human review with an optional reason.
+func (s *Store) RecordMustReview(agentID, repoRoot, relPath, reason string) (model.Agent, bool, bool, error) {
+	cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		return model.Agent{}, false, false, fmt.Errorf("%w: repoRoot is required", ErrInvalidInput)
+	}
+	normRel := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
+	if normRel == "" || normRel == "." {
+		return model.Agent{}, false, false, fmt.Errorf("%w: relPath is required for mustReview", ErrInvalidInput)
+	}
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		trimmedReason = "Complex or sensitive change"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx, targetAdded, changed, err := s.recordSessionTouchLocked(agentID, cleanRoot, normRel, false)
+	if err != nil {
+		return model.Agent{}, false, false, err
+	}
+
+	agent := &s.snap.Agents[idx]
+	entry := agent.TouchedRepos[cleanRoot]
+	if entry.MustReview == nil {
+		entry.MustReview = make(map[string]string)
+	}
+	if entry.MustReview[normRel] != trimmedReason {
+		entry.MustReview[normRel] = trimmedReason
+		agent.TouchedRepos[cleanRoot] = entry
+		changed = true
+	}
+
+	if !changed {
+		return cloneAgent(*agent), targetAdded, false, nil
 	}
 
 	agent.UpdatedAt = "just now"

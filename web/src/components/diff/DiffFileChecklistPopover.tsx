@@ -153,6 +153,17 @@ export function DiffFileChecklistPopover(props: DiffFileChecklistPopoverProps) {
                 </div>
 
                 <div class="flex items-center gap-2 shrink-0">
+                  <Show when={file.mustReview}>
+                    <span
+                      title={
+                        file.mustReviewReason ||
+                        'Flagged by Claude for careful review'
+                      }
+                      class="rounded border border-warn-border/70 bg-warn-bg px-1 font-mono-code text-2xs font-medium text-warn"
+                    >
+                      must
+                    </span>
+                  </Show>
                   <Show when={openSev()}>
                     {(sev) => (
                       <span

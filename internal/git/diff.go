@@ -425,6 +425,7 @@ func CollectAgentDiffs(ctx context.Context, agent model.Agent, mode model.DiffMo
 				branchLabel = t.branchHint
 			}
 			files := collectRepoDiff(ctx, t, mode, branchLabel)
+			applyMustReview(files, t.repo.Root, t.repo.Prefix, agent.TouchedRepos)
 			results[idx] = repoResult{
 				files:    files,
 				targetID: t.targetID,
@@ -793,6 +794,7 @@ func CollectSingleFileDiff(ctx context.Context, agent model.Agent, targetID, req
 						file.Generated = true
 					}
 					capDiffFileLines(&file, maxSingleFileLines)
+					applyMustReviewToFile(&file, repo.Root, repo.Prefix, agent.TouchedRepos)
 					return file, true
 				}
 			}
@@ -804,7 +806,7 @@ func CollectSingleFileDiff(ctx context.Context, agent model.Agent, targetID, req
 			info, err := os.Stat(absPath)
 			if err == nil && !info.IsDir() {
 				if info.Size() > maxUntrackedSingleCap {
-					return model.DiffFile{
+					file := model.DiffFile{
 						TargetID:     targetID,
 						TargetName:   targetName,
 						TargetBranch: branchLabel,
@@ -812,11 +814,13 @@ func CollectSingleFileDiff(ctx context.Context, agent model.Agent, targetID, req
 						Status:       "added",
 						TooLarge:     true,
 						Hunks:        []model.DiffHunk{},
-					}, true
+					}
+					applyMustReviewToFile(&file, repo.Root, repo.Prefix, agent.TouchedRepos)
+					return file, true
 				}
 				if raw, err := os.ReadFile(absPath); err == nil {
 					if isBinaryData(raw) {
-						return model.DiffFile{
+						file := model.DiffFile{
 							TargetID:     targetID,
 							TargetName:   targetName,
 							TargetBranch: branchLabel,
@@ -824,7 +828,9 @@ func CollectSingleFileDiff(ctx context.Context, agent model.Agent, targetID, req
 							Status:       "added",
 							Binary:       true,
 							Hunks:        []model.DiffHunk{},
-						}, true
+						}
+						applyMustReviewToFile(&file, repo.Root, repo.Prefix, agent.TouchedRepos)
+						return file, true
 					}
 					diffLines, totalLines, truncated, omitted := buildAddedFileLinesCapped(raw, maxSingleFileLines)
 					hunks := []model.DiffHunk{}
@@ -838,7 +844,7 @@ func CollectSingleFileDiff(ctx context.Context, agent model.Agent, targetID, req
 							Lines:    diffLines,
 						})
 					}
-					return model.DiffFile{
+					file := model.DiffFile{
 						TargetID:     targetID,
 						TargetName:   targetName,
 						TargetBranch: branchLabel,
@@ -849,13 +855,59 @@ func CollectSingleFileDiff(ctx context.Context, agent model.Agent, targetID, req
 						Truncated:    truncated,
 						OmittedLines: omitted,
 						Hunks:        hunks,
-					}, true
+					}
+					applyMustReviewToFile(&file, repo.Root, repo.Prefix, agent.TouchedRepos)
+					return file, true
 				}
 			}
 		}
 	}
 
 	return model.DiffFile{}, false
+}
+
+func mustReviewMapForRepo(repoRoot string, touched map[string]model.SessionRepoTouch) map[string]string {
+	if len(touched) == 0 {
+		return nil
+	}
+	cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
+	if entry, ok := touched[cleanRoot]; ok && len(entry.MustReview) > 0 {
+		return entry.MustReview
+	}
+	for rawRoot, entry := range touched {
+		if filepath.Clean(model.ExpandHome(rawRoot)) == cleanRoot && len(entry.MustReview) > 0 {
+			return entry.MustReview
+		}
+	}
+	return nil
+}
+
+func applyMustReviewWithMap(file *model.DiffFile, prefix string, reasons map[string]string) {
+	if len(reasons) == 0 {
+		return
+	}
+	norm := filepath.ToSlash(strings.TrimPrefix(file.Path, "./"))
+	if prefix != "" && strings.HasPrefix(norm, prefix) {
+		norm = strings.TrimPrefix(norm, prefix)
+	}
+	if reason, ok := reasons[norm]; ok {
+		file.MustReview = true
+		file.MustReviewReason = reason
+	}
+}
+
+func applyMustReviewToFile(file *model.DiffFile, repoRoot, prefix string, touched map[string]model.SessionRepoTouch) {
+	applyMustReviewWithMap(file, prefix, mustReviewMapForRepo(repoRoot, touched))
+}
+
+func applyMustReview(files []model.DiffFile, repoRoot, prefix string, touched map[string]model.SessionRepoTouch) {
+	reasons := mustReviewMapForRepo(repoRoot, touched)
+	if len(reasons) == 0 {
+		return
+	}
+	for i := range files {
+		applyMustReviewWithMap(&files[i], prefix, reasons)
+	}
 }
 
 func capDiffFileLines(file *model.DiffFile, maxLines int) {

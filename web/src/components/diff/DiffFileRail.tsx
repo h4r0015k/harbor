@@ -122,6 +122,17 @@ export function DiffFileRail(props: DiffFileRailProps) {
                           </div>
 
                           <div class="flex items-center gap-1 shrink-0 pt-0.5">
+                            <Show when={file.mustReview}>
+                              <span
+                                title={
+                                  file.mustReviewReason ||
+                                  'Flagged by Claude for careful review'
+                                }
+                                class="rounded border border-warn-border/70 bg-warn-bg px-1 font-mono-code text-2xs font-medium text-warn"
+                              >
+                                must
+                              </span>
+                            </Show>
                             <Show when={props.offPlanKeys.has(fKey())}>
                               <span
                                 title="File not listed in current plan steps"

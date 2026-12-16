@@ -66,8 +66,9 @@ type WorkspaceTarget struct {
 }
 
 type SessionRepoTouch struct {
-	Files    []string `json:"files,omitempty"`
-	AllFiles bool     `json:"allFiles,omitempty"`
+	Files      []string          `json:"files,omitempty"`
+	AllFiles   bool              `json:"allFiles,omitempty"`
+	MustReview map[string]string `json:"mustReview,omitempty"`
 }
 
 const (
@@ -143,9 +144,11 @@ type DiffFile struct {
 	Status       string     `json:"status"`
 	Additions    int        `json:"additions"`
 	Deletions    int        `json:"deletions"`
-	Binary       bool       `json:"binary,omitempty"`
-	Generated    bool       `json:"generated,omitempty"`
-	TooLarge     bool       `json:"tooLarge,omitempty"`
+	Binary           bool       `json:"binary,omitempty"`
+	Generated        bool       `json:"generated,omitempty"`
+	MustReview       bool       `json:"mustReview,omitempty"`
+	MustReviewReason string     `json:"mustReviewReason,omitempty"`
+	TooLarge         bool       `json:"tooLarge,omitempty"`
 	Truncated    bool       `json:"truncated,omitempty"`
 	OmittedLines int        `json:"omittedLines,omitempty"`
 	Hunks        []DiffHunk `json:"hunks"`

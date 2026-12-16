@@ -16,7 +16,7 @@ const HarborSystemPrompt = `Running inside Harbor. Publish structured output via
 - Tests: after non-trivial changes/reviews or when asked to test, check harbor_list_secrets, publish agent vs user tests via harbor_upsert_tests (agent includes CLI/API and Playwright/Chrome flows using available secrets), and report results via harbor_update_test.
 - Deployments: call harbor_get_deployments before checking live dev/staging branches via gh.
 - Secrets: discover keys with harbor_list_secrets; prefer harbor_run_with_secrets for shell/curl so values stay in env vars; use harbor_get_secret only for non-shell tools (e.g. Playwright). Never echo or quote secret values anywhere.
-- Shell edits: Edit/Write are auto-tracked; after creating worktrees or modifying files via Bash, call harbor_report_changes.`
+- Changes & must-review: Edit/Write are auto-tracked; after Bash/worktree edits OR after finishing non-trivial/complex/security/state-machine changes, call harbor_report_changes (pass mustReview: [{path, reason}] for files the user MUST review closely — skip simple/template/boilerplate files).`
 
 type mcpConfigFile struct {
 	MCPServers map[string]mcpServerEntry `json:"mcpServers"`
