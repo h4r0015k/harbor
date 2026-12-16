@@ -2025,3 +2025,133 @@ func TestSecretApprovalEndpoints(t *testing.T) {
 		t.Fatalf("GET /api/secrets/audit = %d body=%s", auditRec.Code, auditRec.Body.String())
 	}
 }
+
+func TestIsReadOnlyBashCommand(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want bool
+	}{
+		{cmd: `cat foo.js | sed -n '40,200p'; grep -rn "User-Agent\|interface" src 2>/dev/null | cut -c1-200 | head -30`, want: true},
+		{cmd: `git status && git diff --stat`, want: true},
+		{cmd: `git branch -a`, want: true},
+		{cmd: `git branch -D feature`, want: false},
+		{cmd: `sed -i 's/foo/bar/' app.js`, want: false},
+		{cmd: `find . -name '*.js' | head -10`, want: true},
+		{cmd: `find . -name '*.tmp' -delete`, want: false},
+		{cmd: `find . -exec rm {} +`, want: false},
+		{cmd: `cat foo.txt > bar.txt`, want: false},
+		{cmd: `ls -la | tee out.txt`, want: false},
+		{cmd: `echo $(rm -rf tmp)`, want: false},
+		{cmd: `mongosh --eval "db.stats()"`, want: false},
+		{cmd: `; |`, want: false},
+		{cmd: ``, want: false},
+	}
+
+	for _, tc := range cases {
+		if got := isReadOnlyBashCommand(tc.cmd); got != tc.want {
+			t.Errorf("isReadOnlyBashCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+func TestBashSnapshotDoesNotStealOtherSessionRepo(t *testing.T) {
+	srv, st := newTestServer(t, "")
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	container := t.TempDir()
+	mainRepo := filepath.Join(container, "admin-ui")
+	if err := os.MkdirAll(mainRepo, 0o755); err != nil {
+		t.Fatalf("mkdir mainRepo: %v", err)
+	}
+	runGitForTest(t, mainRepo, "init")
+	runGitForTest(t, mainRepo, "config", "user.email", "test@example.com")
+	runGitForTest(t, mainRepo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(mainRepo, "HeldSendReview.test.js"), []byte("test('ok', () => {});\n"), 0o644); err != nil {
+		t.Fatalf("write initial file: %v", err)
+	}
+	runGitForTest(t, mainRepo, "add", ".")
+	runGitForTest(t, mainRepo, "commit", "-m", "init")
+
+	wtDir := filepath.Join(container, "admin-ui-wt-JUNO-3505")
+	runGitForTest(t, mainRepo, "worktree", "add", "-b", "JUNO-3505", wtDir)
+
+	reader, err := st.CreateAgent(model.CreateAgentInput{
+		Name: "Mobile app usage",
+		Cwd:  container,
+	})
+	if err != nil {
+		t.Fatalf("create reader: %v", err)
+	}
+	worker, err := st.CreateAgent(model.CreateAgentInput{
+		Name: "JUNO-3505",
+		Cwd:  wtDir,
+	})
+	if err != nil {
+		t.Fatalf("create worker: %v", err)
+	}
+	if len(worker.Targets) == 0 || worker.Targets[0].Kind != model.TargetKindWorktree {
+		t.Fatalf("expected worker worktree target, got %+v", worker.Targets)
+	}
+
+	preBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PreToolUse",
+		"tool_name":       "Bash",
+		"tool_use_id":     "tu-race-1",
+		"cwd":             container,
+		"tool_input": map[string]any{
+			"command": `mongosh --eval "db.stats()"`,
+		},
+	})
+	r1, err := http.Post(ts.URL+"/api/hooks/"+reader.ID, "application/json", bytes.NewReader(preBody))
+	if err != nil {
+		t.Fatalf("POST PreToolUse: %v", err)
+	}
+	r1.Body.Close()
+
+	// Concurrent edit in worker's worktree while reader runs Bash.
+	if err := os.WriteFile(filepath.Join(wtDir, "HeldSendReview.test.js"), []byte("test('updated', () => {});\n"), 0o644); err != nil {
+		t.Fatalf("edit file in wtDir: %v", err)
+	}
+
+	postBody, _ := json.Marshal(map[string]any{
+		"hook_event_name": "PostToolUse",
+		"tool_name":       "Bash",
+		"tool_use_id":     "tu-race-1",
+		"cwd":             container,
+		"tool_input": map[string]any{
+			"command": `mongosh --eval "db.stats()"`,
+		},
+	})
+	r2, err := http.Post(ts.URL+"/api/hooks/"+reader.ID, "application/json", bytes.NewReader(postBody))
+	if err != nil {
+		t.Fatalf("POST PostToolUse: %v", err)
+	}
+	r2.Body.Close()
+
+	gotReader, ok := st.GetAgent(reader.ID)
+	if !ok {
+		t.Fatalf("reader disappeared")
+	}
+	for _, tgt := range gotReader.Targets {
+		if filepath.Clean(tgt.Path) == filepath.Clean(wtDir) {
+			t.Fatalf("reader stole worker's worktree %q into targets: %+v", wtDir, gotReader.Targets)
+		}
+	}
+	if _, stolen := gotReader.TouchedRepos[filepath.Clean(wtDir)]; stolen {
+		t.Fatalf("reader recorded worker's worktree in TouchedRepos: %+v", gotReader.TouchedRepos)
+	}
+
+	diffResp, err := http.Get(ts.URL + "/api/agents/" + reader.ID + "/diff?mode=working")
+	if err != nil {
+		t.Fatalf("GET reader diff: %v", err)
+	}
+	defer diffResp.Body.Close()
+	var files []model.DiffFile
+	if err := json.NewDecoder(diffResp.Body).Decode(&files); err != nil {
+		t.Fatalf("decode reader diff: %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("expected 0 diff files for reader, got %+v", files)
+	}
+}

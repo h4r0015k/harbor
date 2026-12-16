@@ -1201,42 +1201,218 @@ func formatPreCompactReminder(plan *model.AgentPlan, issues []model.ReviewIssue)
 	return "HARBOR STATE: " + strings.Join(parts, ". ")
 }
 
-func isReadOnlyBashCommand(raw string) bool {
+func splitReadOnlyShellSegments(raw string) ([]string, bool) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || strings.Contains(trimmed, "\n") {
+		return nil, false
+	}
+
+	var segments []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if !inSingle && ch == '\\' && i+1 < len(trimmed) {
+			cur.WriteByte(ch)
+			i++
+			cur.WriteByte(trimmed[i])
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			cur.WriteByte(ch)
+			continue
+		}
+		if inSingle {
+			cur.WriteByte(ch)
+			continue
+		}
+		// Command substitution outside single quotes can run arbitrary commands.
+		if ch == '`' || (ch == '$' && i+1 < len(trimmed) && trimmed[i+1] == '(') {
+			return nil, false
+		}
+		if inDouble {
+			cur.WriteByte(ch)
+			continue
+		}
+		// Harmless stderr discards (`2>/dev/null`, `2>&1`) do not mutate workspace files.
+		if strings.HasPrefix(trimmed[i:], "2>/dev/null") {
+			i += len("2>/dev/null") - 1
+			continue
+		}
+		if strings.HasPrefix(trimmed[i:], "2>&1") {
+			i += len("2>&1") - 1
+			continue
+		}
+		if ch == '>' {
+			return nil, false
+		}
+		if ch == ';' || ch == '|' {
+			if ch == '|' && i+1 < len(trimmed) && trimmed[i+1] == '|' {
+				i++
+			}
+			segments = append(segments, cur.String())
+			cur.Reset()
+			continue
+		}
+		if ch == '&' {
+			if i+1 < len(trimmed) && trimmed[i+1] == '&' {
+				i++
+				segments = append(segments, cur.String())
+				cur.Reset()
+				continue
+			}
+			// Background `&` or `&>` is not treated as a simple read-only command.
+			return nil, false
+		}
+		cur.WriteByte(ch)
+	}
+	if inSingle || inDouble {
+		return nil, false
+	}
+	segments = append(segments, cur.String())
+	return segments, true
+}
+
+func isReadOnlyBashSegment(seg string) bool {
+	fields := strings.Fields(strings.TrimSpace(seg))
+	if len(fields) == 0 {
 		return false
 	}
-	if strings.ContainsAny(trimmed, ";|&><`\n") || strings.Contains(trimmed, "$(") {
+	cmd := strings.ToLower(fields[0])
+	switch cmd {
+	case "ls", "cat", "head", "tail", "pwd", "rg", "grep", "egrep", "fgrep",
+		"wc", "cut", "sort", "uniq", "tr", "awk", "jq", "echo", "printf",
+		"which", "stat", "file", "dirname", "basename", "realpath":
+		return true
+	case "sed":
+		for _, arg := range fields[1:] {
+			low := strings.ToLower(arg)
+			if low == "--in-place" || strings.HasPrefix(low, "--in-place=") ||
+				(strings.HasPrefix(low, "-") && !strings.HasPrefix(low, "--") && strings.Contains(low[1:], "i")) {
+				return false
+			}
+		}
+		return true
+	case "find":
+		for _, arg := range fields[1:] {
+			switch strings.ToLower(arg) {
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir":
+				return false
+			}
+		}
+		return true
+	case "git":
+		if len(fields) < 2 {
+			return false
+		}
+		sub := strings.ToLower(fields[1])
+		switch sub {
+		case "status", "diff", "log", "show", "rev-parse", "ls-files":
+			return true
+		case "branch":
+			for _, arg := range fields[2:] {
+				switch arg {
+				case "-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy":
+					return false
+				}
+				if !strings.HasPrefix(arg, "-") {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	case "gh":
+		if len(fields) < 3 {
+			return false
+		}
+		sub := strings.ToLower(fields[1] + " " + fields[2])
+		switch sub {
+		case "pr view", "pr diff", "pr list", "run view", "run list":
+			return true
+		}
+		return false
+	default:
 		return false
 	}
-	lower := strings.ToLower(trimmed)
-	for _, prefix := range []string{
-		"git status",
-		"git diff",
-		"git log",
-		"git branch",
-		"git show",
-		"git rev-parse",
-		"gh pr view",
-		"gh pr diff",
-		"gh pr list",
-		"gh run view",
-		"gh run list",
-		"ls ",
-		"cat ",
-		"head ",
-		"tail ",
-		"pwd",
-		"rg ",
-		"grep ",
-		"find ",
-		"wc ",
-	} {
-		if lower == strings.TrimSpace(prefix) || strings.HasPrefix(lower, prefix) {
+}
+
+func isReadOnlyBashCommand(raw string) bool {
+	segments, ok := splitReadOnlyShellSegments(raw)
+	if !ok || len(segments) == 0 {
+		return false
+	}
+	hasSegment := false
+	for _, seg := range segments {
+		if strings.TrimSpace(seg) == "" {
+			continue
+		}
+		hasSegment = true
+		if !isReadOnlyBashSegment(seg) {
+			return false
+		}
+	}
+	return hasSegment
+}
+
+func (s *Server) otherActiveSessionRepos(agentID string) map[string]bool {
+	owned := make(map[string]bool)
+	for _, other := range s.store.ListAgents() {
+		if other.ID == agentID || other.Archived {
+			continue
+		}
+		for _, tgt := range other.Targets {
+			if tgt.Kind == model.TargetKindFolder {
+				continue
+			}
+			clean := filepath.Clean(model.ExpandHome(tgt.Path))
+			if clean != "" && clean != "." {
+				owned[clean] = true
+			}
+		}
+		for root := range other.TouchedRepos {
+			clean := filepath.Clean(model.ExpandHome(root))
+			if clean != "" && clean != "." {
+				owned[clean] = true
+			}
+		}
+	}
+	return owned
+}
+
+func agentOwnsRepo(agent model.Agent, cleanRoot string) bool {
+	if cleanRoot == "" || cleanRoot == "." {
+		return false
+	}
+	if _, ok := agent.TouchedRepos[cleanRoot]; ok {
+		return true
+	}
+	for _, tgt := range agent.Targets {
+		if tgt.Kind != model.TargetKindFolder && filepath.Clean(model.ExpandHome(tgt.Path)) == cleanRoot {
 			return true
 		}
 	}
-	return false
+	return strings.TrimSpace(agent.Cwd) != "" &&
+		filepath.Clean(model.ExpandHome(agent.Cwd)) == cleanRoot
+}
+
+func bashCommandMentionsRepo(cmd, cleanRoot string) bool {
+	if strings.TrimSpace(cmd) == "" || cleanRoot == "" || cleanRoot == "." {
+		return false
+	}
+	if strings.Contains(cmd, cleanRoot) {
+		return true
+	}
+	base := filepath.Base(cleanRoot)
+	return base != "" && base != "." && base != string(filepath.Separator) && strings.Contains(cmd, base)
 }
 
 func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
@@ -1360,6 +1536,11 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			exitedPlanMode = true
 
 		case "Bash":
+			var bashArgs struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(in.ToolInput, &bashArgs)
+
 			snap, ok := s.popBashSnapshot(snapKey)
 			if !ok && snapKey != id+":bash" {
 				snap, ok = s.popBashSnapshot(id + ":bash")
@@ -1367,7 +1548,17 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			if ok {
 				after := git.SnapshotWorkspaceDirty(r.Context(), snap.rootDir, snap.extraRoots)
 				fileTouches, newRepos := git.DiffWorkspaceSnapshots(snap.repos, after)
+				otherOwned := s.otherActiveSessionRepos(id)
+				shouldAttribute := func(repoRoot string) bool {
+					cleanRoot := filepath.Clean(model.ExpandHome(repoRoot))
+					return agentOwnsRepo(curAgent, cleanRoot) ||
+						!otherOwned[cleanRoot] ||
+						bashCommandMentionsRepo(bashArgs.Command, cleanRoot)
+				}
 				for _, repoRoot := range newRepos {
+					if !shouldAttribute(repoRoot) {
+						continue
+					}
 					if updated, added, changed, err := s.store.RecordSessionTouch(id, repoRoot, "", true); err == nil {
 						curAgent = updated
 						if added {
@@ -1379,6 +1570,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				for repoRoot, relPaths := range fileTouches {
+					if !shouldAttribute(repoRoot) {
+						continue
+					}
 					for _, rel := range relPaths {
 						if updated, added, changed, err := s.store.RecordSessionTouch(id, repoRoot, rel, false); err == nil {
 							curAgent = updated
@@ -1393,10 +1587,6 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			refreshDiff = touchUpdated || targetAdded || len(curAgent.TouchedRepos) > 0
-			var bashArgs struct {
-				Command string `json:"command"`
-			}
-			_ = json.Unmarshal(in.ToolInput, &bashArgs)
 			cmdLower := strings.ToLower(bashArgs.Command)
 			isGHAPIPR := strings.Contains(cmdLower, "gh api") &&
 				(strings.Contains(cmdLower, "pulls") ||
