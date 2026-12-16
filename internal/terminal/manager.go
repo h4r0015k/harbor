@@ -478,7 +478,7 @@ func buildCommandArgs(cmdName, harborURL string, agent model.Agent, includeIniti
 
 	if includeInitialPrompt && strings.TrimSpace(agent.ClaudeSessionID) == "" {
 		if prompt := strings.TrimSpace(agent.InitialPrompt); prompt != "" {
-			args = append(args, prompt)
+			args = append(args, "--", prompt)
 		}
 	}
 	return args

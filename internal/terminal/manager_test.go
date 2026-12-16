@@ -229,6 +229,33 @@ func TestBuildCommandArgsIncludesResumePermissionAndPrompt(t *testing.T) {
 	}
 }
 
+func TestBuildCommandArgsInitialPromptAfterAddDir(t *testing.T) {
+	workDir := t.TempDir()
+	extraDir := t.TempDir()
+	agent := model.Agent{
+		ID:            "agent-add-dir-prompt",
+		Name:          "child",
+		Cwd:           workDir,
+		InitialPrompt: "Implement child task",
+		Targets: []model.WorkspaceTarget{
+			{ID: "t1", Name: "root", Path: workDir, Kind: model.TargetKindFolder},
+			{ID: "t2", Name: "extra", Path: extraDir, Kind: model.TargetKindRepo},
+		},
+	}
+	defer CleanupClaudeConfig(agent.ID)
+
+	args := buildCommandArgs("claude", "http://127.0.0.1:7777", agent, true)
+	if len(args) < 4 {
+		t.Fatalf("expected --add-dir and -- prompt in args, got: %v", args)
+	}
+	if !strings.Contains(strings.Join(args, " "), "--add-dir "+extraDir) {
+		t.Fatalf("expected --add-dir %s in args, got: %v", extraDir, args)
+	}
+	if args[len(args)-2] != "--" || args[len(args)-1] != "Implement child task" {
+		t.Fatalf("expected final args [-- %q], got: %v", "Implement child task", args)
+	}
+}
+
 func TestRingBufferTrimsPartialUTF8OnWrap(t *testing.T) {
 	rb := newRingBuffer(10)
 	rb.Write([]byte("abcde"))
