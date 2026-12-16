@@ -55,7 +55,7 @@ func toolDefinitions() []toolDefinition {
 							"properties": map[string]any{
 								"id":     map[string]any{"type": "string"},
 								"title":  map[string]any{"type": "string", "description": "Short step title (3-8 words)."},
-								"detail": map[string]any{"type": "string", "description": "1-sentence summary of what changes and why."},
+								"detail": map[string]any{"type": "string", "description": "Scannable markdown bullets (- **Label:** concise point) using backticks for flags, fields, statuses, and endpoints. Keep each bullet short; avoid dense paragraphs."},
 								"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done", "skipped"}},
 								"files": map[string]any{
 									"type": "array",

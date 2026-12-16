@@ -20,6 +20,7 @@ import {
   IconMessage,
   IconPencil,
 } from '../Icons';
+import { RichBlockText, plainSummaryText } from '../RichBlockText';
 import { RichInlineText } from '../RichInlineText';
 import { QueuedNotesList, StepMarker } from './PlanWidgets';
 import {
@@ -35,7 +36,7 @@ export interface PlanStepCardProps {
   index: number;
   agentId: string;
   canEditDraft: boolean;
-  compactSteps: boolean;
+  expandAllSteps: boolean;
   expandedOverride: boolean | undefined;
   isFocused: boolean;
   stepDiff: StepDiffEntry | undefined;
@@ -66,14 +67,8 @@ export function PlanStepCard(props: PlanStepCardProps) {
     return c?.scope === 'step' ? c.kind : 'suggestion';
   };
   const defaultCollapsed = () => {
-    if (props.compactSteps) {
-      return props.step.status !== 'in_progress';
-    }
-    return (
-      (props.plan.status === 'executing' ||
-        props.plan.status === 'completed') &&
-      (props.step.status === 'done' || props.step.status === 'skipped')
-    );
+    if (props.expandAllSteps) return false;
+    return props.step.status !== 'in_progress';
   };
   const isCollapsed = () => {
     if (isEditingHere() || isComposingHere()) {
@@ -83,18 +78,17 @@ export function PlanStepCard(props: PlanStepCardProps) {
       ? !props.expandedOverride
       : defaultCollapsed();
   };
-
   return (
     <div
       ref={(el) => props.onMountRef(el)}
       onClick={() => {
         props.onFocusIndex(props.index);
-        if (isCollapsed()) {
-          props.onToggleExpanded(props.step.id, true);
-        }
+        if (isEditingHere() || isComposingHere()) return;
+        if (window.getSelection()?.toString()) return;
+        props.onToggleExpanded(props.step.id, isCollapsed());
       }}
-      class={`group border-l-2 px-4 transition ${
-        isCollapsed() ? 'py-1.5' : 'py-2.5'
+      class={`group cursor-pointer border-l-2 px-4 transition ${
+        isCollapsed() ? 'py-2' : 'py-3'
       } ${
         props.isFocused
           ? 'border-l-accent bg-surface/45'
@@ -118,7 +112,7 @@ export function PlanStepCard(props: PlanStepCardProps) {
                 <div class="flex items-start justify-between gap-2">
                   <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
                     <span
-                      class={`text-sm font-semibold leading-snug ${
+                      class={`text-sm font-semibold leading-snug group-hover:text-accent/90 transition-colors ${
                         isSkipped()
                           ? 'text-fg-subtle line-through'
                           : isCollapsed() && props.step.status === 'done'
@@ -163,141 +157,50 @@ export function PlanStepCard(props: PlanStepCardProps) {
                     </Show>
                   </div>
 
-                  <div class="shrink-0 flex items-center gap-0.5">
-                    <Show when={props.canEditDraft && !isCollapsed()}>
-                      <div
-                        class={`flex items-center gap-0.5 transition-opacity ${
-                          props.isFocused || isComposingHere()
-                            ? 'opacity-100'
-                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          disabled={props.index === 0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onFocusIndex(Math.max(0, props.index - 1));
-                            void moveActivePlanStep(props.step.id, 'up');
-                          }}
-                          title="Move step up (Alt+↑)"
-                          class="rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg disabled:opacity-30 cursor-pointer"
-                        >
-                          <IconArrowUp class="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={props.index === props.plan.steps.length - 1}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onFocusIndex(
-                              Math.min(
-                                props.plan.steps.length - 1,
-                                props.index + 1,
-                              ),
-                            );
-                            void moveActivePlanStep(props.step.id, 'down');
-                          }}
-                          title="Move step down (Alt+↓)"
-                          class="rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg disabled:opacity-30 cursor-pointer"
-                        >
-                          <IconArrowUp class="w-3 h-3 rotate-180" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onFocusIndex(props.index);
-                            props.onSetEditingStep(null);
-                            props.onSetComposer({
-                              scope: 'step',
-                              stepId: props.step.id,
-                              stepTitle: props.step.title,
-                              kind: 'suggestion',
-                              text: '',
-                            });
-                          }}
-                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                          title="Add note or question on this step (n)"
-                        >
-                          <IconMessage class="w-3 h-3" />
-                          <span>Note</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onFocusIndex(props.index);
-                            props.onSetComposer(null);
-                            props.onSetEditingStep({
-                              stepId: props.step.id,
-                              title: props.step.title,
-                              detail: props.step.detail,
-                            });
-                          }}
-                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                          title="Edit step wording (e)"
-                        >
-                          <IconPencil class="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onFocusIndex(props.index);
-                            void toggleActivePlanStepSkipped(props.step.id);
-                          }}
-                          class={`rounded px-1.5 py-0.5 text-xs font-medium transition cursor-pointer ${
-                            isSkipped()
-                              ? 'text-info hover:bg-surface-2'
-                              : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
-                          }`}
-                          title={
-                            isSkipped()
-                              ? 'Include step again (s)'
-                              : 'Skip this step during execution (s)'
-                          }
-                        >
-                          {isSkipped() ? 'Restore' : 'Skip'}
-                        </button>
-                      </div>
-                    </Show>
-
-                    <button
-                      type="button"
-                      aria-label={isCollapsed() ? 'Expand step' : 'Collapse step'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onToggleExpanded(props.step.id, isCollapsed());
-                      }}
-                      class="rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-                      title={
-                        isCollapsed()
-                          ? 'Expand step details'
-                          : 'Collapse step details'
-                      }
+                  <button
+                    type="button"
+                    aria-expanded={!isCollapsed()}
+                    aria-label={isCollapsed() ? 'Expand step' : 'Collapse step'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onFocusIndex(props.index);
+                      props.onToggleExpanded(props.step.id, isCollapsed());
+                    }}
+                    class="shrink-0 rounded p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                    title={
+                      isCollapsed()
+                        ? 'Expand step details'
+                        : 'Collapse step details'
+                    }
+                  >
+                    <Show
+                      when={isCollapsed()}
+                      fallback={<IconChevronDown class="h-3.5 w-3.5" />}
                     >
-                      <Show
-                        when={isCollapsed()}
-                        fallback={<IconChevronDown class="h-3 w-3" />}
-                      >
-                        <IconChevronRight class="h-3 w-3" />
-                      </Show>
-                    </button>
-                  </div>
+                      <IconChevronRight class="h-3.5 w-3.5" />
+                    </Show>
+                  </button>
                 </div>
 
-                <Show when={!isCollapsed()}>
-                  <p
-                    class={`text-sm leading-[1.55] ${
-                      isSkipped()
-                        ? 'text-fg-subtle line-through'
-                        : 'text-fg-muted'
-                    }`}
-                  >
-                    <RichInlineText text={props.step.detail} />
-                  </p>
+                <Show
+                  when={!isCollapsed()}
+                  fallback={
+                    <Show when={props.step.detail}>
+                      <p
+                        class={`text-xs leading-relaxed line-clamp-1 ${
+                          isSkipped()
+                            ? 'text-fg-subtle line-through'
+                            : 'text-fg-muted'
+                        }`}
+                      >
+                        <RichInlineText text={plainSummaryText(props.step.detail)} />
+                      </p>
+                    </Show>
+                  }
+                >
+                  <div class="pt-0.5">
+                    <RichBlockText text={props.step.detail} strike={isSkipped()} />
+                  </div>
 
                   <Show
                     when={
@@ -488,6 +391,110 @@ export function PlanStepCard(props: PlanStepCardProps) {
 
           <Show when={!isCollapsed()}>
             <QueuedNotesList notes={props.notes} />
+          </Show>
+
+          {/* Dedicated Bottom Step Action Bar (when expanded & editable) */}
+          <Show
+            when={
+              !isCollapsed() &&
+              props.canEditDraft &&
+              !isEditingHere() &&
+              !isComposingHere()
+            }
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              class="mt-1 flex items-center justify-between gap-2 border-t border-border/50 pt-2"
+            >
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    props.onFocusIndex(props.index);
+                    props.onSetEditingStep(null);
+                    props.onSetComposer({
+                      scope: 'step',
+                      stepId: props.step.id,
+                      stepTitle: props.step.title,
+                      kind: 'suggestion',
+                      text: '',
+                    });
+                  }}
+                  title="Add note or question on this step (n)"
+                  class="inline-flex items-center gap-1 rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+                >
+                  <IconMessage class="h-2.5 w-2.5" />
+                  <span>Note</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    props.onFocusIndex(props.index);
+                    props.onSetComposer(null);
+                    props.onSetEditingStep({
+                      stepId: props.step.id,
+                      title: props.step.title,
+                      detail: props.step.detail,
+                    });
+                  }}
+                  title="Edit step wording (e)"
+                  class="inline-flex items-center gap-1 rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-medium text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+                >
+                  <IconPencil class="h-2.5 w-2.5" />
+                  <span>Edit</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    props.onFocusIndex(props.index);
+                    void toggleActivePlanStepSkipped(props.step.id);
+                  }}
+                  title={
+                    isSkipped()
+                      ? 'Include step again (s)'
+                      : 'Skip this step during execution (s)'
+                  }
+                  class={`rounded px-2 py-0.5 text-2xs font-medium transition cursor-pointer ${
+                    isSkipped()
+                      ? 'border border-info-border/50 bg-info-bg/35 text-info hover:brightness-110'
+                      : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                  }`}
+                >
+                  {isSkipped() ? 'Restore' : 'Skip'}
+                </button>
+              </div>
+
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={props.index === 0}
+                  onClick={() => {
+                    props.onFocusIndex(Math.max(0, props.index - 1));
+                    void moveActivePlanStep(props.step.id, 'up');
+                  }}
+                  title="Move step up (Alt+↑)"
+                  aria-label="Move step up"
+                  class="rounded border border-border bg-canvas p-1 text-fg-subtle hover:border-border-strong hover:text-fg disabled:opacity-30 transition cursor-pointer"
+                >
+                  <IconArrowUp class="h-2.5 w-2.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={props.index === props.plan.steps.length - 1}
+                  onClick={() => {
+                    props.onFocusIndex(
+                      Math.min(props.plan.steps.length - 1, props.index + 1),
+                    );
+                    void moveActivePlanStep(props.step.id, 'down');
+                  }}
+                  title="Move step down (Alt+↓)"
+                  aria-label="Move step down"
+                  class="rounded border border-border bg-canvas p-1 text-fg-subtle hover:border-border-strong hover:text-fg disabled:opacity-30 transition cursor-pointer"
+                >
+                  <IconArrowUp class="h-2.5 w-2.5 rotate-180" />
+                </button>
+              </div>
+            </div>
           </Show>
 
           {/* Inline Step Note Composer */}

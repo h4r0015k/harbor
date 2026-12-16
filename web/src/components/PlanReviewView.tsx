@@ -70,7 +70,7 @@ export function PlanReviewView() {
   const [showDiff, setShowDiff] = createSignal(true);
   const [removedOpen, setRemovedOpen] = createSignal(false);
   const [settledOpen, setSettledOpen] = createSignal(false);
-  const [compactSteps, setCompactSteps] = createSignal(false);
+  const [expandAllSteps, setExpandAllSteps] = createSignal(false);
   const [expandedStepIds, setExpandedStepIds] = createSignal<
     Record<string, boolean>
   >({});
@@ -117,6 +117,7 @@ export function PlanReviewView() {
     setVersionMenuOpen(false);
     setShowDiff(true);
     setRemovedOpen(false);
+    setExpandAllSteps(false);
     setExpandedStepIds({});
     setAddingStep(null);
     setReviseOpen(false);
@@ -323,6 +324,18 @@ export function PlanReviewView() {
         const step = plan.steps[focusedStepIdx()];
         if (step) {
           void toggleActivePlanStepSkipped(step.id);
+        }
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        const step = plan.steps[focusedStepIdx()];
+        if (step) {
+          e.preventDefault();
+          const curExpanded =
+            expandedStepIds()[step.id] ??
+            (expandAllSteps() || step.status === 'in_progress');
+          setExpandedStepIds((prev) => ({
+            ...prev,
+            [step.id]: !curExpanded,
+          }));
         }
       }
     };
@@ -815,9 +828,6 @@ export function PlanReviewView() {
                     </div>
                     <div class="flex items-center gap-1.5">
                       <Show when={canEditDraft()}>
-                        <span class="hidden sm:inline font-mono-code text-2xs text-fg-subtle mr-1">
-                          j/k · e edit · s skip · a add
-                        </span>
                         <button
                           type="button"
                           onClick={() => {
@@ -834,18 +844,23 @@ export function PlanReviewView() {
                       </Show>
                       <button
                         type="button"
+                        aria-pressed={expandAllSteps()}
                         onClick={() => {
-                          setCompactSteps((v) => !v);
+                          setExpandAllSteps((v) => !v);
                           setExpandedStepIds({});
                         }}
-                        title="Toggle compact step view"
-                        class={`rounded border px-1.5 py-0.5 text-2xs transition cursor-pointer ${
-                          compactSteps()
+                        title={
+                          expandAllSteps()
+                            ? 'Collapse all steps'
+                            : 'Expand all steps'
+                        }
+                        class={`rounded border px-2 py-0.5 text-2xs transition cursor-pointer ${
+                          expandAllSteps()
                             ? 'border-border-strong bg-surface-2 text-fg font-medium'
                             : 'border-border bg-canvas text-fg-subtle hover:border-border-strong hover:text-fg'
                         }`}
                       >
-                        {compactSteps() ? 'Expanded' : 'Compact'}
+                        {expandAllSteps() ? 'Collapse all' : 'Expand all'}
                       </button>
                     </div>
                   </div>
@@ -859,7 +874,7 @@ export function PlanReviewView() {
                           index={idx()}
                           agentId={agentId()}
                           canEditDraft={canEditDraft()}
-                          compactSteps={compactSteps()}
+                          expandAllSteps={expandAllSteps()}
                           expandedOverride={expandedStepIds()[step.id]}
                           isFocused={focusedStepIdx() === idx()}
                           stepDiff={diff()?.stepById[step.id]}
