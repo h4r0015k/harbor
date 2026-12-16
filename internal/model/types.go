@@ -79,6 +79,7 @@ const (
 
 type Agent struct {
 	ID              string                      `json:"id"`
+	ParentID        string                      `json:"parentId,omitempty"`
 	Name            string                      `json:"name"`
 	NameSource      string                      `json:"nameSource,omitempty"`
 	Cwd             string                      `json:"cwd"`
@@ -805,6 +806,7 @@ type CreateTargetInput struct {
 }
 
 type CreateAgentInput struct {
+	ParentID       string              `json:"parentId,omitempty"`
 	Name           string              `json:"name"`
 	Cwd            string              `json:"cwd"`
 	Command        string              `json:"command,omitempty"`
@@ -815,6 +817,7 @@ type CreateAgentInput struct {
 }
 
 type UpdateAgentInput struct {
+	ParentID        *string      `json:"parentId,omitempty"`
 	Name            *string      `json:"name,omitempty"`
 	Model           *string      `json:"model,omitempty"`
 	Archived        *bool        `json:"archived,omitempty"`

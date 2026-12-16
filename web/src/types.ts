@@ -25,6 +25,7 @@ export interface WorkspaceTarget {
 
 export interface Agent {
   id: string;
+  parentId?: string;
   name: string;
   nameSource?: 'default' | 'auto' | 'manual';
   cwd: string;
@@ -175,6 +176,7 @@ export interface CreateTargetInput {
 }
 
 export interface CreateAgentInput {
+  parentId?: string;
   name: string;
   cwd: string;
   command?: string;

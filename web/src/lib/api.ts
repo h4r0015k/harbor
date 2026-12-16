@@ -144,6 +144,7 @@ interface HarborAPI {
   createAgent(input: CreateAgentInput): Promise<Agent>;
   browseDirs(path?: string): Promise<DirBrowseResponse>;
   renameAgent(id: string, name: string): Promise<Agent>;
+  setAgentParent(id: string, parentId: string | null): Promise<Agent>;
   archiveAgent(id: string): Promise<Agent>;
   restoreAgent(id: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
@@ -443,8 +444,18 @@ const mockApi: HarborAPI = {
         : [{ name: derivedName, path: cwd, kind: 'folder' as const }];
     const targets = rawTargets.map(buildTarget);
 
+    const rawParent = input.parentId?.trim();
+    let parentId: string | undefined;
+    if (rawParent) {
+      const parent = ms.agents.find((a) => a.id === rawParent);
+      if (parent) {
+        parentId = parent.parentId || parent.id;
+      }
+    }
+
     const agent: Agent = {
       id: `agent-${slug}-${Math.random().toString(36).slice(2, 6)}`,
+      parentId,
       name: derivedName,
       cwd,
       targets,
@@ -522,6 +533,44 @@ const mockApi: HarborAPI = {
     return structuredClone(updated);
   },
 
+  async setAgentParent(id, parentId) {
+    const ms = await getMockState();
+    const rawParent = parentId?.trim() || '';
+    if (rawParent === id) {
+      throw new Error('session cannot be its own parent');
+    }
+    let nextParent = '';
+    if (rawParent) {
+      const targetParent = ms.agents.find((a) => a.id === rawParent);
+      if (!targetParent) {
+        throw new Error(`parent session ${rawParent} not found`);
+      }
+      nextParent = targetParent.parentId || targetParent.id;
+      if (nextParent === id) {
+        throw new Error('session cannot be its own parent');
+      }
+    }
+    let updated: Agent | undefined;
+    ms.agents = ms.agents.map((a) => {
+      if (a.id === id) {
+        updated = {
+          ...a,
+          parentId: nextParent || undefined,
+          updatedAt: 'just now',
+        };
+        return updated;
+      }
+      if (nextParent && a.parentId === id) {
+        return { ...a, parentId: nextParent, updatedAt: 'just now' };
+      }
+      return a;
+    });
+    if (!updated) {
+      throw new Error(`agent ${id} not found`);
+    }
+    return structuredClone(updated);
+  },
+
   async archiveAgent(id) {
     const ms = await getMockState();
     const idx = ms.agents.findIndex((a) => a.id === id);
@@ -543,7 +592,9 @@ const mockApi: HarborAPI = {
 
   async deleteAgent(id) {
     const ms = await getMockState();
-    ms.agents = ms.agents.filter((a) => a.id !== id);
+    ms.agents = ms.agents
+      .filter((a) => a.id !== id)
+      .map((a) => (a.parentId === id ? { ...a, parentId: undefined } : a));
     delete ms.diffs[id];
     delete ms.plans[id];
     delete ms.prs[id];
@@ -1251,6 +1302,13 @@ const httpApi: HarborAPI = {
     });
   },
 
+  setAgentParent(id, parentId) {
+    return jsonRequest<Agent>(apiUrl(`/api/agents/${encodeURIComponent(id)}`), {
+      method: 'PATCH',
+      body: JSON.stringify({ parentId: parentId ?? '' }),
+    });
+  },
+
   archiveAgent(id) {
     return jsonRequest<Agent>(
       apiUrl(`/api/agents/${encodeURIComponent(id)}/archive`),
@@ -1714,6 +1772,7 @@ export const api: HarborAPI = {
   createAgent: (input) => currentApi().createAgent(input),
   browseDirs: (path) => currentApi().browseDirs(path),
   renameAgent: (id, name) => currentApi().renameAgent(id, name),
+  setAgentParent: (id, parentId) => currentApi().setAgentParent(id, parentId),
   archiveAgent: (id) => currentApi().archiveAgent(id),
   restoreAgent: (id) => currentApi().restoreAgent(id),
   deleteAgent: (id) => currentApi().deleteAgent(id),

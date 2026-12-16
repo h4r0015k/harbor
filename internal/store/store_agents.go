@@ -107,6 +107,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 
 	agent := model.Agent{
 		ID:             fmt.Sprintf("agent-%s-%s", slug, shortRand()),
+		ParentID:       strings.TrimSpace(in.ParentID),
 		Name:           name,
 		NameSource:     nameSource,
 		Cwd:            cwd,
@@ -122,6 +123,16 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if agent.ParentID != "" {
+		pIdx := s.agentIndexLocked(agent.ParentID)
+		if pIdx == -1 {
+			return model.Agent{}, fmt.Errorf("%w: parent session %q not found", ErrInvalidInput, agent.ParentID)
+		}
+		if grandParent := strings.TrimSpace(s.snap.Agents[pIdx].ParentID); grandParent != "" {
+			agent.ParentID = grandParent
+		}
+	}
 
 	s.snap.Agents = append([]model.Agent{agent}, s.snap.Agents...)
 	s.snap.Diffs[agent.ID] = map[model.DiffMode][]model.DiffFile{
@@ -140,7 +151,15 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 }
 
 func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, error) {
-	if in.Name == nil && in.Status == nil && in.StatusDetail == nil && in.ClaudeSessionID == nil {
+	if in.ParentID == nil &&
+		in.Name == nil &&
+		in.Model == nil &&
+		in.Archived == nil &&
+		in.ContextPercent == nil &&
+		in.ContextTokens == nil &&
+		in.Status == nil &&
+		in.StatusDetail == nil &&
+		in.ClaudeSessionID == nil {
 		return model.Agent{}, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
 	}
 
@@ -154,6 +173,28 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 
 	prev := s.snap.Agents[idx]
 	agent := prev
+
+	// Validate inputs before mutating agent or reparenting sibling sessions.
+	var resolvedParent string
+	hasParentUpdate := in.ParentID != nil
+	if hasParentUpdate {
+		resolvedParent = strings.TrimSpace(*in.ParentID)
+		if resolvedParent == id {
+			return model.Agent{}, fmt.Errorf("%w: session cannot be its own parent", ErrInvalidInput)
+		}
+		if resolvedParent != "" {
+			pIdx := s.agentIndexLocked(resolvedParent)
+			if pIdx == -1 {
+				return model.Agent{}, fmt.Errorf("%w: parent session %q not found", ErrInvalidInput, resolvedParent)
+			}
+			if grandParent := strings.TrimSpace(s.snap.Agents[pIdx].ParentID); grandParent != "" {
+				resolvedParent = grandParent
+				if resolvedParent == id {
+					return model.Agent{}, fmt.Errorf("%w: session cannot be its own parent", ErrInvalidInput)
+				}
+			}
+		}
+	}
 	if in.Name != nil {
 		trimmed := strings.TrimSpace(*in.Name)
 		if trimmed == "" {
@@ -161,6 +202,23 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		}
 		agent.Name = trimmed
 		agent.NameSource = model.AgentNameSourceManual
+	}
+	if in.Status != nil {
+		if !model.ValidAgentStatus(*in.Status) {
+			return model.Agent{}, fmt.Errorf("%w: invalid agent status %q", ErrInvalidInput, *in.Status)
+		}
+		agent.Status = *in.Status
+	}
+	if hasParentUpdate {
+		if resolvedParent != "" {
+			for i := range s.snap.Agents {
+				if s.snap.Agents[i].ParentID == id {
+					s.snap.Agents[i].ParentID = resolvedParent
+					s.snap.Agents[i].UpdatedAt = "just now"
+				}
+			}
+		}
+		agent.ParentID = resolvedParent
 	}
 	if in.Model != nil {
 		agent.Model = strings.TrimSpace(*in.Model)
@@ -184,19 +242,14 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		}
 		agent.ContextTokens = tok
 	}
-	if in.Status != nil {
-		if !model.ValidAgentStatus(*in.Status) {
-			return model.Agent{}, fmt.Errorf("%w: invalid agent status %q", ErrInvalidInput, *in.Status)
-		}
-		agent.Status = *in.Status
-	}
 	if in.StatusDetail != nil {
 		agent.StatusDetail = strings.TrimSpace(*in.StatusDetail)
 	}
 	if in.ClaudeSessionID != nil {
 		agent.ClaudeSessionID = strings.TrimSpace(*in.ClaudeSessionID)
 	}
-	if agent.Name == prev.Name &&
+	if agent.ParentID == prev.ParentID &&
+		agent.Name == prev.Name &&
 		agent.NameSource == prev.NameSource &&
 		agent.Model == prev.Model &&
 		agent.Archived == prev.Archived &&
@@ -309,6 +362,11 @@ func (s *Store) DeleteAgent(id string) error {
 	}
 
 	s.snap.Agents = slices.Delete(s.snap.Agents, idx, idx+1)
+	for i := range s.snap.Agents {
+		if s.snap.Agents[i].ParentID == id {
+			s.snap.Agents[i].ParentID = ""
+		}
+	}
 	delete(s.snap.Diffs, id)
 	delete(s.snap.Plans, id)
 	delete(s.snap.PlanHistory, id)

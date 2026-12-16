@@ -3,11 +3,16 @@ import { api, isMockMode } from '../lib/api';
 import { fileBaseName } from '../lib/format';
 import {
   activeAgent,
+  activeAgents,
+  getAgentPlan,
   newAgentModalOpen,
+  newAgentParentId,
   setNewAgentModalOpen,
+  setNewAgentParentId,
   spawnAgent,
 } from '../store/harborStore';
 import type {
+  AgentPlan,
   CreateTargetInput,
   DirBrowseResponse,
   DirInfo,
@@ -19,6 +24,7 @@ import {
   IconAlertCircle,
   IconArrowUp,
   IconCheck,
+  IconCornerDownRight,
   IconFolder,
   IconGitBranch,
   IconPlus,
@@ -58,6 +64,23 @@ function dirInfoToTarget(path: string, info: DirInfo | null): CreateTargetInput 
   };
 }
 
+function formatParentPlanContext(parentName: string, plan: AgentPlan): string {
+  const lines: string[] = [
+    `[Parent context from "${parentName}"]`,
+    `Plan: ${plan.title} (v${plan.version}, ${plan.status})`,
+  ];
+  if (plan.summary?.trim()) {
+    lines.push(`Summary: ${plan.summary.trim()}`);
+  }
+  if (plan.steps.length > 0) {
+    lines.push('Steps:');
+    for (const s of plan.steps) {
+      lines.push(`- [${s.status}] ${s.title}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 export function NewAgentModal() {
   let cwdInputRef: HTMLInputElement | undefined;
   let nextRowKey = 1;
@@ -90,9 +113,22 @@ export function NewAgentModal() {
   const [modelName, setModelName] = createSignal('');
   const [commandName, setCommandName] = createSignal<'claude' | 'bash'>('claude');
   const [extraDirs, setExtraDirs] = createSignal<ExtraDirRow[]>([]);
+  const [linkedParentId, setLinkedParentId] = createSignal<string | null>(null);
+  const [includeParentPlan, setIncludeParentPlan] = createSignal(true);
   const [initialPrompt, setInitialPrompt] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
   const [submitError, setSubmitError] = createSignal<string | null>(null);
+
+  const linkedParent = createMemo(() => {
+    const pid = linkedParentId();
+    if (!pid) return undefined;
+    return activeAgents().find((a) => a.id === pid);
+  });
+
+  const parentPlan = createMemo(() => {
+    const p = linkedParent();
+    return p ? getAgentPlan(p.id) : null;
+  });
 
   function clearPendingTimers() {
     if (primaryInspectTimer !== undefined) {
@@ -314,7 +350,16 @@ export function NewAgentModal() {
       return;
     }
 
-    const seedCwd = activeAgent()?.cwd ?? '';
+    const reqParentId = newAgentParentId();
+    const rawParent = reqParentId
+      ? activeAgents().find((a) => a.id === reqParentId)
+      : undefined;
+    const resolvedParent = rawParent?.parentId
+      ? activeAgents().find((a) => a.id === rawParent.parentId) ?? rawParent
+      : rawParent;
+    setLinkedParentId(resolvedParent?.id ?? null);
+
+    const seedCwd = resolvedParent?.cwd ?? activeAgent()?.cwd ?? '';
     setCwd(seedCwd);
     setCurrentInfo(null);
     setInspectingCwd(Boolean(seedCwd));
@@ -326,7 +371,29 @@ export function NewAgentModal() {
     setPermissionMode('manual');
     setModelName('');
     setCommandName('claude');
-    setExtraDirs([]);
+
+    const inheritedExtras: ExtraDirRow[] = resolvedParent
+      ? resolvedParent.targets
+          .filter((t) => t.path && t.path !== seedCwd)
+          .map((t) => ({
+            key: nextRowKey++,
+            path: t.path,
+            info: {
+              path: t.path,
+              name: t.name,
+              exists: true,
+              isDir: true,
+              isGitRepo: t.kind === 'repo' || t.kind === 'worktree',
+              isWorktree: t.kind === 'worktree',
+              branch: t.branch,
+            },
+            checking: false,
+          }))
+      : [];
+    setExtraDirs(inheritedExtras);
+    setIncludeParentPlan(
+      Boolean(resolvedParent && getAgentPlan(resolvedParent.id)),
+    );
     setInitialPrompt('');
     setSubmitError(null);
     setSubmitting(false);
@@ -376,6 +443,7 @@ export function NewAgentModal() {
   function close() {
     if (submitting()) return;
     setNewAgentModalOpen(false);
+    setNewAgentParentId(null);
   }
 
   async function handleSubmit(e?: SubmitEvent) {
@@ -393,19 +461,33 @@ export function NewAgentModal() {
         ? [dirInfoToTarget(trimmedCwd, currentInfo()), ...extraTargets]
         : [];
 
+    const parent = linkedParent();
+    const plan = parentPlan();
+    const userPrompt = initialPrompt().trim();
+    const contextPrefix =
+      parent && plan && includeParentPlan()
+        ? formatParentPlanContext(parent.name, plan)
+        : '';
+    const finalPrompt =
+      contextPrefix && userPrompt
+        ? `${contextPrefix}\n\nTask:\n${userPrompt}`
+        : contextPrefix || userPrompt || undefined;
+
     setSubmitting(true);
     setSubmitError(null);
     try {
       await spawnAgent({
+        parentId: parent?.id || undefined,
         name: sessionName().trim(),
         cwd: trimmedCwd,
         command: commandName() !== 'claude' ? commandName() : undefined,
         model: commandName() === 'claude' && modelName() ? modelName() : undefined,
         targets,
         permissionMode: permissionMode(),
-        initialPrompt: initialPrompt().trim() || undefined,
+        initialPrompt: finalPrompt,
       });
       setNewAgentModalOpen(false);
+      setNewAgentParentId(null);
     } catch (err) {
       setSubmitError(
         err instanceof Error ? err.message : 'Failed to launch session',
@@ -462,6 +544,32 @@ export function NewAgentModal() {
             onSubmit={(e) => void handleSubmit(e)}
             class="flex-1 space-y-4 overflow-y-auto px-4 py-3.5"
           >
+            {/* Linked parent session banner */}
+            <Show when={linkedParent()}>
+              {(parent) => (
+                <div class="flex items-center justify-between gap-2 rounded border border-accent/40 bg-info-bg/40 px-2.5 py-1.5 text-xs">
+                  <span class="flex items-center gap-1.5 min-w-0 text-fg-muted">
+                    <IconCornerDownRight class="h-3.5 w-3.5 shrink-0 text-accent" />
+                    <span class="shrink-0">Linked child of</span>
+                    <span class="truncate font-semibold text-fg">
+                      {parent().name}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLinkedParentId(null);
+                      setIncludeParentPlan(false);
+                    }}
+                    class="shrink-0 rounded px-1.5 py-0.5 text-2xs text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                    title="Create standalone session instead"
+                  >
+                    Unlink
+                  </button>
+                </div>
+              )}
+            </Show>
+
             {/* Working Directory */}
             <div>
               <div class="mb-1 flex items-center justify-between">
@@ -952,7 +1060,26 @@ export function NewAgentModal() {
             </div>
 
             {/* Initial Prompt */}
-            <div>
+            <div class="space-y-1.5">
+              <Show when={linkedParent() && parentPlan()}>
+                <label class="flex items-start gap-2 rounded border border-border bg-bg px-2.5 py-1.5 text-xs cursor-pointer hover:border-border-strong transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={includeParentPlan()}
+                    onChange={(e) => setIncludeParentPlan(e.currentTarget.checked)}
+                    class="mt-0.5 rounded border-border-strong bg-canvas accent-accent cursor-pointer shrink-0"
+                  />
+                  <span class="min-w-0 flex-1">
+                    <span class="block font-medium text-fg-muted">
+                      Include parent plan context
+                    </span>
+                    <span class="block truncate text-2xs text-fg-subtle">
+                      {parentPlan()!.title} ({parentPlan()!.steps.length} steps)
+                    </span>
+                  </span>
+                </label>
+              </Show>
+
               <label class="mb-1 block text-xs font-medium text-fg-muted">
                 Initial Prompt{' '}
                 <span class="font-normal text-fg-subtle">(optional)</span>

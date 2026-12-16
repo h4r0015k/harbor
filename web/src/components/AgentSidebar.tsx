@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { daemonBaseUrl, IS_HOSTED_BUILD, isMockMode } from '../lib/api';
 import { getThemeDefinition } from '../lib/themes';
@@ -15,8 +15,10 @@ import {
   getAgentStats,
   getPrimaryDisplayTargets,
   isProtectedBranch,
+  linkAgentToParent,
   needsAttentionCount,
   openAgentInSplit,
+  openNewAgentModal,
   openSecrets,
   secretsOpen,
   closeSecrets,
@@ -25,7 +27,6 @@ import {
   restoreAgent,
   selectAgent,
   setDraggingAgentId,
-  setNewAgentModalOpen,
   setShortcutsModalOpen,
   setSidebarCompact,
   sidebarCompact,
@@ -38,8 +39,10 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconColumns,
+  IconCornerDownRight,
   IconHelpCircle,
   IconKey,
+  IconLink,
   IconMoon,
   IconPencil,
   IconPlus,
@@ -77,11 +80,45 @@ export function AgentSidebar() {
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(
     null,
   );
+  const [collapsedParents, setCollapsedParents] = createSignal<
+    Record<string, boolean>
+  >({});
+  const [linkingAgentId, setLinkingAgentId] = createSignal<string | null>(null);
   const [hoveredRail, setHoveredRail] = createSignal<{
     agentId: string;
     top: number;
     left: number;
   } | null>(null);
+
+  const activeIdSet = createMemo(
+    () => new Set(activeAgents().map((a) => a.id)),
+  );
+
+  const childrenByParent = createMemo(() => {
+    const map = new Map<string, Agent[]>();
+    const ids = activeIdSet();
+    for (const agent of activeAgents()) {
+      if (agent.parentId && ids.has(agent.parentId)) {
+        const list = map.get(agent.parentId) ?? [];
+        list.push(agent);
+        map.set(agent.parentId, list);
+      }
+    }
+    return map;
+  });
+
+  const topLevelAgents = createMemo(() => {
+    const ids = activeIdSet();
+    return activeAgents().filter((a) => !a.parentId || !ids.has(a.parentId));
+  });
+
+  const toggleParentCollapsed = (e: MouseEvent, parentId: string) => {
+    e.stopPropagation();
+    setCollapsedParents((prev) => ({
+      ...prev,
+      [parentId]: !prev[parentId],
+    }));
+  };
 
   createEffect(() => {
     if (!sidebarCompact()) {
@@ -149,6 +186,453 @@ export function AgentSidebar() {
     }
     if (parts.length === 0) return null;
     return { text: parts.join(' · '), warn: s.needsHuman };
+  };
+
+  const renderAgentRow = (agent: Agent, isChild: boolean) => {
+    const children = () =>
+      isChild ? [] : (childrenByParent().get(agent.id) ?? []);
+    const isSelected = () => activeAgentId() === agent.id && !secretsOpen();
+    const meta = () => AGENT_STATUS_META[agent.status];
+    const stats = () => getAgentStats(agent);
+    const hasDiffStats = () =>
+      stats().additions > 0 || stats().deletions > 0;
+    const displayTargets = () => getPrimaryDisplayTargets(agent);
+    const primaryTarget = () => displayTargets()[0];
+    const isMultiTarget = () => displayTargets().length > 1;
+    const targetSummary = () =>
+      displayTargets()
+        .map((t) => t.name)
+        .join(', ');
+    const protectedDirty = () =>
+      displayTargets().find(
+        (t) => t.filesChanged > 0 && isProtectedBranch(t.branch),
+      );
+    const controlLine = () => agentControlLine(agent);
+    const paneNumber = () => getAgentPaneNumber(agent.id);
+    const isConfirmDelete = () => confirmDeleteId() === agent.id;
+    const isLinking = () => linkingAgentId() === agent.id;
+    const isCollapsed = () => Boolean(collapsedParents()[agent.id]);
+    const childAttnCount = () =>
+      children().filter((c) => c.status === 'needs_attention').length;
+    const eligibleParents = () =>
+      topLevelAgents().filter(
+        (p) => p.id !== agent.id && p.id !== agent.parentId,
+      );
+
+    return (
+      <li
+        draggable={editingId() !== agent.id && !isLinking()}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          if (editingId() === agent.id || isLinking()) {
+            e.preventDefault();
+            return;
+          }
+          startAgentDrag(e, agent.id);
+        }}
+        onDragEnd={() => setDraggingAgentId(null)}
+        onMouseLeave={() => {
+          if (confirmDeleteId() === agent.id) {
+            setConfirmDeleteId(null);
+          }
+        }}
+      >
+        <div
+          class={`group relative rounded-lg transition-colors ${
+            isSelected()
+              ? 'bg-surface-2/95 ring-1 ring-inset ring-border-strong/70'
+              : 'hover:bg-surface-2/55'
+          }`}
+        >
+          <Show when={isSelected()}>
+            <div class="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent" />
+          </Show>
+
+          <Show
+            when={editingId() === agent.id}
+            fallback={
+              <button
+                type="button"
+                aria-current={isSelected() ? 'true' : undefined}
+                onClick={(e) =>
+                  e.shiftKey
+                    ? openAgentInSplit(agent.id, 'right')
+                    : selectAgent(agent.id)
+                }
+                onDblClick={(e) => startEditing(agent, e)}
+                class={`block w-full rounded-lg px-2.5 text-left transition cursor-pointer ${
+                  isChild ? 'py-1.5' : 'py-2'
+                }`}
+              >
+                {/* Row 1: optional collapse toggle + status dot + name + pane/time */}
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-1 pr-1">
+                    <Show when={children().length > 0}>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={!isCollapsed()}
+                        aria-label={
+                          isCollapsed()
+                            ? `Expand ${children().length} linked sessions`
+                            : `Collapse ${children().length} linked sessions`
+                        }
+                        title={
+                          isCollapsed()
+                            ? 'Expand linked sessions'
+                            : 'Collapse linked sessions'
+                        }
+                        onClick={(e) => toggleParentCollapsed(e, agent.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleParentCollapsed(
+                              e as unknown as MouseEvent,
+                              agent.id,
+                            );
+                          }
+                        }}
+                        class="flex h-4 w-4 -ml-1 shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-surface-3 hover:text-fg transition cursor-pointer"
+                      >
+                        <Show
+                          when={isCollapsed()}
+                          fallback={<IconChevronDown class="h-3 w-3" />}
+                        >
+                          <IconChevronRight class="h-3 w-3" />
+                        </Show>
+                      </span>
+                    </Show>
+
+                    <span
+                      title={meta().label}
+                      class={`h-2 w-2 shrink-0 rounded-full ${meta().dotClass}`}
+                    />
+                    <span
+                      class={`truncate text-[13px] font-medium leading-tight ${
+                        isSelected()
+                          ? 'text-fg'
+                          : 'text-fg-muted group-hover:text-fg'
+                      }`}
+                    >
+                      {agent.name}
+                    </span>
+                  </div>
+
+                  <div
+                    class={`flex items-center gap-1 shrink-0 transition-opacity ${
+                      isConfirmDelete()
+                        ? 'opacity-0'
+                        : 'group-hover:opacity-0 group-focus-within:opacity-0'
+                    }`}
+                  >
+                    <Show when={children().length > 0 && isCollapsed()}>
+                      <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[10px] text-fg-muted tabular-nums">
+                        {children().length} sub
+                      </span>
+                      <Show when={childAttnCount() > 0}>
+                        <span class="rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[10px] text-warn tabular-nums">
+                          {childAttnCount()} attn
+                        </span>
+                      </Show>
+                    </Show>
+                    <Show when={paneNumber()}>
+                      {(num) => (
+                        <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[10px] text-fg-subtle">
+                          {num()}
+                        </span>
+                      )}
+                    </Show>
+                    <span class="text-[10px] text-fg-subtle/80 tabular-nums">
+                      {agent.updatedAt}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Row 2: target scope(s) + PRs + diff stats */}
+                <div class="mt-1 flex items-center justify-between gap-2 pl-4 text-[11px]">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <Show
+                      when={isMultiTarget()}
+                      fallback={
+                        <Show when={primaryTarget()}>
+                          {(t) => (
+                            <>
+                              <TargetKindIcon kind={t().kind} />
+                              <span class="truncate font-mono-code text-fg-subtle">
+                                {t().branch ?? t().name}
+                              </span>
+                            </>
+                          )}
+                        </Show>
+                      }
+                    >
+                      <IconRepo class="h-3 w-3 shrink-0 text-fg-subtle" />
+                      <span
+                        title={targetSummary()}
+                        class="truncate font-mono-code text-fg-subtle"
+                      >
+                        {targetSummary()}
+                      </span>
+                      <span class="shrink-0 rounded-md border border-border bg-canvas/80 px-1.5 py-px text-[10px] text-fg-subtle tabular-nums">
+                        {displayTargets().length}
+                      </span>
+                    </Show>
+
+                    <Show when={protectedDirty()}>
+                      {(pt) => (
+                        <span
+                          title={`Editing directly on ${pt().branch}`}
+                          class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[10px] text-warn"
+                        >
+                          {pt().branch}
+                        </span>
+                      )}
+                    </Show>
+
+                    <For each={stats().prNumbers}>
+                      {(prNum) => (
+                        <span class="shrink-0 font-mono-code text-[10px] text-fg-subtle">
+                          #{prNum}
+                        </span>
+                      )}
+                    </For>
+                  </div>
+
+                  <Show when={hasDiffStats()}>
+                    <div class="flex items-center gap-1 shrink-0 font-mono-code tabular-nums text-[11px]">
+                      <span class="text-ok">+{stats().additions}</span>
+                      <span class="text-danger">-{stats().deletions}</span>
+                    </div>
+                  </Show>
+                </div>
+
+                {/* Row 3: high-signal control summary */}
+                <Show when={controlLine()}>
+                  {(line) => (
+                    <Show
+                      when={line().warn}
+                      fallback={
+                        <p class="mt-1 pl-4 truncate text-[11px] text-fg-subtle">
+                          {line().text}
+                        </p>
+                      }
+                    >
+                      <div class="mt-1.5 ml-4 inline-flex max-w-[calc(100%-1rem)] items-center rounded-md border border-warn-border/40 bg-warn-bg/60 px-1.5 py-0.5 text-[11px] font-medium text-warn">
+                        <span class="truncate">{line().text}</span>
+                      </div>
+                    </Show>
+                  )}
+                </Show>
+              </button>
+            }
+          >
+            <div class="px-2.5 py-2">
+              <div class="flex items-center gap-2">
+                <span
+                  class={`h-2 w-2 shrink-0 rounded-full ${meta().dotClass}`}
+                />
+                <InlineRenameInput
+                  initialValue={agent.name}
+                  onCommit={(nextName) => {
+                    setEditingId(null);
+                    void renameAgent(agent.id, nextName);
+                  }}
+                  onCancel={() => setEditingId(null)}
+                />
+              </div>
+            </div>
+          </Show>
+
+          {/* Floating Row Actions Pill */}
+          <Show when={editingId() !== agent.id}>
+            <div
+              class={`absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md border border-border-strong/80 bg-surface/95 p-0.5 shadow-md backdrop-blur-sm transition-opacity ${
+                isConfirmDelete() || isLinking()
+                  ? 'opacity-100'
+                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+              }`}
+            >
+              <button
+                type="button"
+                aria-label={`New child session under ${agent.name}`}
+                title="Spawn linked child session"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteId(null);
+                  setLinkingAgentId(null);
+                  openNewAgentModal(agent.parentId || agent.id);
+                }}
+                class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
+              >
+                <IconCornerDownRight class="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Link ${agent.name} to parent`}
+                title={
+                  agent.parentId
+                    ? 'Change or unlink parent session'
+                    : 'Link under an existing session'
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteId(null);
+                  setLinkingAgentId((cur) =>
+                    cur === agent.id ? null : agent.id,
+                  );
+                }}
+                class={`rounded p-1 focus-visible:opacity-100 transition cursor-pointer ${
+                  isLinking() || agent.parentId
+                    ? 'text-accent hover:bg-surface-3'
+                    : 'text-fg-subtle hover:bg-surface-3 hover:text-fg'
+                }`}
+              >
+                <IconLink class="h-3 w-3" />
+              </button>
+              <Show
+                when={
+                  activeAgents().length > 1 &&
+                  paneNumber() === null &&
+                  activeAgentId() !== agent.id
+                }
+              >
+                <button
+                  type="button"
+                  aria-label={`Open ${agent.name} in split pane`}
+                  title="Open in split pane (or Shift+Click)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConfirmDeleteId(null);
+                    openAgentInSplit(agent.id, 'right');
+                  }}
+                  class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
+                >
+                  <IconColumns class="h-3 w-3" />
+                </button>
+              </Show>
+              <button
+                type="button"
+                aria-label={`Rename ${agent.name}`}
+                title="Rename session (or double-click row)"
+                onClick={(e) => startEditing(agent, e)}
+                class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
+              >
+                <IconPencil class="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Archive ${agent.name}`}
+                title="Archive session"
+                onClick={(e) => handleArchive(e, agent)}
+                class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
+              >
+                <IconX class="h-3 w-3" />
+              </button>
+              <Show
+                when={isConfirmDelete()}
+                fallback={
+                  <button
+                    type="button"
+                    aria-label={`Delete ${agent.name} permanently`}
+                    title="Delete session permanently"
+                    onClick={(e) => handleDirectDelete(e, agent)}
+                    class="rounded p-1 text-fg-subtle hover:bg-danger-bg hover:text-danger focus-visible:opacity-100 transition cursor-pointer"
+                  >
+                    <IconTrash class="h-3 w-3" />
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  aria-label={`Confirm delete ${agent.name}`}
+                  onClick={(e) => handleDirectDelete(e, agent)}
+                  onBlur={() =>
+                    setConfirmDeleteId((cur) =>
+                      cur === agent.id ? null : cur,
+                    )
+                  }
+                  class="rounded border border-danger-border bg-danger-bg px-1.5 py-0.5 text-[10px] font-semibold text-danger hover:opacity-90 transition cursor-pointer"
+                >
+                  Delete?
+                </button>
+              </Show>
+            </div>
+          </Show>
+        </div>
+
+        {/* Inline parent link picker */}
+        <Show when={isLinking()}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            class="mt-1 rounded-md border border-border-strong bg-canvas/95 p-1.5 text-xs shadow-sm space-y-1"
+          >
+            <div class="flex items-center justify-between px-1 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle">
+              <span>{agent.parentId ? 'Parent link' : 'Link under session'}</span>
+              <button
+                type="button"
+                onClick={() => setLinkingAgentId(null)}
+                class="text-fg-subtle hover:text-fg cursor-pointer"
+                title="Close"
+              >
+                <IconX class="h-2.5 w-2.5" />
+              </button>
+            </div>
+
+            <Show when={agent.parentId}>
+              <button
+                type="button"
+                onClick={() => {
+                  setLinkingAgentId(null);
+                  void linkAgentToParent(agent.id, null);
+                }}
+                class="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] text-warn hover:bg-warn-bg/50 transition cursor-pointer"
+              >
+                <span>Unlink from parent</span>
+                <IconX class="h-3 w-3" />
+              </button>
+            </Show>
+
+            <Show
+              when={eligibleParents().length > 0}
+              fallback={
+                <p class="px-2 py-1 text-[11px] text-fg-subtle">
+                  No other top-level sessions available.
+                </p>
+              }
+            >
+              <div class="max-h-36 overflow-y-auto space-y-0.5">
+                <For each={eligibleParents()}>
+                  {(parent) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkingAgentId(null);
+                        void linkAgentToParent(agent.id, parent.id);
+                      }}
+                      class="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] text-fg-muted hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+                    >
+                      <span
+                        class={`h-1.5 w-1.5 shrink-0 rounded-full ${AGENT_STATUS_META[parent.status].dotClass}`}
+                      />
+                      <span class="truncate">{parent.name}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+
+        {/* Nested linked child sessions */}
+        <Show when={children().length > 0 && !isCollapsed()}>
+          <ul class="ml-3 mt-1 space-y-1 border-l border-border-strong/60 pl-2">
+            <For each={children()}>
+              {(child) => renderAgentRow(child, true)}
+            </For>
+          </ul>
+        </Show>
+      </li>
+    );
   };
 
   return (
@@ -355,7 +839,7 @@ export function AgentSidebar() {
                 type="button"
                 aria-label="Spawn new agent"
                 title="Spawn new agent"
-                onClick={() => setNewAgentModalOpen(true)}
+                onClick={() => openNewAgentModal()}
                 class="flex h-7 w-7 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
               >
                 <IconPlus class="h-3.5 w-3.5" />
@@ -419,7 +903,7 @@ export function AgentSidebar() {
               type="button"
               aria-label="Spawn new agent"
               title="Spawn new agent"
-              onClick={() => setNewAgentModalOpen(true)}
+              onClick={() => openNewAgentModal()}
               class="flex h-5 w-5 items-center justify-center rounded text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
             >
               <IconPlus class="h-3 w-3" />
@@ -437,284 +921,10 @@ export function AgentSidebar() {
               }
             >
               <ul class="px-2 pb-2 space-y-1">
-              <For each={activeAgents()}>
-                {(agent) => {
-                  const isSelected = () =>
-                    activeAgentId() === agent.id && !secretsOpen();
-                  const meta = () => AGENT_STATUS_META[agent.status];
-                  const stats = () => getAgentStats(agent);
-                  const hasDiffStats = () =>
-                    stats().additions > 0 || stats().deletions > 0;
-                  const displayTargets = () => getPrimaryDisplayTargets(agent);
-                  const primaryTarget = () => displayTargets()[0];
-                  const isMultiTarget = () => displayTargets().length > 1;
-                  const targetSummary = () =>
-                    displayTargets()
-                      .map((t) => t.name)
-                      .join(', ');
-                  const protectedDirty = () =>
-                    displayTargets().find(
-                      (t) => t.filesChanged > 0 && isProtectedBranch(t.branch),
-                    );
-                  const controlLine = () => agentControlLine(agent);
-                  const paneNumber = () => getAgentPaneNumber(agent.id);
-                  const isConfirmDelete = () => confirmDeleteId() === agent.id;
-
-                  return (
-                    <li
-                      draggable={editingId() !== agent.id}
-                      onDragStart={(e) => {
-                        if (editingId() === agent.id) return;
-                        startAgentDrag(e, agent.id);
-                      }}
-                      onDragEnd={() => setDraggingAgentId(null)}
-                      onMouseLeave={() => {
-                        if (confirmDeleteId() === agent.id) {
-                          setConfirmDeleteId(null);
-                        }
-                      }}
-                      class={`group relative rounded-lg transition-colors ${
-                        isSelected()
-                          ? 'bg-surface-2/95 ring-1 ring-inset ring-border-strong/70'
-                          : 'hover:bg-surface-2/55'
-                      }`}
-                    >
-                      <Show when={isSelected()}>
-                        <div class="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent" />
-                      </Show>
-
-                      <Show
-                        when={editingId() === agent.id}
-                        fallback={
-                          <button
-                            type="button"
-                            aria-current={isSelected() ? 'true' : undefined}
-                            onClick={(e) =>
-                              e.shiftKey
-                                ? openAgentInSplit(agent.id, 'right')
-                                : selectAgent(agent.id)
-                            }
-                            onDblClick={(e) => startEditing(agent, e)}
-                            class="block w-full rounded-lg px-2.5 py-2 text-left transition cursor-pointer"
-                          >
-                            {/* Row 1: status dot + name + pane/time */}
-                            <div class="flex items-center justify-between gap-2">
-                              <div class="flex items-center gap-2 min-w-0 flex-1 pr-1">
-                                <span
-                                  title={meta().label}
-                                  class={`h-2 w-2 shrink-0 rounded-full ${meta().dotClass}`}
-                                />
-                                <span
-                                  class={`truncate text-[13px] font-medium leading-tight ${
-                                    isSelected() ? 'text-fg' : 'text-fg-muted group-hover:text-fg'
-                                  }`}
-                                >
-                                  {agent.name}
-                                </span>
-                              </div>
-
-                              <div
-                                class={`flex items-center gap-1 shrink-0 transition-opacity ${
-                                  isConfirmDelete()
-                                    ? 'opacity-0'
-                                    : 'group-hover:opacity-0 group-focus-within:opacity-0'
-                                }`}
-                              >
-                                <Show when={paneNumber()}>
-                                  {(num) => (
-                                    <span class="rounded border border-border bg-canvas px-1 font-mono-code text-[10px] text-fg-subtle">
-                                      {num()}
-                                    </span>
-                                  )}
-                                </Show>
-                                <span class="text-[10px] text-fg-subtle/80 tabular-nums">
-                                  {agent.updatedAt}
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* Row 2: target scope(s) + PRs + diff stats */}
-                            <div class="mt-1 flex items-center justify-between gap-2 pl-4 text-[11px]">
-                              <div class="flex items-center gap-1.5 min-w-0">
-                                <Show
-                                  when={isMultiTarget()}
-                                  fallback={
-                                    <Show when={primaryTarget()}>
-                                      {(t) => (
-                                        <>
-                                          <TargetKindIcon kind={t().kind} />
-                                          <span class="truncate font-mono-code text-fg-subtle">
-                                            {t().branch ?? t().name}
-                                          </span>
-                                        </>
-                                      )}
-                                    </Show>
-                                  }
-                                >
-                                  <IconRepo class="h-3 w-3 shrink-0 text-fg-subtle" />
-                                  <span
-                                    title={targetSummary()}
-                                    class="truncate font-mono-code text-fg-subtle"
-                                  >
-                                    {targetSummary()}
-                                  </span>
-                                  <span class="shrink-0 rounded-md border border-border bg-canvas/80 px-1.5 py-px text-[10px] text-fg-subtle tabular-nums">
-                                    {displayTargets().length}
-                                  </span>
-                                </Show>
-
-                                <Show when={protectedDirty()}>
-                                  {(pt) => (
-                                    <span
-                                      title={`Editing directly on ${pt().branch}`}
-                                      class="shrink-0 rounded border border-warn-border bg-warn-bg px-1 font-mono-code text-[10px] text-warn"
-                                    >
-                                      {pt().branch}
-                                    </span>
-                                  )}
-                                </Show>
-
-                                <For each={stats().prNumbers}>
-                                  {(prNum) => (
-                                    <span class="shrink-0 font-mono-code text-[10px] text-fg-subtle">
-                                      #{prNum}
-                                    </span>
-                                  )}
-                                </For>
-                              </div>
-
-                              <Show when={hasDiffStats()}>
-                                <div class="flex items-center gap-1 shrink-0 font-mono-code tabular-nums text-[11px]">
-                                  <span class="text-ok">
-                                    +{stats().additions}
-                                  </span>
-                                  <span class="text-danger">
-                                    -{stats().deletions}
-                                  </span>
-                                </div>
-                              </Show>
-                            </div>
-
-                            {/* Row 3: high-signal control summary */}
-                            <Show when={controlLine()}>
-                              {(line) => (
-                                <Show
-                                  when={line().warn}
-                                  fallback={
-                                    <p class="mt-1 pl-4 truncate text-[11px] text-fg-subtle">
-                                      {line().text}
-                                    </p>
-                                  }
-                                >
-                                  <div class="mt-1.5 ml-4 inline-flex max-w-[calc(100%-1rem)] items-center rounded-md border border-warn-border/40 bg-warn-bg/60 px-1.5 py-0.5 text-[11px] font-medium text-warn">
-                                    <span class="truncate">{line().text}</span>
-                                  </div>
-                                </Show>
-                              )}
-                            </Show>
-                          </button>
-                        }
-                      >
-                        <div class="px-2.5 py-2">
-                          <div class="flex items-center gap-2">
-                            <span
-                              class={`h-2 w-2 shrink-0 rounded-full ${meta().dotClass}`}
-                            />
-                            <InlineRenameInput
-                              initialValue={agent.name}
-                              onCommit={(nextName) => {
-                                setEditingId(null);
-                                void renameAgent(agent.id, nextName);
-                              }}
-                              onCancel={() => setEditingId(null)}
-                            />
-                          </div>
-                        </div>
-                      </Show>
-
-                      {/* Floating Row Actions Pill */}
-                      <Show when={editingId() !== agent.id}>
-                        <div
-                          class={`absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md border border-border-strong/80 bg-surface/95 p-0.5 shadow-md backdrop-blur-sm transition-opacity ${
-                            isConfirmDelete()
-                              ? 'opacity-100'
-                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                          }`}
-                        >
-                          <Show
-                            when={
-                              activeAgents().length > 1 &&
-                              paneNumber() === null &&
-                              activeAgentId() !== agent.id
-                            }
-                          >
-                            <button
-                              type="button"
-                              aria-label={`Open ${agent.name} in split pane`}
-                              title="Open in split pane (or Shift+Click)"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeleteId(null);
-                                openAgentInSplit(agent.id, 'right');
-                              }}
-                              class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
-                            >
-                              <IconColumns class="h-3 w-3" />
-                            </button>
-                          </Show>
-                          <button
-                            type="button"
-                            aria-label={`Rename ${agent.name}`}
-                            title="Rename session (or double-click row)"
-                            onClick={(e) => startEditing(agent, e)}
-                            class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
-                          >
-                            <IconPencil class="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Archive ${agent.name}`}
-                            title="Archive session"
-                            onClick={(e) => handleArchive(e, agent)}
-                            class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
-                          >
-                            <IconX class="h-3 w-3" />
-                          </button>
-                          <Show
-                            when={isConfirmDelete()}
-                            fallback={
-                              <button
-                                type="button"
-                                aria-label={`Delete ${agent.name} permanently`}
-                                title="Delete session permanently"
-                                onClick={(e) => handleDirectDelete(e, agent)}
-                                class="rounded p-1 text-fg-subtle hover:bg-danger-bg hover:text-danger focus-visible:opacity-100 transition cursor-pointer"
-                              >
-                                <IconTrash class="h-3 w-3" />
-                              </button>
-                            }
-                          >
-                            <button
-                              type="button"
-                              aria-label={`Confirm delete ${agent.name}`}
-                              onClick={(e) => handleDirectDelete(e, agent)}
-                              onBlur={() =>
-                                setConfirmDeleteId((cur) =>
-                                  cur === agent.id ? null : cur,
-                                )
-                              }
-                              class="rounded border border-danger-border bg-danger-bg px-1.5 py-0.5 text-[10px] font-semibold text-danger hover:opacity-90 transition cursor-pointer"
-                            >
-                              Delete?
-                            </button>
-                          </Show>
-                        </div>
-                      </Show>
-                    </li>
-                  );
-                }}
-              </For>
-            </ul>
+                <For each={topLevelAgents()}>
+                  {(agent) => renderAgentRow(agent, false)}
+                </For>
+              </ul>
           </Show>
 
           <Show when={archivedAgents().length > 0}>

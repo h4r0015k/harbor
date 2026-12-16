@@ -448,3 +448,21 @@ export function IconUnlock(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconLink(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M6.75 9.25a3.25 3.25 0 0 0 4.6 0l1.9-1.9a3.25 3.25 0 0 0-4.6-4.6l-1.05 1.05" />
+      <path d="M9.25 6.75a3.25 3.25 0 0 0-4.6 0l-1.9 1.9a3.25 3.25 0 1 0 4.6 4.6l1.05-1.05" />
+    </SvgIcon>
+  );
+}
+
+export function IconCornerDownRight(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M4 3v5.5a2 2 0 0 0 2 2h7" />
+      <path d="M10.25 7.75 13 10.5l-2.75 2.75" />
+    </SvgIcon>
+  );
+}

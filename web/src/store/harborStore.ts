@@ -248,7 +248,17 @@ const [draggingAgentId, setDraggingAgentId] = createSignal<string | null>(null);
 const [sidebarWidth, setSidebarWidth] = createSignal(248);
 const [reviewWidth, setReviewWidth] = createSignal(540);
 const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
+const [newAgentParentId, setNewAgentParentId] = createSignal<string | null>(null);
 const [shortcutsModalOpen, setShortcutsModalOpen] = createSignal(false);
+
+export function openNewAgentModal(parentId?: string | null): void {
+  setNewAgentParentId(parentId?.trim() || null);
+  setNewAgentModalOpen(true);
+}
+
+export function getAgentPlan(agentId: string): AgentPlan | null {
+  return state.plansByAgent[agentId] ?? null;
+}
 const [localDaemonDetected, setLocalDaemonDetected] = createSignal(false);
 
 export function cycleReviewSize(): void {
@@ -886,6 +896,7 @@ function connectEventStream(): void {
         'agents',
         (a) => a.id === incoming.id,
         produce((target) => {
+          target.parentId = incoming.parentId;
           target.name = incoming.name;
           target.cwd = incoming.cwd;
           target.command = incoming.command;
@@ -1370,6 +1381,33 @@ export async function renameAgent(id: string, name: string): Promise<void> {
   );
 }
 
+export async function linkAgentToParent(
+  id: string,
+  parentId: string | null,
+): Promise<void> {
+  const existing = state.agents.find((a) => a.id === id);
+  if (!existing) return;
+
+  const updated = await api.setAgentParent(id, parentId);
+  const nextParent = updated.parentId || undefined;
+  setState(
+    'agents',
+    (a) => a.id === id || (Boolean(nextParent) && a.parentId === id),
+    produce((agent) => {
+      agent.parentId = nextParent;
+      agent.updatedAt = updated.updatedAt;
+    }),
+  );
+
+  if (nextParent) {
+    const parentName =
+      state.agents.find((a) => a.id === nextParent)?.name ?? 'parent';
+    announce(`Linked "${existing.name}" under "${parentName}"`);
+  } else {
+    announce(`Unlinked "${existing.name}" from parent session`);
+  }
+}
+
 export async function archiveAgent(id: string): Promise<void> {
   const updated = await api.archiveAgent(id);
   setState(
@@ -1465,7 +1503,11 @@ function removeAgentLocalState(id: string): void {
   const idx = state.agents.findIndex((a) => a.id === id);
   if (idx === -1) return;
 
-  setState('agents', (prev) => prev.filter((a) => a.id !== id));
+  setState('agents', (prev) =>
+    prev
+      .filter((a) => a.id !== id)
+      .map((a) => (a.parentId === id ? { ...a, parentId: undefined } : a)),
+  );
   setState('draftComments', (prev) => prev.filter((c) => c.agentId !== id));
   setState('planNotes', (prev) => prev.filter((n) => n.agentId !== id));
   setState('diffsByAgent', produce((m) => { delete m[id]; }));
@@ -3275,6 +3317,8 @@ export {
   setReviewWidth,
   newAgentModalOpen,
   setNewAgentModalOpen,
+  newAgentParentId,
+  setNewAgentParentId,
   shortcutsModalOpen,
   setShortcutsModalOpen,
   localDaemonDetected,
