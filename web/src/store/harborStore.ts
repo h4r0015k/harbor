@@ -1827,7 +1827,10 @@ export async function sendImmediateFeedback(
   await dispatchFeedbackToAgent(agentId, [item]);
 }
 
-export async function sendPRThreadsToAgent(threadIds: string[]): Promise<void> {
+export async function sendPRThreadsToAgent(
+  threadIds: string[],
+  notesByThreadId?: Record<string, string>,
+): Promise<void> {
   const id = activeAgentId();
   const prs = activePRs();
   if (!id || prs.length === 0 || threadIds.length === 0) return;
@@ -1836,6 +1839,7 @@ export async function sendPRThreadsToAgent(threadIds: string[]): Promise<void> {
   for (const pr of prs) {
     for (const thread of pr.threads) {
       if (threadIds.includes(thread.id)) {
+        const note = notesByThreadId?.[thread.id]?.trim();
         items.push({
           source: 'pr_review',
           targetId: pr.targetId,
@@ -1843,7 +1847,9 @@ export async function sendPRThreadsToAgent(threadIds: string[]): Promise<void> {
           filePath: thread.filePath,
           lineNumber: thread.lineNumber > 0 ? thread.lineNumber : undefined,
           codeSnippet: thread.codeSnippet,
-          body: thread.body,
+          body: note
+            ? `${thread.body}\n\n[User instruction]: ${note}`
+            : thread.body,
           author: thread.author,
         });
       }

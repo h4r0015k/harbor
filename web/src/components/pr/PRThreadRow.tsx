@@ -7,6 +7,9 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconExternal,
+  IconMessage,
+  IconSend,
+  IconX,
 } from '../Icons';
 import { RichInlineText } from '../RichInlineText';
 
@@ -15,8 +18,18 @@ export interface PRThreadRowProps {
   prUrl: string;
   checked: boolean;
   expanded: boolean;
+  note?: string;
+  editingNote: boolean;
+  noteDraft: string;
+  sending: boolean;
   onToggleSelect: () => void;
   onToggleExpand: () => void;
+  onOpenNote: () => void;
+  onUpdateNoteDraft: (value: string) => void;
+  onSaveNote: () => void;
+  onSaveAndSendNote: () => void;
+  onCancelNote: () => void;
+  onClearNote: () => void;
 }
 
 export function PRThreadRow(props: PRThreadRowProps) {
@@ -130,6 +143,22 @@ export function PRThreadRow(props: PRThreadRowProps) {
             </div>
 
             <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onOpenNote();
+                }}
+                title="Add specific instruction for this comment"
+                class={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs transition cursor-pointer ${
+                  props.editingNote || props.note
+                    ? 'bg-surface-2 text-fg'
+                    : 'text-fg-subtle hover:bg-surface-2 hover:text-fg'
+                }`}
+              >
+                <IconMessage class="h-3 w-3" />
+                <span>{props.note ? 'Edit note' : 'Note'}</span>
+              </button>
               <span class="text-2xs text-fg-subtle tabular-nums">
                 {props.thread.createdAt}
               </span>
@@ -226,6 +255,98 @@ export function PRThreadRow(props: PRThreadRowProps) {
                   </Show>
                 </div>
               </Show>
+            </div>
+          </Show>
+
+          {/* Saved per-thread instruction callout */}
+          <Show when={props.note && !props.editingNote}>
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onOpenNote();
+              }}
+              title="Click to edit instruction"
+              class="mt-1.5 ml-5 flex items-start justify-between gap-2 border-l-2 border-accent pl-2.5 text-xs cursor-pointer"
+            >
+              <div class="min-w-0 leading-relaxed">
+                <span class="mr-1.5 rounded bg-info-bg px-1 py-0.2 font-mono-code text-2xs uppercase text-info">
+                  note
+                </span>
+                <span class="text-fg whitespace-pre-wrap break-words">
+                  {props.note}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Remove instruction"
+                title="Remove instruction"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onClearNote();
+                }}
+                class="shrink-0 rounded p-0.5 text-fg-subtle hover:bg-surface-2 hover:text-danger transition cursor-pointer"
+              >
+                <IconX class="h-3 w-3" />
+              </button>
+            </div>
+          </Show>
+
+          {/* Inline per-thread instruction editor */}
+          <Show when={props.editingNote}>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              class="mt-1.5 ml-5 rounded border border-border-strong bg-surface p-2 space-y-1.5"
+            >
+              <textarea
+                rows={2}
+                autofocus
+                placeholder="Tell Claude how to handle this comment..."
+                value={props.noteDraft}
+                onInput={(e) => props.onUpdateNoteDraft(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    props.onCancelNote();
+                  } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    props.onSaveAndSendNote();
+                  } else if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    props.onSaveNote();
+                  }
+                }}
+                class="w-full resize-y rounded border border-border bg-canvas px-2 py-1.5 text-xs leading-relaxed text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
+              />
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono-code text-2xs text-fg-subtle">
+                  Enter save · Ctrl+Enter send
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => props.onCancelNote()}
+                    class="rounded px-2 py-0.5 text-xs text-fg-muted hover:text-fg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onSaveNote()}
+                    class="rounded border border-border bg-canvas hover:border-border-strong px-2 py-0.5 text-xs text-fg-muted hover:text-fg transition cursor-pointer"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    disabled={props.sending}
+                    onClick={() => props.onSaveAndSendNote()}
+                    class="inline-flex items-center gap-1 rounded bg-primary-bg hover:bg-primary-hover disabled:opacity-40 px-2 py-0.5 text-xs font-medium text-primary-fg transition cursor-pointer"
+                  >
+                    <IconSend class="h-2.5 w-2.5" />
+                    <span>Send</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </Show>
         </div>

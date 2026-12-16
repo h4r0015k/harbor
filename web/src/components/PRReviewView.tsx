@@ -80,6 +80,11 @@ export function PRReviewView() {
   const [expandedChecksByPR, setExpandedChecksByPR] = createSignal<
     Record<string, boolean>
   >({});
+  const [threadNotes, setThreadNotes] = createSignal<Record<string, string>>(
+    {},
+  );
+  const [editingNoteId, setEditingNoteId] = createSignal<string | null>(null);
+  const [noteDraft, setNoteDraft] = createSignal('');
   const [sending, setSending] = createSignal(false);
 
   createEffect(() => {
@@ -89,6 +94,9 @@ export function PRReviewView() {
     setExpandAll(false);
     setExpandedIds({});
     setExpandedChecksByPR({});
+    setThreadNotes({});
+    setEditingNoteId(null);
+    setNoteDraft('');
   });
 
   onMount(() => {
@@ -166,13 +174,92 @@ export function PRReviewView() {
     setSelectedIds(ids);
   };
 
+  const openNoteEditor = (threadId: string) => {
+    if (editingNoteId() === threadId) {
+      setEditingNoteId(null);
+      setNoteDraft('');
+      return;
+    }
+    setEditingNoteId(threadId);
+    setNoteDraft(threadNotes()[threadId] ?? '');
+  };
+
+  const saveThreadNote = (threadId: string) => {
+    const trimmed = noteDraft().trim();
+    setThreadNotes((prev) => {
+      const next = { ...prev };
+      if (trimmed) {
+        next[threadId] = trimmed;
+      } else {
+        delete next[threadId];
+      }
+      return next;
+    });
+    if (trimmed && !selectedIds().includes(threadId)) {
+      setSelectedIds((prev) => [...prev, threadId]);
+    }
+    setEditingNoteId(null);
+    setNoteDraft('');
+  };
+
+  const clearThreadNote = (threadId: string) => {
+    setThreadNotes((prev) => {
+      if (!(threadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+    if (editingNoteId() === threadId) {
+      setEditingNoteId(null);
+      setNoteDraft('');
+    }
+  };
+
+  const saveAndSendThreadNote = async (threadId: string) => {
+    if (sending()) return;
+    const trimmed = noteDraft().trim();
+    setEditingNoteId(null);
+    setNoteDraft('');
+    setSending(true);
+    try {
+      await sendPRThreadsToAgent(
+        [threadId],
+        trimmed ? { [threadId]: trimmed } : undefined,
+      );
+      setSelectedIds((prev) => prev.filter((id) => id !== threadId));
+      setThreadNotes((prev) => {
+        if (!(threadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
   const handleSendSelected = async () => {
     const ids = selectedIds();
     if (ids.length === 0 || sending()) return;
+    const notesToSend: Record<string, string> = { ...threadNotes() };
+    const editingId = editingNoteId();
+    const draft = noteDraft().trim();
+    if (editingId && ids.includes(editingId) && draft) {
+      notesToSend[editingId] = draft;
+    }
     setSending(true);
     try {
-      await sendPRThreadsToAgent(ids);
+      await sendPRThreadsToAgent(ids, notesToSend);
       setSelectedIds([]);
+      setThreadNotes((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      if (editingId && ids.includes(editingId)) {
+        setEditingNoteId(null);
+        setNoteDraft('');
+      }
     } finally {
       setSending(false);
     }
@@ -635,10 +722,27 @@ export function PRReviewView() {
                             prUrl={pr.url}
                             checked={selectedIds().includes(thread.id)}
                             expanded={isThreadExpanded(thread.id)}
+                            note={threadNotes()[thread.id]}
+                            editingNote={editingNoteId() === thread.id}
+                            noteDraft={
+                              editingNoteId() === thread.id ? noteDraft() : ''
+                            }
+                            sending={sending()}
                             onToggleSelect={() => toggleThread(thread.id)}
                             onToggleExpand={() =>
                               toggleThreadExpanded(thread.id)
                             }
+                            onOpenNote={() => openNoteEditor(thread.id)}
+                            onUpdateNoteDraft={(v) => setNoteDraft(v)}
+                            onSaveNote={() => saveThreadNote(thread.id)}
+                            onSaveAndSendNote={() =>
+                              void saveAndSendThreadNote(thread.id)
+                            }
+                            onCancelNote={() => {
+                              setEditingNoteId(null);
+                              setNoteDraft('');
+                            }}
+                            onClearNote={() => clearThreadNote(thread.id)}
                           />
                         )}
                       </For>
