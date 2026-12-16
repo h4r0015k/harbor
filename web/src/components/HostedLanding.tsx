@@ -52,12 +52,12 @@ const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
   {
     id: 'changes',
     label: 'Changes',
-    hint: 'Review live hunks across api-server and web-app, toggle viewed state, or click a gutter + to queue line feedback.',
+    hint: 'Filter Must review hunks across api-server and web-app, toggle viewed state, or click a gutter + to queue line feedback.',
   },
   {
     id: 'issues',
     label: 'Issues & PR',
-    hint: 'Triage ranked findings, inspect fixed/deferred statuses, or switch to PR for live CI checks and inline review threads.',
+    hint: 'Triage ranked findings, attach per-thread notes on PR comments, or review live CI checks and threads.',
   },
   {
     id: 'tests',
@@ -77,7 +77,7 @@ const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
   {
     id: 'spawn',
     label: 'Multi-Agent',
-    hint: 'Run agent terminals side-by-side, drag sessions from the left rail into panes, or click + to spawn a new session.',
+    hint: 'Group linked parent/child epic sessions, run panes side-by-side, or spawn a child carrying over parent plan context.',
   },
 ];
 
@@ -562,16 +562,16 @@ export function HostedLanding() {
 
             <div class="border-b border-border p-5">
               <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                02 · Live Diff &amp; Scope Guard
+                02 · Live Diff &amp; Must-Review Flags
               </div>
               <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Catch off-plan changes while the agent writes
+                Spotlight risky files and off-plan changes
               </h3>
               <p class="text-sm leading-relaxed text-fg-muted">
-                Harbor watches linked repositories and worktrees with{' '}
-                <Code>fsnotify</Code>, tracks per-file viewed state, highlights
-                files modified outside the approved plan, and queues
-                line-anchored review notes into Claude&apos;s PTY.
+                Harbor tracks viewed state across linked repos and worktrees,
+                highlights files flagged <Code>Must review</Code> by Claude or
+                edited outside the approved plan, and queues line-anchored notes
+                into Claude&apos;s PTY.
               </p>
             </div>
 
@@ -607,15 +607,15 @@ export function HostedLanding() {
 
             <div class="border-b md:border-b-0 md:border-r border-border p-5">
               <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                05 · GitHub Deployments &amp; Gates
+                05 · Multi-Repo Deployments &amp; Gates
               </div>
               <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Dispatch workflows, approve gates &amp; debug runs
+                Dispatch GitHub &amp; Jenkins workflows in one view
               </h3>
               <p class="text-sm leading-relaxed text-fg-muted">
-                Inspect active environments for touched repos, approve or reject
-                pending protection gates, trigger workflows from an in-pane
-                composer, and send failed run logs to Claude on{' '}
+                Inspect active environments across touched repos, deploy a
+                branch in one go across GitHub Actions or Jenkins, approve gates,
+                and send failed run logs to Claude on{' '}
                 <Code>127.0.0.1:7777</Code>.
               </p>
             </div>

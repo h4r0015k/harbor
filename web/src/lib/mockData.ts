@@ -82,6 +82,7 @@ export const INITIAL_AGENTS: Agent[] = [
   },
   {
     id: 'agent-ws-leak',
+    parentId: 'agent-auth-refresh',
     name: 'fix-ws-leak',
     cwd: '/Users/dev/work/.harbor/worktrees/harbor-ws',
     targets: [
@@ -187,6 +188,9 @@ export const INITIAL_DIFFS: Record<string, Record<DiffMode, DiffFile[]>> = {
         status: 'modified',
         additions: 14,
         deletions: 5,
+        mustReview: true,
+        mustReviewReason:
+          'Single-flight token refresh with detached context cancellation — verify timeout and error-sharing semantics.',
         hunks: [
           {
             header: '@@ -38,12 +38,21 @@ func (s *Service) RefreshToken(ctx context.Context, token string) (*TokenPair, error) {',
@@ -291,6 +295,9 @@ export const INITIAL_DIFFS: Record<string, Record<DiffMode, DiffFile[]>> = {
         status: 'modified',
         additions: 46,
         deletions: 11,
+        mustReview: true,
+        mustReviewReason:
+          'Single-flight token refresh with detached context cancellation — verify timeout and error-sharing semantics.',
         hunks: [
           {
             header: '@@ -12,6 +12,11 @@ type Service struct {',
@@ -927,7 +934,7 @@ export const INITIAL_PLANS: Record<string, AgentPlan> = {
         id: 'step-2',
         title: 'Add single-flight refresh lock in browser auth client',
         detail:
-          'Share one in-flight refresh Promise across concurrent 401 responses and replay buffered requests once with the fresh Bearer header.',
+          '- **Lock:** Share one in-flight refresh Promise across concurrent 401 responses.\n- **Replay:** Re-attach the fresh `Bearer` header and replay buffered requests once.\n- **Failure:** Clear stored session tokens cleanly if refresh fails.',
         files: [
           {
             targetName: 'web-app',

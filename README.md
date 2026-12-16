@@ -2,7 +2,7 @@
 
 **Steer Claude Code without flying blind.**
 
-Local workbench for running multiple Claude Code sessions in parallel—review versioned plans with step diffs, track real-time working and branch diffs with off-plan alerts, triage issues and manual/agent tests, monitor daily GitHub PRs in Overview, store encrypted dev credentials for MCP, and trigger or approve deployments from one local Go binary.
+Local workbench for running multiple Claude Code sessions in parallel—review versioned plans with step diffs, track real-time working and branch diffs with off-plan and must-review alerts, triage issues and manual/agent tests, inspect linked GitHub PRs with per-comment notes, group linked parent/child epic sessions, store encrypted dev credentials with script/proxy isolation for MCP, and trigger or approve GitHub & Jenkins deployments from one local Go binary.
 
 **Live preview & hosted SPA:** [https://nikhilsahani.com/harbor/](https://nikhilsahani.com/harbor/)
 
@@ -23,38 +23,36 @@ Local workbench for running multiple Claude Code sessions in parallel—review v
 ### 1. Plan (`v1 → v2` diffs & gates)
 - Agents publish structured plans (`title`, `summary`, `steps`, `files`, `questions`, `risks`) through `harbor_submit_plan`.
 - Compare plan revisions (`v1 → v2`) to highlight added, edited, and removed steps instead of blindly overwriting the previous plan.
-- Edit or skip draft steps inline, settle open decisions, acknowledge risks, and approve (`Approve & Execute`) with step progress synced back via `harbor_update_plan_step`.
+- Edit or skip draft steps inline, expand structured markdown details (lists, tables, code blocks), settle open decisions, acknowledge risks, and approve (`Approve & Execute`) with step progress synced back via `harbor_update_plan_step`.
 
-### 2. Changes (live diffs & off-plan guard)
+### 2. Changes (live diffs, must-review & off-plan guard)
 - Inspect live **Working** (`HEAD` + untracked) or **Branch** diffs in **Unified** or **Split** view backed by `fsnotify` (debounced updates pushed over SSE).
 - Content-hashed review tracking flips a previously viewed file or reviewed plan step to `changed` whenever new edits land.
-- Files touched outside the approved plan's `files` list are flagged `off-plan` with a filter toggle.
+- Files flagged by Claude via `harbor_report_changes` as complex or sensitive appear with a **`Must review`** badge, reason banner, and filter toggle; files touched outside the approved plan's `files` list are flagged `off-plan`.
 - Queue per-line or per-file review notes and send them together directly into the session's PTY.
 
 ### 3. Issues & GitHub PR Bridge
-- Findings raised via `harbor_raise_issues` are grouped by severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) with repo-relative locations, inline code suggestions, and per-issue instructions.
+- Findings raised via `harbor_raise_issues` are written in plain English and grouped by severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) inside collapsible cards with repo-relative locations, inline code suggestions, and per-issue instructions.
 - Agents update fixed, deferred, ignored, or accepted findings via `harbor_update_issue` so resolved items move cleanly to **Resolved** with a clear status pill.
 - Single `Fix` or batch `Fix Selected` opens an editable prompt preview before injecting work into the terminal.
-- Linked GitHub PRs auto-refresh via `gh` when branches are pushed or PRs are opened, surfacing CI checks and unresolved review threads for `Send to Agent` or inline/batch comments.
+- Linked GitHub PRs auto-refresh via `gh` when branches are pushed or PRs are opened, surfacing CI checks and collapsible review threads where you can attach per-thread notes before calling `Send to Agent`.
 
 ### 4. Tests & Manual QA
 - Agents publish structured checks through `harbor_upsert_tests` and report results via `harbor_update_test`, separated by owner (`CLAUDE` vs `MANUAL QA`) and stage (`local` vs `post-deploy`).
 - Auto-collapse passing agent suites while highlighting failed or pending QA checks, and delegate manual QA items to Claude with inline token/input context.
 
-### 5. Deployments & Gates
-- View active GitHub environments, pending protection gates, and the latest workflow runs scoped to repositories touched by the session.
-- Approve or reject pending environment deployments directly from the Deploy tab, or trigger workflows/deployments from an in-pane composer with ref comparison and input schemas.
-- Re-run, cancel, or send failed deployment log excerpts straight to Claude for root-cause investigation.
+### 5. Multi-Repo Deployments & Gates
+- View active environments, pending protection gates, and recent runs across both **GitHub Actions** and **Jenkins** scoped to repositories touched by the session.
+- Approve or reject pending environment deployments directly from the Deploy tab, deploy a single branch across multiple repos in one go via the in-pane composer, and send failed run logs straight to Claude for root-cause investigation.
 
-### 6. Global Overview & Encrypted Secrets Vault
-- **Overview** summarizes your `@me` GitHub PRs opened, merged, and reviewed today alongside workspace pulse (active sessions, uncommitted diffs, draft plans, open issues, pending post-deploy tests).
-- **Secrets** stores dev/staging passwords, tokens, and optional account **username/email** + **URL** locally in AES-256-GCM encrypted `~/.harbor/secrets.enc` (OS keyring master key when available, falling back to `0600` `~/.harbor/secrets.key`).
-- Toggle **MCP On** per secret so Claude can discover metadata via `harbor_list_secrets` (never leaking passwords) and pull enabled credentials on demand via `harbor_get_secret` with audit tracking.
+### 6. Encrypted Secrets Vault
+- Store dev/staging passwords, tokens, URLs, and optional account **username/email** locally in AES-256-GCM encrypted `~/.harbor/secrets.enc` (OS keyring master key when available, falling back to `0600` `~/.harbor/secrets.key`).
+- Toggle **MCP On**, **`Proxy Only`** (script-only injection where `harbor_get_secret` cannot return raw values), per-call approval prompts, and secret-access toast alerts—while recording audit usage on `harbor_list_secrets`, `harbor_get_secret`, and `harbor_run_with_secrets`.
 
 ### 7. Multi-Session Workbench
 - Browse local directories in the **New Session** modal with git repo, worktree, branch, and protected-branch detection plus selectable Start Mode (`Ask`, `Plan`, `Auto-edit`) and optional initial model.
-- Switch between active sessions without killing running terminals (per-agent PTY scrollback + Claude `--resume` session ID persistence) or archive/restore inactive sessions cleanly.
-- Toggle **Multi** view to keep one primary session on top with up to 3 docked agent terminals side by side.
+- Link related sessions under an epic parent (**Spawn linked child** or **Link under session**) to organize worktrees cleanly in the sidebar and optionally seed child sessions with parent repos and plan context.
+- Switch between active sessions without killing running terminals (with per-agent PTY scrollback, per-session right-pane tab state, and Claude `--resume` persistence), click local screenshot paths printed in the terminal to open Harbor's built-in lightbox viewer (`←`/`→`, zoom, copy path), or toggle **Multi** view for side-by-side panes.
 
 ---
 
@@ -137,7 +135,7 @@ Harbor writes session-scoped MCP/hook configuration for each spawned agent autom
 | `harbor_list_secrets` | List secret metadata (`key`, `env`, optional `url` & `username`, `allowMcp`, `lastUsed`) without values. |
 | `harbor_get_secret` | Retrieve an MCP-enabled credential for non-shell tools (`value`, optional `username` & `url`) and record audit usage. |
 | `harbor_run_with_secrets` | Execute a shell command with MCP-enabled secrets injected into subprocess env vars (`$KEY`) and redacted stdout/stderr. |
-| `harbor_report_changes` | Register worktrees or files modified outside standard Edit/Write hooks (e.g. Bash). |
+| `harbor_report_changes` | Register worktrees or files modified outside standard Edit/Write hooks and flag `mustReview` files with a reason. |
 | `harbor_set_status` | Update the agent's live sidebar status (`working`, `needs_attention`, `idle`). |
 
 ---
@@ -178,7 +176,7 @@ Press `?` anywhere outside an input to open **Shortcuts & Appearance** (theme + 
 | Global | `]` / `Alt+]` | Toggle review panel |
 | Global | `Ctrl+\` | Cycle review panel width (`Std` / `Wide` / `Full`) |
 | Global | `Alt+1–6` | Switch review tab (`Plan`, `Changes`, `Issues`, `Tests`, `PR`, `Deploy`) |
-| Global | `Esc` | Return to workbench from **Overview**, **Secrets**, or `Full` review mode |
+| Global | `Esc` | Return to workbench from **Secrets**, `Full` review mode, or screenshot preview |
 | Global | `Alt+M` | Toggle split terminal pane |
 | Global | `Alt+T` | Cycle color theme (`Obsidian` / `Paper`) |
 | Global | `?` | Open Shortcuts & Appearance modal |
