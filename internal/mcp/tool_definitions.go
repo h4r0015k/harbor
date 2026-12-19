@@ -49,7 +49,7 @@ func toolDefinitions() []toolDefinition {
 					"status":  map[string]any{"type": "string", "enum": []string{"draft", "approved", "executing", "completed"}},
 					"questions": map[string]any{
 						"type":        "array",
-						"description": "Open questions (strings or { question, options, recommended }).",
+						"description": "Every unresolved product decision, edge case, failure/retry behavior, or assumption not verified in code ({ question, options, recommended } or strings). Never silently guess or dump 'Your call' lists in chat — put them here so the user decides in the Plan tab.",
 						"items":       map[string]any{},
 					},
 					"risks": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key risks as short bullets."},

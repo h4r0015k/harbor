@@ -203,5 +203,8 @@ export function formatPlanFollowupPrompt(
     const scope = note.stepTitle ? `Step "${note.stepTitle}"` : 'Overall plan';
     lines.push(`- [${tag}] (${scope}): ${note.body}`);
   }
+  lines.push(
+    `Verify affected code paths first before publishing v${plan.version + 1}; put any remaining or newly uncovered edge cases/uncertainties into harbor_submit_plan \`questions\` instead of assuming or dumping them in chat.`,
+  );
   return lines.join('\n');
 }
