@@ -30,6 +30,7 @@ export interface PRThreadRowProps {
   onSaveAndSendNote: () => void;
   onCancelNote: () => void;
   onClearNote: () => void;
+  onJumpToDiff?: (filePath: string, lineNumber: number) => void;
 }
 
 export function PRThreadRow(props: PRThreadRowProps) {
@@ -125,9 +126,20 @@ export function PRThreadRow(props: PRThreadRowProps) {
                   </span>
                 }
               >
-                <span class="truncate rounded border border-border/70 bg-canvas/80 px-1.5 py-px font-mono-code text-2xs text-info">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onJumpToDiff?.(
+                      props.thread.filePath!,
+                      props.thread.lineNumber || 1,
+                    );
+                  }}
+                  title="Jump to file in Changes"
+                  class="truncate rounded border border-border/70 bg-canvas/80 px-1.5 py-px font-mono-code text-2xs text-info hover:border-border-strong hover:bg-surface-2 transition cursor-pointer"
+                >
                   {props.thread.filePath}:{props.thread.lineNumber}
-                </span>
+                </button>
               </Show>
 
               <Show when={replyCount() > 0}>

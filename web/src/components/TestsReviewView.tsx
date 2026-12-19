@@ -202,7 +202,17 @@ export function TestsReviewView() {
     setExpandedIds((p) => ({ ...p, [tc.id]: true }));
     setDelegatingId(null);
     setFailingId(tc.id);
-    setFailNote(tc.evidence ?? '');
+    setFailNote(tc.status === 'failed' ? (tc.evidence ?? '') : '');
+  };
+
+  const toggleAddForm = (forceOpen?: boolean) => {
+    const nextOpen = forceOpen !== undefined ? forceOpen : !addOpen();
+    if (nextOpen) {
+      setNewStage(
+        testsStageFilter() === 'post_deploy' ? 'post_deploy' : 'local',
+      );
+    }
+    setAddOpen(nextOpen);
   };
 
   return (
@@ -304,7 +314,7 @@ export function TestsReviewView() {
 
           <button
             type="button"
-            onClick={() => setAddOpen((v) => !v)}
+            onClick={() => toggleAddForm()}
             class={`inline-flex h-6 items-center gap-1 rounded px-2 text-2xs transition cursor-pointer ${
               addOpen()
                 ? 'bg-surface-2 text-fg font-medium'
@@ -384,7 +394,7 @@ export function TestsReviewView() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setAddOpen(true)}
+                        onClick={() => toggleAddForm(true)}
                         class="inline-flex items-center gap-1 rounded border border-border-strong bg-surface px-2.5 py-1 text-xs text-fg hover:bg-surface-2 transition cursor-pointer"
                       >
                         <IconPlus class="h-3 w-3" />
@@ -434,7 +444,9 @@ export function TestsReviewView() {
                           void setTestStatus(
                             tc.id,
                             'failed',
-                            tc.evidence || 'Marked failed',
+                            tc.status === 'failed'
+                              ? tc.evidence || 'Marked failed'
+                              : 'Marked failed',
                           )
                         }
                         onSendFailed={() =>

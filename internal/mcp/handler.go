@@ -579,6 +579,7 @@ func (h *Handler) toolRaiseIssues(agent model.Agent, rawArgs json.RawMessage) (s
 		issues[i].Detail = h.redact(issues[i].Detail)
 		issues[i].Suggestion = h.redact(issues[i].Suggestion)
 		issues[i].Resolution = h.redact(issues[i].Resolution)
+		issues[i].PRComment = h.redact(issues[i].PRComment)
 	}
 	saved, err := h.store.UpsertIssuesScoped(agent.ID, issues, args.PR, args.ReplaceAll)
 	if err != nil {

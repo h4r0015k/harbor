@@ -113,12 +113,15 @@ export function LocalDiffView() {
     }
   });
 
+  let suppressFilterReset = false;
+
   createEffect(() => {
     activeAgentId();
     diffMode();
     selectedTargetId();
     offPlanOnly();
     mustReviewOnly();
+    if (suppressFilterReset) return;
     setCurrentIndex(0);
     setLineTarget(null);
   });
@@ -213,14 +216,30 @@ export function LocalDiffView() {
     const target = jumpTarget();
     if (!target) return;
 
+    suppressFilterReset = true;
     setSelectedTargetId('all');
+    setOffPlanOnly(false);
+    setMustReviewOnly(false);
+    queueMicrotask(() => {
+      suppressFilterReset = false;
+    });
+
     const files = activeDiffs();
-    const idx = files.findIndex(
+    let idx = files.findIndex(
       (f) => f.targetId === target.targetId && f.path === target.filePath,
     );
+    if (idx === -1) {
+      idx = files.findIndex(
+        (f) =>
+          f.targetId === target.targetId &&
+          (f.path.endsWith('/' + target.filePath) ||
+            target.filePath.endsWith('/' + f.path)),
+      );
+    }
     if (idx !== -1) {
+      const matched = files[idx];
       setCurrentIndex(idx);
-      const compositeKey = diffFileKey(target.targetId, target.filePath);
+      const compositeKey = diffFileKey(matched.targetId, matched.path);
       if (viewLayout() === 'all') {
         expandFile(compositeKey);
       }

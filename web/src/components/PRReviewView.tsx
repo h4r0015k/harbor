@@ -16,6 +16,7 @@ import {
   activePRsError,
   activePRsLoading,
   getAgentReviewSummary,
+  jumpToDiffLocation,
   loadAgentPRs,
   sendPRThreadsToAgent,
   setReviewTab,
@@ -97,6 +98,24 @@ export function PRReviewView() {
     setThreadNotes({});
     setEditingNoteId(null);
     setNoteDraft('');
+  });
+
+  createEffect(() => {
+    const prs = activePRs();
+    const curKey = selectedPRKey();
+    if (curKey !== 'all' && !prs.some((pr) => prKey(pr) === curKey)) {
+      setSelectedPRKey('all');
+    }
+    const unresolvedIds = new Set<string>();
+    for (const pr of prs) {
+      for (const t of pr.threads) {
+        if (!t.resolved) unresolvedIds.add(t.id);
+      }
+    }
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => unresolvedIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
   });
 
   onMount(() => {
@@ -743,6 +762,13 @@ export function PRReviewView() {
                               setNoteDraft('');
                             }}
                             onClearNote={() => clearThreadNote(thread.id)}
+                            onJumpToDiff={(filePath, lineNumber) =>
+                              jumpToDiffLocation(
+                                pr.targetId,
+                                filePath,
+                                lineNumber,
+                              )
+                            }
                           />
                         )}
                       </For>

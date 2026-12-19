@@ -3,6 +3,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -103,26 +104,38 @@ export function PlanReviewView() {
     () => setVersionMenuOpen(false),
   );
 
-  // Reset transient UI state when switching agents or receiving a new plan version
-  createEffect(() => {
+  const planIdentityKey = createMemo(() => {
     const plan = activePlan();
-    void plan?.id;
-    void plan?.version;
-    setFocusedStepIdx(0);
-    setComposer(null);
-    setEditingStep(null);
-    setGatesShowOverride(null);
-    setApproveConfirmOpen(false);
-    setViewingVersion(null);
-    setVersionMenuOpen(false);
-    setShowDiff(true);
-    setRemovedOpen(false);
-    setExpandAllSteps(false);
-    setExpandedStepIds({});
-    setAddingStep(null);
-    setReviseOpen(false);
-    setReviseText('');
+    return plan ? `${plan.id}:${plan.version}` : '';
   });
+
+  // Reset global dock input only when switching agents
+  createEffect(
+    on(activeAgentId, () => {
+      setGlobalKind('suggestion');
+      setGlobalBody('');
+    }),
+  );
+
+  // Reset transient UI state when switching agents or receiving a new plan version (not on step status updates)
+  createEffect(
+    on([activeAgentId, planIdentityKey], () => {
+      setFocusedStepIdx(0);
+      setComposer(null);
+      setEditingStep(null);
+      setGatesShowOverride(null);
+      setApproveConfirmOpen(false);
+      setViewingVersion(null);
+      setVersionMenuOpen(false);
+      setShowDiff(true);
+      setRemovedOpen(false);
+      setExpandAllSteps(false);
+      setExpandedStepIds({});
+      setAddingStep(null);
+      setReviseOpen(false);
+      setReviseText('');
+    }),
+  );
 
   const latestPlan = activePlan;
 
@@ -608,8 +621,9 @@ export function PlanReviewView() {
                         type="button"
                         disabled={isActivePlanPending()}
                         onClick={() => {
+                          const targetPlan = plan();
                           setViewingVersion(null);
-                          void restorePlanVersion(plan());
+                          void restorePlanVersion(targetPlan);
                         }}
                         class="inline-flex items-center gap-1 rounded border border-border-strong bg-canvas px-2 py-0.5 text-xs font-medium text-fg hover:bg-surface-2 disabled:opacity-40 cursor-pointer"
                       >

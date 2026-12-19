@@ -388,7 +388,7 @@ export function IssuesReviewView() {
 
   const selectedIssues = createMemo(() => {
     const idSet = new Set(selectedIds());
-    return sortedAllIssues().filter((i) => idSet.has(i.id));
+    return scopedIssues().filter((i) => idSet.has(i.id));
   });
 
   const selectedOpenIssues = createMemo(() =>

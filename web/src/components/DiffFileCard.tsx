@@ -3,6 +3,7 @@ import { fileBaseName } from '../lib/format';
 import { TOKEN_CLASS, tokenizeCodeLine } from '../lib/syntax';
 import { computeHunkWordDiffs, type DiffSegment } from '../lib/wordDiff';
 import {
+  announce,
   type FileReviewState,
   isProtectedBranch,
 } from '../store/harborStore';
@@ -552,6 +553,13 @@ export function DiffFileCard(props: DiffFileCardProps) {
                       setDiscarding(true);
                       void props
                         .onDiscard()
+                        .catch((err) => {
+                          announce(
+                            err instanceof Error
+                              ? `Discard failed: ${err.message}`
+                              : 'Failed to discard changes',
+                          );
+                        })
                         .finally(() => {
                           setDiscarding(false);
                           setConfirmDiscard(false);

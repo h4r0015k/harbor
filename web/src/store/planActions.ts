@@ -483,11 +483,14 @@ export async function sendPlanNotesToAgent(extraNote?: {
   }
   if (notes.length === 0) return;
 
-  // Record answered questions as settled decisions before clearing queued notes
-  const answered = notes.filter(
-    (n) => n.questionIndex !== undefined && Boolean(n.targetLabel),
-  );
-  if (answered.length > 0) {
+  const prompt = formatPlanFollowupPrompt(plan, notes);
+  const terminalFormatted = prompt.replace(/\n/g, '\r\n');
+
+  const recordSettled = () => {
+    const answered = notes.filter(
+      (n) => n.questionIndex !== undefined && Boolean(n.targetLabel),
+    );
+    if (answered.length === 0) return;
     setState('settledDecisionsByAgent', id, (existing = []) => {
       const next = [...existing];
       for (const note of answered) {
@@ -510,18 +513,9 @@ export async function sendPlanNotesToAgent(extraNote?: {
       }
       return next;
     });
-  }
+  };
 
-  const prompt = formatPlanFollowupPrompt(plan, notes);
-  const terminalFormatted = prompt.replace(/\n/g, '\r\n');
-
-  clearActivePlanNotes();
   setState('planPendingByAgent', id, true);
-  setAgentStatus(
-    id,
-    'working',
-    `Revising plan from ${notes.length} note${notes.length > 1 ? 's' : ''}`,
-  );
 
   if (!isMockMode()) {
     try {
@@ -529,15 +523,30 @@ export async function sendPlanNotesToAgent(extraNote?: {
       if (!res.injected) {
         setState('planPendingByAgent', id, false);
         announce('Unable to deliver plan notes to terminal');
-      } else {
-        announce(`Sent ${notes.length} plan note(s) to Claude`);
+        return;
       }
+      recordSettled();
+      clearActivePlanNotes();
+      setAgentStatus(
+        id,
+        'working',
+        `Revising plan from ${notes.length} note${notes.length > 1 ? 's' : ''}`,
+      );
+      announce(`Sent ${notes.length} plan note(s) to Claude`);
     } catch {
       setState('planPendingByAgent', id, false);
       announce('Failed to send plan notes');
     }
     return;
   }
+
+  recordSettled();
+  clearActivePlanNotes();
+  setAgentStatus(
+    id,
+    'working',
+    `Revising plan from ${notes.length} note${notes.length > 1 ? 's' : ''}`,
+  );
 
   appendTerminalOutput(
     id,
@@ -572,11 +581,13 @@ export async function sendPlanNotesToAgent(extraNote?: {
   }, 850);
 }
 
-export function approveActivePlan(): void {
+export async function approveActivePlan(): Promise<void> {
   const id = activeAgentId();
   const plan = activePlan();
   if (!id || !plan || !hasAgent(id) || state.planPendingByAgent[id]) return;
 
+  // Flush any queued quick-pick answers/notes before starting execution so decisions aren't lost.
+  const queuedNotes = [...activePlanNotes()];
   const syncSteps = Boolean(state.planLocalEditedByAgent[id]);
   const executingPlan: AgentPlan = {
     ...plan,
@@ -585,8 +596,26 @@ export function approveActivePlan(): void {
   };
   setState('plansByAgent', id, executingPlan);
   setState('planLocalEditedByAgent', id, false);
-  void api.submitPlan(id, executingPlan, { syncSteps }).catch(() => {});
   setAgentStatus(id, 'working', `Executing Plan v${plan.version}`);
+
+  if (queuedNotes.length > 0 && !isMockMode()) {
+    const decisionsPrompt = formatPlanFollowupPrompt(plan, queuedNotes);
+    clearActivePlanNotes();
+    void api.sendPlanFeedback(id, decisionsPrompt).catch(() => {});
+  } else if (queuedNotes.length > 0) {
+    clearActivePlanNotes();
+  }
+
+  try {
+    await api.submitPlan(id, executingPlan, { syncSteps });
+  } catch {
+    setState('plansByAgent', id, plan);
+    setState('planLocalEditedByAgent', id, syncSteps);
+    setAgentStatus(id, 'needs_attention', `Plan v${plan.version} ready for review`);
+    announce(`Failed to approve Plan v${plan.version}`);
+    return;
+  }
+
   if (isMockMode()) {
     appendTerminalOutput(
       id,

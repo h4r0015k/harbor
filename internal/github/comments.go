@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -49,11 +50,16 @@ func classifyGHError(err error) error {
 	}
 	msg := err.Error()
 	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "http 422") ||
-		strings.Contains(lower, "could not resolve") ||
-		strings.Contains(lower, "line must be part of the diff") ||
+	hasDiffHint := strings.Contains(lower, "line") ||
+		strings.Contains(lower, "position") ||
+		strings.Contains(lower, "diff") ||
+		strings.Contains(lower, "path") ||
+		strings.Contains(lower, "side") ||
+		strings.Contains(lower, "subject_type")
+	if strings.Contains(lower, "line must be part of the diff") ||
 		strings.Contains(lower, "pull_request_review_thread.line") ||
-		strings.Contains(lower, "validation failed") {
+		strings.Contains(lower, "could not resolve") ||
+		((strings.Contains(lower, "http 422") || strings.Contains(lower, "validation failed")) && hasDiffHint) {
 		return fmt.Errorf("%w (%s)", ErrLineNotInDiff, msg)
 	}
 	if strings.Contains(lower, "http 401") ||
@@ -71,11 +77,18 @@ func NormalizePRPath(repo, rawPath string) string {
 	p := strings.TrimSpace(filepath.ToSlash(rawPath))
 	p = strings.TrimPrefix(p, "./")
 	p = strings.TrimPrefix(p, "/")
+	p = path.Clean(p)
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+		return ""
+	}
 	if idx := strings.IndexByte(repo, '/'); idx != -1 {
 		repoName := strings.TrimSpace(repo[idx+1:])
 		if repoName != "" && strings.HasPrefix(p, repoName+"/") {
 			p = strings.TrimPrefix(p, repoName+"/")
 		}
+	}
+	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		return ""
 	}
 	return p
 }
