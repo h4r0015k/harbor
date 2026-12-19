@@ -36,6 +36,8 @@ export interface DeployRunsSectionProps {
     workflowPath?: string;
     ref?: string;
     intent: 'rollback';
+    jenkinsStrategy?: 'build_and_deploy' | 'build_only' | 'deploy_artifact';
+    artifactBuildNumber?: string;
   }) => void;
   onSetFailureDraft: (
     next: { repo: string; run: DeploymentRun; prompt: string } | null,
@@ -261,15 +263,33 @@ export function DeployRunsSection(props: DeployRunsSectionProps) {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            const isTwoStageArtifact =
+                              run.provider === 'jenkins' &&
+                              run.upstreamBuildNumber != null &&
+                              run.upstreamBuildNumber > 0;
                             props.onRollback({
                               repo: props.repo,
                               environment: run.environment,
                               workflowPath: run.workflowPath,
-                              ref: run.sha || run.ref,
+                              ref: run.ref || run.sha,
                               intent: 'rollback',
+                              ...(isTwoStageArtifact
+                                ? {
+                                    jenkinsStrategy: 'deploy_artifact' as const,
+                                    artifactBuildNumber: String(
+                                      run.upstreamBuildNumber,
+                                    ),
+                                  }
+                                : {}),
                             });
                           }}
-                          title={`Rollback to ${run.sha}`}
+                          title={
+                            run.provider === 'jenkins' &&
+                            run.upstreamBuildNumber &&
+                            run.upstreamBuildNumber > 0
+                              ? `Rollback to artifact #${run.upstreamBuildNumber}`
+                              : `Rollback to ${run.ref || run.sha}`
+                          }
                           class={`${
                             isFocused()
                               ? 'opacity-100'

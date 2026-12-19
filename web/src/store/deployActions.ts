@@ -139,27 +139,34 @@ export async function loadAgentPRs(
   }
 }
 
+const deployLoadGenByAgent = new Map<string, number>();
+
 export async function loadAgentDeployments(
   agentId: string,
   opts?: { refresh?: boolean },
 ): Promise<void> {
   if (!agentId || !hasAgent(agentId)) return;
 
+  const gen = (deployLoadGenByAgent.get(agentId) ?? 0) + 1;
+  deployLoadGenByAgent.set(agentId, gen);
+  const isLatest = () =>
+    deployLoadGenByAgent.get(agentId) === gen && hasAgent(agentId);
+
   setState('deploymentsLoadingByAgent', agentId, true);
   setState('deploymentsErrorByAgent', agentId, null);
   try {
     const list = await api.getDeployments(agentId, opts);
-    if (!hasAgent(agentId)) return;
+    if (!isLatest()) return;
     setState('deploymentsByAgent', agentId, list);
   } catch (err) {
-    if (!hasAgent(agentId)) return;
+    if (!isLatest()) return;
     setState(
       'deploymentsErrorByAgent',
       agentId,
       err instanceof Error ? err.message : 'Unable to load GitHub deployments',
     );
   } finally {
-    if (hasAgent(agentId)) {
+    if (isLatest()) {
       setState('deploymentsLoadingByAgent', agentId, false);
     }
   }
@@ -353,16 +360,30 @@ export async function sendDeploymentFailureToAgent(
   const displayNum = run.buildNumber ?? run.id;
   setAgentStatus(id, 'working', `Investigating failed deploy #${displayNum}`);
   if (!isMockMode()) {
-    const res = await api.sendDeploymentFailureToAgent(id, {
-      repo,
-      runId: run.id,
-      prompt: body,
-      provider: run.provider,
-      workflowPath: run.workflowPath,
-      buildNumber: run.buildNumber,
-    });
-    if (res.injected) {
+    try {
+      const res = await api.sendDeploymentFailureToAgent(id, {
+        repo,
+        runId: run.id,
+        prompt: body,
+        provider: run.provider,
+        workflowPath: run.workflowPath,
+        buildNumber: run.buildNumber,
+      });
+      if (!res.injected) {
+        if (hasAgent(id)) {
+          setAgentStatus(id, 'idle');
+        }
+        announce('Agent is not running — failed deploy logs were not sent');
+        return;
+      }
       announce(`Sent failed deploy #${displayNum} logs to Claude`);
+    } catch (err) {
+      if (hasAgent(id)) {
+        setAgentStatus(id, 'idle');
+      }
+      announce(
+        err instanceof Error ? err.message : 'Unable to send failure to Claude',
+      );
     }
     return;
   }

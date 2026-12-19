@@ -3,9 +3,11 @@ import {
   createMemo,
   createSignal,
   For,
+  lazy,
   onCleanup,
   onMount,
   Show,
+  Suspense,
 } from 'solid-js';
 import { isMockMode } from '../lib/api';
 import { isTypingContext } from '../lib/format';
@@ -14,9 +16,7 @@ import {
   activeDeployments,
   activeDeploymentsError,
   activeDeploymentsLoading,
-  activeIssues,
   cancelAgentDeploymentRun,
-  dispatchAgentDeployment,
   hasActiveDeploymentRun,
   jenkinsConfig,
   loadAgentDeployments,
@@ -27,12 +27,7 @@ import {
   reviewAgentDeploymentApproval,
   sendDeploymentFailureToAgent,
 } from '../store/harborStore';
-import type {
-  DeploymentEnvironment,
-  DeploymentRun,
-  RepoDeployments,
-  WorkflowOption,
-} from '../types';
+import type { DeploymentRun, RepoDeployments } from '../types';
 import {
   IconCheck,
   IconChevronRight,
@@ -43,13 +38,21 @@ import {
   IconSliders,
   IconX,
 } from './Icons';
-import { DeployComposerDrawer } from './deploy/DeployComposerDrawer';
 import { DeployEnvironmentsSection } from './deploy/DeployEnvironmentsSection';
 import { DeployRunsSection } from './deploy/DeployRunsSection';
-import { isProdEnvName, splitRepoSlug } from './deploy/deployHelpers';
-import { JenkinsConfigPanel } from './deploy/JenkinsConfigPanel';
+import { splitRepoSlug } from './deploy/deployHelpers';
+import { createDeployComposer } from './deploy/createDeployComposer';
 
-const BRANCH_PARAM_NAMES = new Set(['branch', 'git_branch', 'branch_name', 'ref']);
+const DeployComposerDrawer = lazy(() =>
+  import('./deploy/DeployComposerDrawer').then((m) => ({
+    default: m.DeployComposerDrawer,
+  })),
+);
+const JenkinsConfigPanel = lazy(() =>
+  import('./deploy/JenkinsConfigPanel').then((m) => ({
+    default: m.JenkinsConfigPanel,
+  })),
+);
 
 export function DeployReviewView() {
   const [selectedRepoKey, setSelectedRepoKey] = createSignal<'all' | string>(
@@ -63,35 +66,8 @@ export function DeployReviewView() {
     Record<string, string>
   >({});
 
-  // In-pane deployment composer & Jenkins config state
+  // Jenkins config + transient feedback state
   const [jenkinsConfigOpen, setJenkinsConfigOpen] = createSignal(false);
-  const [composerOpen, setComposerOpen] = createSignal(false);
-  const [composerRepo, setComposerRepo] = createSignal('');
-  const [composerRepos, setComposerRepos] = createSignal<string[]>([]);
-  const [composerIntent, setComposerIntent] = createSignal<'deploy' | 'rollback'>(
-    'deploy',
-  );
-  const [rollbackSha, setRollbackSha] = createSignal('');
-  const [triggerMode, setTriggerMode] = createSignal<'workflow' | 'deployment'>(
-    'workflow',
-  );
-  const [workflowPath, setWorkflowPath] = createSignal('');
-  const [deployEnv, setDeployEnv] = createSignal('staging');
-  const [deployRef, setDeployRef] = createSignal('');
-  const [workflowInputs, setWorkflowInputs] = createSignal<
-    Record<string, string>
-  >({});
-  const [jenkinsStrategy, setJenkinsStrategy] = createSignal<
-    'build_and_deploy' | 'build_only' | 'deploy_artifact'
-  >('build_and_deploy');
-  const [artifactBuildNumber, setArtifactBuildNumber] = createSignal('');
-  const [deployDescription, setDeployDescription] = createSignal('');
-  const [advancedOpen, setAdvancedOpen] = createSignal(false);
-  const [prodConfirm, setProdConfirm] = createSignal('');
-  const [submitting, setSubmitting] = createSignal(false);
-  let refInputEl: HTMLInputElement | undefined;
-
-  // Per-row & transient feedback state
   const [busyKey, setBusyKey] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [toastMsg, setToastMsg] = createSignal<string | null>(null);
@@ -113,6 +89,14 @@ export function DeployReviewView() {
     const key = selectedRepoKey();
     if (key === 'all') return list;
     return list.filter((r) => r.repo === key);
+  });
+
+  const composer = createDeployComposer({
+    visibleRepos,
+    selectedRepoKey,
+    onBeforeOpen: () => setJenkinsConfigOpen(false),
+    onToast: showToast,
+    setActionError,
   });
 
   const isActiveRunState = (run: DeploymentRun) =>
@@ -143,16 +127,6 @@ export function DeployReviewView() {
     return merged;
   };
 
-  const failedRunCount = createMemo(() =>
-    visibleRepos().reduce(
-      (sum, r) =>
-        sum +
-        selectRecentRuns(r.runs).filter((run) => run.status === 'failure')
-          .length,
-      0,
-    ),
-  );
-
   const visibleRunsForRepo = (repo: RepoDeployments): DeploymentRun[] => {
     const recent = selectRecentRuns(repo.runs);
     return runFilter() === 'failed'
@@ -164,254 +138,6 @@ export function DeployReviewView() {
     visibleRepos().flatMap((r) => visibleRunsForRepo(r).map((run) => run.id)),
   );
 
-  const composerRepoObj = createMemo<RepoDeployments | undefined>(() => {
-    const list = activeDeployments();
-    return (
-      list.find((r) => r.repo === composerRepo()) ?? visibleRepos()[0] ?? list[0]
-    );
-  });
-
-  const selectedComposerRepos = createMemo<RepoDeployments[]>(() => {
-    if (composerIntent() === 'rollback') {
-      const single = composerRepoObj();
-      return single ? [single] : [];
-    }
-    const list = activeDeployments();
-    const picked = new Set(composerRepos());
-    const matched = list.filter((r) => picked.has(r.repo));
-    if (matched.length > 0) return matched;
-    const fallback = composerRepoObj();
-    return fallback ? [fallback] : [];
-  });
-
-  const isMultiRepoDispatch = createMemo(
-    () => selectedComposerRepos().length > 1,
-  );
-
-  const activeWorkflowObj = createMemo<WorkflowOption | undefined>(() => {
-    const repoObj = composerRepoObj();
-    if (!repoObj) return undefined;
-    return (
-      repoObj.workflows.find((w) => w.path === workflowPath()) ??
-      repoObj.workflows[0]
-    );
-  });
-
-  const resolveWorkflowForRepo = (
-    repoObj: RepoDeployments,
-    envName: string,
-  ): WorkflowOption | undefined =>
-    repoObj.workflows.find(
-      (w) => w.provider === 'jenkins' && w.environment === envName,
-    ) ??
-    repoObj.workflows.find((w) => w.provider !== 'jenkins') ??
-    repoObj.workflows[0];
-
-  const buildInputsForWorkflow = (
-    wf?: WorkflowOption,
-    preferEnv?: string,
-    preferRef?: string,
-  ): Record<string, string> => {
-    const defaults: Record<string, string> = {};
-    if (wf?.inputs) {
-      for (const spec of wf.inputs) {
-        if (preferRef && BRANCH_PARAM_NAMES.has(spec.name.toLowerCase())) {
-          defaults[spec.name] = preferRef;
-        } else {
-          defaults[spec.name] = spec.default ?? '';
-        }
-      }
-    }
-    if (preferEnv && wf?.inputs?.some((i) => i.name === 'environment')) {
-      defaults.environment = preferEnv;
-    }
-    return defaults;
-  };
-
-  const syncInputsForWorkflow = (
-    wf?: WorkflowOption,
-    preferEnv?: string,
-    preferRef?: string,
-  ) => {
-    setWorkflowInputs(buildInputsForWorkflow(wf, preferEnv, preferRef));
-  };
-
-  const updateBranchInputsIfSynced = (
-    nextRef: string,
-    prevRef?: string,
-    force = false,
-  ) => {
-    const wf = activeWorkflowObj();
-    if (!wf?.inputs) return;
-    const branchSpecs = wf.inputs.filter((spec) =>
-      BRANCH_PARAM_NAMES.has(spec.name.toLowerCase()),
-    );
-    if (branchSpecs.length === 0) return;
-    setWorkflowInputs((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const spec of branchSpecs) {
-        const cur = prev[spec.name] ?? '';
-        if (
-          force ||
-          cur === '' ||
-          (prevRef !== undefined && cur === prevRef) ||
-          (spec.default !== undefined && cur === spec.default)
-        ) {
-          next[spec.name] = nextRef;
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  };
-
-  const resetJenkinsStageState = (wf?: WorkflowOption) => {
-    setJenkinsStrategy('build_and_deploy');
-    const latest = wf?.recentArtifacts?.[0]?.number;
-    setArtifactBuildNumber(latest ? String(latest) : '');
-  };
-
-  const openComposer = (opts?: {
-    repo?: RepoDeployments;
-    ref?: string;
-    environment?: string;
-    workflowPath?: string;
-    intent?: 'deploy' | 'rollback';
-    jenkinsStrategy?: 'build_and_deploy' | 'build_only' | 'deploy_artifact';
-    artifactBuildNumber?: string;
-  }) => {
-    const allRepos = activeDeployments();
-    const repoObj = opts?.repo ?? visibleRepos()[0] ?? allRepos[0];
-    if (!repoObj) return;
-    setJenkinsConfigOpen(false);
-    setComposerRepo(repoObj.repo);
-    const intent = opts?.intent ?? 'deploy';
-    setComposerIntent(intent);
-    if (
-      intent !== 'rollback' &&
-      !opts?.repo &&
-      selectedRepoKey() === 'all' &&
-      allRepos.length > 1
-    ) {
-      setComposerRepos(allRepos.map((r) => r.repo));
-    } else {
-      setComposerRepos([repoObj.repo]);
-    }
-    setRollbackSha(intent === 'rollback' ? (opts?.ref ?? '') : '');
-    const wf =
-      (opts?.workflowPath &&
-        repoObj.workflows.find((w) => w.path === opts.workflowPath)) ||
-      (opts?.environment &&
-        repoObj.workflows.find(
-          (w) => w.provider === 'jenkins' && w.environment === opts.environment,
-        )) ||
-      repoObj.workflows[0];
-    const wfEnvSpec = wf?.inputs?.find((i) => i.name === 'environment');
-    const wfDefaultEnv = wfEnvSpec?.default || wfEnvSpec?.options?.[0];
-    const preferredEnv =
-      opts?.environment ??
-      wf?.environment ??
-      wfDefaultEnv ??
-      repoObj.environments[0]?.name ??
-      'staging';
-    const nextRef =
-      opts?.ref ?? repoObj.currentBranch ?? wf?.defaultRef ?? repoObj.defaultBranch;
-    setTriggerMode(wf ? 'workflow' : 'deployment');
-    setWorkflowPath(wf?.path ?? '');
-    setDeployEnv(preferredEnv);
-    resetJenkinsStageState(wf);
-    if (opts?.jenkinsStrategy) {
-      setJenkinsStrategy(opts.jenkinsStrategy);
-    }
-    if (opts?.artifactBuildNumber) {
-      setArtifactBuildNumber(opts.artifactBuildNumber);
-    }
-    syncInputsForWorkflow(wf, preferredEnv, nextRef);
-    setDeployRef(nextRef);
-    setDeployDescription('');
-    setAdvancedOpen(false);
-    setProdConfirm('');
-    setComposerOpen(true);
-    queueMicrotask(() => refInputEl?.focus());
-  };
-
-  const toggleComposerRepo = (repoObj: RepoDeployments) => {
-    if (composerIntent() === 'rollback') return;
-    const list = activeDeployments();
-    const cur = composerRepos();
-    const nextSet = new Set(cur);
-    if (nextSet.has(repoObj.repo)) {
-      if (nextSet.size <= 1) return;
-      nextSet.delete(repoObj.repo);
-    } else {
-      nextSet.add(repoObj.repo);
-    }
-    const next = list.filter((r) => nextSet.has(r.repo)).map((r) => r.repo);
-    setComposerRepos(next);
-    if (next.length > 1 && jenkinsStrategy() === 'deploy_artifact') {
-      setJenkinsStrategy('build_and_deploy');
-    }
-    if (!next.includes(composerRepo()) && next[0]) {
-      setComposerRepo(next[0]);
-    }
-    if (next.length === 1) {
-      const single = list.find((r) => r.repo === next[0]);
-      if (single) {
-        setComposerRepo(single.repo);
-        const envName = deployEnv().trim() || single.environments[0]?.name || 'staging';
-        const ref = deployRef().trim() || single.currentBranch || single.defaultBranch;
-        const wf = resolveWorkflowForRepo(single, envName);
-        setTriggerMode(wf ? 'workflow' : 'deployment');
-        setWorkflowPath(wf?.path ?? '');
-        resetJenkinsStageState(wf);
-        syncInputsForWorkflow(wf, envName, ref);
-      }
-    }
-  };
-
-  const selectAllComposerRepos = () => {
-    if (composerIntent() === 'rollback') return;
-    const all = activeDeployments().map((r) => r.repo);
-    if (all.length === 0) return;
-    setComposerRepos(all);
-    if (all.length > 1 && jenkinsStrategy() === 'deploy_artifact') {
-      setJenkinsStrategy('build_and_deploy');
-    }
-  };
-
-  const selectEnvironment = (envName: string) => {
-    setDeployEnv(envName);
-    setProdConfirm('');
-    if (isMultiRepoDispatch()) {
-      return;
-    }
-    const repoObj = composerRepoObj();
-    const matchedJenkinsWf = repoObj?.workflows.find(
-      (w) => w.provider === 'jenkins' && w.environment === envName,
-    );
-    if (matchedJenkinsWf) {
-      setTriggerMode('workflow');
-      setWorkflowPath(matchedJenkinsWf.path);
-      resetJenkinsStageState(matchedJenkinsWf);
-      syncInputsForWorkflow(matchedJenkinsWf, envName, deployRef().trim());
-      return;
-    }
-    const curWf = activeWorkflowObj();
-    if (curWf?.provider === 'jenkins') {
-      const ghWf = repoObj?.workflows.find((w) => w.provider !== 'jenkins');
-      if (ghWf) {
-        setWorkflowPath(ghWf.path);
-        resetJenkinsStageState(ghWf);
-        syncInputsForWorkflow(ghWf, envName, deployRef().trim());
-        return;
-      }
-    }
-    if (curWf?.inputs?.some((i) => i.name === 'environment')) {
-      setWorkflowInputs((prev) => ({ ...prev, environment: envName }));
-    }
-  };
-
   // Reset per-agent UI when switching sessions
   createEffect(() => {
     activeAgentId();
@@ -421,12 +147,9 @@ export function DeployReviewView() {
     setExpandedLogIds([]);
     setCommentOpenId(null);
     setJenkinsConfigOpen(false);
-    setComposerOpen(false);
-    setComposerIntent('deploy');
-    setRollbackSha('');
+    composer.resetComposer();
     setActionError(null);
     setFailureDraft(null);
-    setProdConfirm('');
   });
 
   // Poll live runs every 10s while active
@@ -448,10 +171,10 @@ export function DeployReviewView() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === 'Escape') {
-        if (composerOpen()) {
+        if (composer.composerOpen()) {
           e.preventDefault();
           e.stopPropagation();
-          setComposerOpen(false);
+          composer.setComposerOpen(false);
         } else if (failureDraft()) {
           e.preventDefault();
           setFailureDraft(null);
@@ -462,7 +185,7 @@ export function DeployReviewView() {
         return;
       }
 
-      if (isTypingContext(e.target) || composerOpen() || jenkinsConfigOpen()) {
+      if (isTypingContext(e.target) || composer.composerOpen() || jenkinsConfigOpen()) {
         return;
       }
 
@@ -476,7 +199,7 @@ export function DeployReviewView() {
       } else if (e.key === 'd') {
         if (activeDeployments().length > 0) {
           e.preventDefault();
-          openComposer();
+          composer.openComposer();
         }
       } else if (e.key === 'j' || e.key === 'k') {
         const ids = flatRunIds();
@@ -502,336 +225,6 @@ export function DeployReviewView() {
     window.addEventListener('keydown', onKeyDown);
     onCleanup(() => window.removeEventListener('keydown', onKeyDown));
   });
-
-  const targetEnvName = createMemo(() => {
-    if (isMultiRepoDispatch() || triggerMode() === 'deployment') {
-      return deployEnv().trim();
-    }
-    return (
-      workflowInputs().environment?.trim() ||
-      deployEnv().trim() ||
-      composerRepoObj()?.environments[0]?.name ||
-      ''
-    );
-  });
-
-  const composerEnvironments = createMemo<DeploymentEnvironment[]>(() => {
-    const repos = selectedComposerRepos();
-    if (repos.length === 0) return [];
-    const out: DeploymentEnvironment[] = [];
-    const idxByName = new Map<string, number>();
-
-    const upsertEnv = (env: DeploymentEnvironment) => {
-      const existingIdx = idxByName.get(env.name);
-      if (existingIdx !== undefined) {
-        if (env.protected && !out[existingIdx].protected) {
-          out[existingIdx] = { ...out[existingIdx], protected: true };
-        }
-        return;
-      }
-      idxByName.set(env.name, out.length);
-      out.push(env);
-    };
-
-    for (const repoObj of repos) {
-      for (const env of repoObj.environments) {
-        upsertEnv(env);
-      }
-      for (const wf of repoObj.workflows) {
-        if (wf.provider === 'jenkins' && wf.environment) {
-          upsertEnv({
-            id: -wf.id,
-            provider: 'jenkins',
-            name: wf.environment,
-            protected: isProdEnvName(wf.environment),
-            state: 'inactive',
-            ref: repoObj.defaultBranch || 'main',
-            sha: '',
-            actor: '',
-            updatedAt: 'never',
-          });
-        }
-      }
-      if (triggerMode() === 'workflow' || isMultiRepoDispatch()) {
-        const wfForInputs = isMultiRepoDispatch()
-          ? resolveWorkflowForRepo(repoObj, deployEnv().trim())
-          : activeWorkflowObj();
-        const envSpec = wfForInputs?.inputs?.find(
-          (i) => i.name === 'environment',
-        );
-        if (envSpec?.options && envSpec.options.length > 0) {
-          envSpec.options.forEach((name, idx) => {
-            upsertEnv({
-              id: -(idx + 1),
-              name,
-              protected: isProdEnvName(name),
-              state: 'inactive',
-              ref: repoObj.defaultBranch || 'main',
-              sha: '',
-              actor: '',
-              updatedAt: 'never',
-            });
-          });
-        }
-      }
-    }
-    return out;
-  });
-
-  const multiRepoPlans = createMemo(() => {
-    const envName = targetEnvName();
-    const ref = deployRef().trim();
-    return selectedComposerRepos().map((repoObj) => {
-      const wf = resolveWorkflowForRepo(repoObj, envName);
-      const mode: 'workflow' | 'deployment' = wf ? 'workflow' : 'deployment';
-      const twoStage =
-        mode === 'workflow' &&
-        wf?.provider === 'jenkins' &&
-        Boolean(wf.buildJobPath);
-      const strategy = twoStage
-        ? jenkinsStrategy() === 'build_only'
-          ? ('build_only' as const)
-          : ('build_and_deploy' as const)
-        : undefined;
-      const inputs =
-        mode === 'workflow'
-          ? buildInputsForWorkflow(wf, envName, ref)
-          : undefined;
-      return { repoObj, wf, mode, twoStage, strategy, inputs };
-    });
-  });
-
-  const selectedEnvObj = createMemo<DeploymentEnvironment | undefined>(() => {
-    const envName = targetEnvName();
-    if (!envName) return undefined;
-    return (
-      composerEnvironments().find((e) => e.name === envName) ??
-      composerRepoObj()?.environments.find((e) => e.name === envName)
-    );
-  });
-
-  const visibleWorkflowInputs = createMemo(() => {
-    const inputs = activeWorkflowObj()?.inputs ?? [];
-    if (composerEnvironments().length > 0) {
-      return inputs.filter((spec) => spec.name !== 'environment');
-    }
-    return inputs;
-  });
-
-  const isTwoStageJenkins = createMemo(() => {
-    if (isMultiRepoDispatch()) {
-      return multiRepoPlans().some((p) => p.twoStage);
-    }
-    const wf = activeWorkflowObj();
-    return (
-      triggerMode() === 'workflow' &&
-      wf?.provider === 'jenkins' &&
-      Boolean(wf.buildJobPath)
-    );
-  });
-
-  const isProtectedTarget = createMemo(() => {
-    if (isTwoStageJenkins() && jenkinsStrategy() === 'build_only') {
-      return false;
-    }
-    const envName = targetEnvName();
-    if (!envName) return false;
-    const matched = selectedEnvObj();
-    return Boolean(matched?.protected || isProdEnvName(envName));
-  });
-
-  const isProdConfirmed = createMemo(
-    () => !isProtectedTarget() || prodConfirm().trim() === targetEnvName(),
-  );
-
-  const blockingIssueCount = createMemo(
-    () =>
-      activeIssues().filter(
-        (i) =>
-          i.status === 'open' &&
-          (i.severity === 'critical' || i.severity === 'high'),
-      ).length,
-  );
-
-  const parsedArtifactBuildNum = createMemo(() => {
-    const raw = artifactBuildNumber().trim();
-    if (!/^\d+$/.test(raw)) return 0;
-    const n = Number.parseInt(raw, 10);
-    return Number.isSafeInteger(n) && n > 0 ? n : 0;
-  });
-
-  const canDispatch = createMemo(() => {
-    if (submitting()) return false;
-    if (isMultiRepoDispatch()) {
-      return (
-        selectedComposerRepos().length > 0 &&
-        Boolean(deployRef().trim()) &&
-        isProdConfirmed()
-      );
-    }
-    const repoObj = composerRepoObj();
-    if (!repoObj) return false;
-    if (isTwoStageJenkins() && jenkinsStrategy() === 'deploy_artifact') {
-      if (parsedArtifactBuildNum() <= 0) return false;
-    } else if (!deployRef().trim()) {
-      return false;
-    }
-    if (triggerMode() === 'workflow' && !workflowPath()) return false;
-    if (triggerMode() === 'deployment' && !deployEnv().trim()) return false;
-    if (!isProdConfirmed()) {
-      return false;
-    }
-    return true;
-  });
-
-  const primaryCtaLabel = createMemo(() => {
-    if (submitting()) return 'Dispatching…';
-    const env = targetEnvName();
-    if (composerIntent() === 'rollback') {
-      return env ? `Rollback ${env}` : 'Rollback deploy';
-    }
-    if (isMultiRepoDispatch()) {
-      const count = selectedComposerRepos().length;
-      if (isTwoStageJenkins()) {
-        if (jenkinsStrategy() === 'build_only') {
-          return `Build ${count} repos`;
-        }
-        return env
-          ? `Build & deploy ${count} repos to ${env}`
-          : `Build & deploy ${count} repos`;
-      }
-      return env ? `Deploy ${count} repos to ${env}` : `Deploy ${count} repos`;
-    }
-    if (isTwoStageJenkins()) {
-      if (jenkinsStrategy() === 'build_only') {
-        return 'Build artifact';
-      }
-      if (jenkinsStrategy() === 'deploy_artifact') {
-        const num = parsedArtifactBuildNum();
-        if (num > 0) {
-          return env ? `Deploy #${num} to ${env}` : `Deploy #${num}`;
-        }
-        return env ? `Deploy artifact to ${env}` : 'Deploy artifact';
-      }
-      return env ? `Build & deploy to ${env}` : 'Build & deploy';
-    }
-    return env ? `Deploy to ${env}` : 'Dispatch deploy';
-  });
-
-  const submitDispatch = async () => {
-    if (!canDispatch()) return;
-    setActionError(null);
-    setSubmitting(true);
-    try {
-      if (isMultiRepoDispatch()) {
-        const plans = multiRepoPlans();
-        const ref = deployRef().trim();
-        const env = targetEnvName();
-        const desc = deployDescription().trim() || undefined;
-        const results = await Promise.allSettled(
-          plans.map((p) =>
-            dispatchAgentDeployment({
-              targetId: p.repoObj.targetId,
-              repo: p.repoObj.repo,
-              provider: p.mode === 'workflow' ? p.wf?.provider : 'github',
-              mode: p.mode,
-              workflowPath: p.mode === 'workflow' ? p.wf?.path : undefined,
-              buildJobPath: p.twoStage ? p.wf?.buildJobPath : undefined,
-              jenkinsStrategy: p.strategy,
-              environment: env || undefined,
-              ref,
-              inputs: p.inputs,
-              description: desc,
-            }),
-          ),
-        );
-        const failedRepos: string[] = [];
-        const errMsgs: string[] = [];
-        results.forEach((res, idx) => {
-          if (res.status === 'rejected') {
-            const r = plans[idx].repoObj;
-            failedRepos.push(r.repo);
-            const msg =
-              res.reason instanceof Error ? res.reason.message : 'failed';
-            errMsgs.push(`${r.targetName}: ${msg}`);
-          }
-        });
-        if (failedRepos.length > 0) {
-          setComposerRepos(failedRepos);
-          setComposerRepo(failedRepos[0]);
-          setActionError(errMsgs.join(' · '));
-          return;
-        }
-        setComposerOpen(false);
-        setProdConfirm('');
-        if (isTwoStageJenkins() && jenkinsStrategy() === 'build_only') {
-          showToast(`Started builds on ${ref} across ${plans.length} repos`);
-        } else {
-          showToast(
-            `Dispatched ${env || 'deploy'} on ${ref} across ${plans.length} repos`,
-          );
-        }
-        return;
-      }
-
-      const repoObj = composerRepoObj();
-      if (!repoObj) return;
-      const wf = activeWorkflowObj();
-      const twoStage = isTwoStageJenkins();
-      const strategy = jenkinsStrategy();
-      const buildNum = parsedArtifactBuildNum();
-      const pickedArtifact = wf?.recentArtifacts?.find(
-        (a) => a.number === buildNum,
-      );
-      const ref =
-        twoStage && strategy === 'deploy_artifact'
-          ? pickedArtifact?.branch ||
-            deployRef().trim() ||
-            repoObj.currentBranch ||
-            repoObj.defaultBranch
-          : deployRef().trim();
-      const env = targetEnvName();
-      await dispatchAgentDeployment({
-        targetId: repoObj.targetId,
-        repo: repoObj.repo,
-        provider: triggerMode() === 'workflow' ? wf?.provider : 'github',
-        mode: triggerMode(),
-        workflowPath: triggerMode() === 'workflow' ? workflowPath() : undefined,
-        buildJobPath: twoStage ? wf?.buildJobPath : undefined,
-        jenkinsStrategy: twoStage ? strategy : undefined,
-        artifactBuildNumber:
-          twoStage && strategy === 'deploy_artifact' ? buildNum : undefined,
-        environment: env || undefined,
-        ref,
-        inputs: triggerMode() === 'workflow' ? workflowInputs() : undefined,
-        description: deployDescription().trim() || undefined,
-      });
-      setComposerOpen(false);
-      setProdConfirm('');
-      if (twoStage && strategy === 'build_only') {
-        showToast(`Started artifact build on ${ref}`);
-      } else if (twoStage && strategy === 'build_and_deploy') {
-        showToast(
-          `Started artifact build → auto-deploy to ${env || 'target'}`,
-        );
-      } else if (twoStage && strategy === 'deploy_artifact') {
-        showToast(`Deploying artifact #${buildNum} to ${env || 'target'}`);
-      } else {
-        showToast(`Dispatched ${env || 'deploy'} on ${ref}`);
-      }
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : 'Deployment action failed',
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDispatch = async (e: SubmitEvent) => {
-    e.preventDefault();
-    await submitDispatch();
-  };
 
   const handleApproval = async (
     repo: string,
@@ -948,25 +341,6 @@ export function DeployReviewView() {
     );
   };
 
-  const quickRefs = createMemo(() => {
-    const repos = selectedComposerRepos();
-    if (repos.length === 0) return [];
-    const seen = new Set<string>();
-    const refs: string[] = [];
-    const candidates: (string | undefined)[] = [
-      rollbackSha() || undefined,
-      ...repos.map((r) => r.currentBranch),
-      ...repos.map((r) => r.defaultBranch),
-    ];
-    for (const r of candidates) {
-      if (r && !seen.has(r)) {
-        seen.add(r);
-        refs.push(r);
-      }
-    }
-    return refs;
-  });
-
   const renderActionErrorBanner = () => (
     <Show when={actionError()}>
       {(err) => (
@@ -993,99 +367,84 @@ export function DeployReviewView() {
       <Show
         when={!jenkinsConfigOpen()}
         fallback={
-          <JenkinsConfigPanel
-            repos={activeDeployments()}
-            onClose={() => setJenkinsConfigOpen(false)}
-            onSaved={(msg) => showToast(msg)}
-          />
+          <Suspense
+            fallback={
+              <div class="flex items-center justify-center h-full text-xs text-fg-muted">
+                Loading Jenkins config…
+              </div>
+            }
+          >
+            <JenkinsConfigPanel
+              repos={activeDeployments()}
+              onClose={() => setJenkinsConfigOpen(false)}
+              onSaved={(msg) => showToast(msg)}
+            />
+          </Suspense>
         }
       >
       <Show
-        when={!composerOpen() || !composerRepoObj()}
+        when={!composer.composerOpen() || !composer.composerRepoObj()}
         fallback={
-          <DeployComposerDrawer
-            allRepos={activeDeployments()}
-            composerRepoObj={composerRepoObj()!}
-            selectedComposerRepos={selectedComposerRepos()}
-            isMultiRepoDispatch={isMultiRepoDispatch()}
-            composerIntent={composerIntent()}
-            composerEnvironments={composerEnvironments()}
-            targetEnvName={targetEnvName()}
-            selectedEnvObj={selectedEnvObj()}
-            activeWorkflowObj={activeWorkflowObj()}
-            triggerMode={triggerMode()}
-            workflowPath={workflowPath()}
-            deployEnv={deployEnv()}
-            deployRef={deployRef()}
-            workflowInputs={workflowInputs()}
-            visibleWorkflowInputs={visibleWorkflowInputs()}
-            jenkinsStrategy={jenkinsStrategy()}
-            isTwoStageJenkins={isTwoStageJenkins()}
-            artifactBuildNumber={artifactBuildNumber()}
-            parsedArtifactBuildNum={parsedArtifactBuildNum()}
-            deployDescription={deployDescription()}
-            advancedOpen={advancedOpen()}
-            prodConfirm={prodConfirm()}
-            isProtectedTarget={isProtectedTarget()}
-            isProdConfirmed={isProdConfirmed()}
-            blockingIssueCount={blockingIssueCount()}
-            canDispatch={canDispatch()}
-            primaryCtaLabel={primaryCtaLabel()}
-            quickRefs={quickRefs()}
-            multiRepoPlans={multiRepoPlans()}
-            actionError={actionError()}
-            onDismissActionError={() => setActionError(null)}
-            onMountRefInput={(el) => {
-              refInputEl = el;
-            }}
-            onClose={() => setComposerOpen(false)}
-            onSubmit={handleDispatch}
-            onSubmitDispatch={() => void submitDispatch()}
-            onSelectAllRepos={selectAllComposerRepos}
-            onToggleRepo={toggleComposerRepo}
-            onSelectEnvironment={selectEnvironment}
-            onSetJenkinsStrategy={setJenkinsStrategy}
-            onSetArtifactBuildNumber={setArtifactBuildNumber}
-            onPickQuickRef={(refName) => {
-              const prev = deployRef().trim();
-              setDeployRef(refName);
-              updateBranchInputsIfSynced(refName, prev, true);
-            }}
-            onDeployRefInput={(nextVal) => {
-              const prev = deployRef().trim();
-              setDeployRef(nextVal);
-              updateBranchInputsIfSynced(nextVal.trim(), prev);
-            }}
-            onSelectWorkflow={(wf) => {
-              setWorkflowPath(wf.path);
-              const wfEnvSpec = wf.inputs?.find(
-                (i) => i.name === 'environment',
-              );
-              const currentEnv = deployEnv();
-              const nextEnv =
-                wf.environment ??
-                (wfEnvSpec?.options &&
-                wfEnvSpec.options.length > 0 &&
-                !wfEnvSpec.options.includes(currentEnv)
-                  ? wfEnvSpec.default || wfEnvSpec.options[0]
-                  : currentEnv);
-              if (nextEnv !== currentEnv) {
-                setDeployEnv(nextEnv);
-                setProdConfirm('');
-              }
-              resetJenkinsStageState(wf);
-              syncInputsForWorkflow(wf, nextEnv, deployRef().trim());
-            }}
-            onUpdateWorkflowInput={(name, val) =>
-              setWorkflowInputs((prev) => ({ ...prev, [name]: val }))
+          <Suspense
+            fallback={
+              <div class="flex items-center justify-center h-full text-xs text-fg-muted">
+                Loading deploy composer…
+              </div>
             }
-            onSetProdConfirm={setProdConfirm}
-            onToggleAdvanced={() => setAdvancedOpen((v) => !v)}
-            onSetTriggerMode={setTriggerMode}
-            onSetDeployEnv={setDeployEnv}
-            onSetDeployDescription={setDeployDescription}
-            onJumpToTab={() => setComposerOpen(false)}
-          />
+          >
+            <DeployComposerDrawer
+              allRepos={activeDeployments()}
+              composerRepoObj={composer.composerRepoObj()!}
+              selectedComposerRepos={composer.selectedComposerRepos()}
+              isMultiRepoDispatch={composer.isMultiRepoDispatch()}
+              composerIntent={composer.composerIntent()}
+              composerEnvironments={composer.composerEnvironments()}
+              targetEnvName={composer.targetEnvName()}
+              selectedEnvObj={composer.selectedEnvObj()}
+              activeWorkflowObj={composer.activeWorkflowObj()}
+              triggerMode={composer.triggerMode()}
+              workflowPath={composer.workflowPath()}
+              deployEnv={composer.deployEnv()}
+              deployRef={composer.deployRef()}
+              workflowInputs={composer.workflowInputs()}
+              visibleWorkflowInputs={composer.visibleWorkflowInputs()}
+              jenkinsStrategy={composer.jenkinsStrategy()}
+              isTwoStageJenkins={composer.isTwoStageJenkins()}
+              artifactBuildNumber={composer.artifactBuildNumber()}
+              parsedArtifactBuildNum={composer.parsedArtifactBuildNum()}
+              deployDescription={composer.deployDescription()}
+              advancedOpen={composer.advancedOpen()}
+              prodConfirm={composer.prodConfirm()}
+              isProtectedTarget={composer.isProtectedTarget()}
+              isProdConfirmed={composer.isProdConfirmed()}
+              blockingIssueCount={composer.blockingIssueCount()}
+              canDispatch={composer.canDispatch()}
+              primaryCtaLabel={composer.primaryCtaLabel()}
+              quickRefs={composer.quickRefs()}
+              multiRepoPlans={composer.multiRepoPlans()}
+              actionError={actionError()}
+              onDismissActionError={() => setActionError(null)}
+              onMountRefInput={composer.mountRefInput}
+              onClose={() => composer.setComposerOpen(false)}
+              onSubmit={composer.handleDispatch}
+              onSubmitDispatch={() => void composer.submitDispatch()}
+              onSelectAllRepos={composer.selectAllComposerRepos}
+              onToggleRepo={composer.toggleComposerRepo}
+              onSelectEnvironment={composer.selectEnvironment}
+              onSetJenkinsStrategy={composer.setJenkinsStrategy}
+              onSetArtifactBuildNumber={composer.setArtifactBuildNumber}
+              onPickQuickRef={composer.pickQuickRef}
+              onDeployRefInput={composer.handleDeployRefInput}
+              onSelectWorkflow={composer.selectWorkflow}
+              onUpdateWorkflowInput={composer.updateWorkflowInput}
+              onSetProdConfirm={composer.setProdConfirm}
+              onToggleAdvanced={composer.toggleAdvanced}
+              onSetTriggerMode={composer.setTriggerMode}
+              onSetDeployEnv={composer.setDeployEnv}
+              onSetDeployDescription={composer.setDeployDescription}
+              onJumpToTab={() => composer.setComposerOpen(false)}
+            />
+          </Suspense>
         }
       >
       {/* Slim Utility Bar */}
@@ -1164,7 +523,7 @@ export function DeployReviewView() {
           <button
             type="button"
             onClick={() => {
-              setComposerOpen(false);
+              composer.setComposerOpen(false);
               setJenkinsConfigOpen(true);
             }}
             title="Configure Jenkins integration"
@@ -1196,7 +555,7 @@ export function DeployReviewView() {
           <Show when={activeDeployments().length > 0}>
             <button
               type="button"
-              onClick={() => openComposer()}
+              onClick={() => composer.openComposer()}
               title="New deployment (d)"
               class="inline-flex h-6 items-center gap-1 rounded bg-primary-bg px-2.5 text-xs font-medium text-primary-fg hover:bg-primary-hover transition cursor-pointer"
             >
@@ -1410,14 +769,18 @@ export function DeployReviewView() {
                           commentKey,
                         )
                       }
-                      onOpenComposer={openComposer}
+                      onOpenComposer={composer.openComposer}
                     />
 
                     <DeployRunsSection
                       repo={repo}
                       runs={visibleRunsForRepo(repo)}
                       runFilter={runFilter()}
-                      failedRunCount={failedRunCount()}
+                      failedRunCount={
+                        selectRecentRuns(repo.runs).filter(
+                          (r) => r.status === 'failure',
+                        ).length
+                      }
                       focusedRunId={focusedRunId()}
                       expandedLogIds={expandedLogIds()}
                       busyKey={busyKey()}
@@ -1432,7 +795,7 @@ export function DeployReviewView() {
                       onRerun={(repoSlug, run) =>
                         void handleRerun(repoSlug, run)
                       }
-                      onRollback={openComposer}
+                      onRollback={composer.openComposer}
                       onSetFailureDraft={setFailureDraft}
                       onUpdateFailurePrompt={(prompt) =>
                         setFailureDraft((prev) =>
