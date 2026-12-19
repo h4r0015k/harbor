@@ -1,6 +1,4 @@
-import { createMemo, createSignal } from 'solid-js';
-import { createStore, produce } from 'solid-js/store';
-import { emitTerminalOutput } from './terminalStream';
+import { produce } from 'solid-js/store';
 export { subscribeTerminalOutput } from './terminalStream';
 export {
   announce,
@@ -60,6 +58,79 @@ export {
   setJenkinsSavedHandler,
   testJenkinsConnection,
 } from './jenkinsStore';
+export type {
+  DropZone,
+  FileReviewState,
+  ImagePreviewItem,
+  ImagePreviewState,
+  ReviewTab,
+  SplitDirection,
+} from './coreState';
+export {
+  acknowledgeAllPlanRisks,
+  appendTerminalOutput,
+  closeImagePreview,
+  countOffPlanFiles,
+  cycleReviewSize,
+  diffFileKey,
+  dismissTerminalBanner,
+  getAgentPaneNumber,
+  getAgentPlacement,
+  getAgentPlan,
+  getAgentReviewSummary,
+  getAgentStats,
+  getFileReviewState,
+  getPrimaryDisplayTargets,
+  getTerminalEpoch,
+  getTerminalScrollback,
+  hasAgent,
+  isFileViewed,
+  isPlanRiskAcknowledged,
+  isProtectedBranch,
+  markFileViewed,
+  openImagePreview,
+  openNewAgentModal,
+  recordTerminalHistoryOnly,
+  setAgentStatus,
+  setImagePreviewIndex,
+  toggleFileViewed,
+  togglePlanRiskAcknowledged,
+} from './coreState';
+export {
+  cancelAgentDeploymentRun,
+  dispatchAgentDeployment,
+  loadAgentDeployments,
+  loadAgentPRs,
+  rerunAgentDeploymentRun,
+  reviewAgentDeploymentApproval,
+  sendDeploymentFailureToAgent,
+} from './deployActions';
+export {
+  addTestCase,
+  delegateTestToAgent,
+  generateTestsWithAgent,
+  openPostDeployTests,
+  removeTestCase,
+  runAgentTests,
+  sendFailedTestToAgent,
+  setTestStatus,
+  toggleManualTest,
+} from './testActions';
+export {
+  addActivePlanStep,
+  addPlanNote,
+  approveActivePlan,
+  clearActivePlanNotes,
+  editActivePlanStep,
+  moveActivePlanStep,
+  removePlanNote,
+  restorePlanVersion,
+  reviseRemainingPlan,
+  sendPlanNotesToAgent,
+  setQuestionDecisionNote,
+  toggleActivePlanStepSkipped,
+  togglePlanVerificationItem,
+} from './planActions';
 import { announce } from './uiPrefs';
 import {
   fetchSecretAudit,
@@ -69,13 +140,89 @@ import {
   setPendingSecretApprovals,
   setSecretsOpen,
 } from './secretsStore';
-import { setJenkinsSavedHandler } from './jenkinsStore';
+import type { DropZone, SplitDirection } from './coreState';
+import {
+  activeAgent,
+  activeAgentId,
+  activeAgents,
+  activeDeployments,
+  activeDeploymentsError,
+  activeDeploymentsLoading,
+  activeDiffs,
+  activeDiffUpdatedLabel,
+  activeDraftComments,
+  activeIssues,
+  activePlan,
+  activePlanHistory,
+  activePlanNotes,
+  activePRs,
+  activePRsError,
+  activePRsLoading,
+  activeSettledDecisions,
+  activeTerminalBanner,
+  activeTests,
+  appendTerminalOutput,
+  archivedAgents,
+  clearStoreSlices,
+  diffMode,
+  diffViewStyle,
+  draggingAgentId,
+  failedTestsCount,
+  hasActiveDeploymentRun,
+  hasAgent,
+  hasFailedLatestDeployment,
+  imagePreview,
+  isActivePlanPending,
+  jumpTarget,
+  localDaemonDetected,
+  needsAttentionCount,
+  newAgentModalOpen,
+  newAgentParentId,
+  openIssueCount,
+  pendingDeploymentApprovalCount,
+  pendingPostDeployTestsCount,
+  registerReviewTabLoaders,
+  reviewOpen,
+  reviewSize,
+  reviewTab,
+  reviewWidth,
+  setActiveAgentId,
+  setAgentStatus,
+  setDiffMode,
+  setDiffViewStyle,
+  setDraggingAgentId,
+  setJumpTarget,
+  setLocalDaemonDetected,
+  setNewAgentModalOpen,
+  setNewAgentParentId,
+  setReviewOpen,
+  setReviewSize,
+  setReviewTab,
+  setReviewWidth,
+  setShortcutsModalOpen,
+  setSidebarCompact,
+  setSidebarOpen,
+  setSidebarWidth,
+  setSplitDirection,
+  setState,
+  setTestsStageFilter,
+  setWorkspacePanes,
+  shortcutsModalOpen,
+  sidebarCompact,
+  sidebarOpen,
+  sidebarWidth,
+  splitDirection,
+  state,
+  syncTargetStatsFromDiff,
+  testsStageFilter,
+  workspacePanes,
+} from './coreState';
+import { loadAgentDeployments, loadAgentPRs } from './deployActions';
 import {
   api,
   apiUrl,
   daemonBaseUrl,
   DAEMON_URL_STORAGE_KEY,
-  IS_HOSTED_BUILD,
   isMockMode,
   normalizeDaemonUrl,
   probeDaemon,
@@ -83,724 +230,23 @@ import {
   setDaemonBaseUrl,
   setMockMode,
 } from '../lib/api';
-import {
-  computeContentHash,
-  formatPlanFollowupPrompt,
-  isFileInPlan,
-  issuesToFeedbackItems,
-} from '../lib/format';
+import { issuesToFeedbackItems } from '../lib/format';
 import type {
   Agent,
   AgentPlan,
-  AgentStatus,
   CreateAgentInput,
-  DeployProvider,
-  DeploymentRun,
-  DiffFile,
-  DiffMode,
-  DiffViewStyle,
-  DispatchDeploymentInput,
   DraftComment,
   FeedbackItem,
-  PlanNote,
-  PlanNoteKind,
-  PlanStep,
   PullRequest,
-  RepoDeployments,
   ReviewIssue,
-  ReviewSize,
   SecretApprovalRequest,
-  SettledPlanDecision,
   TestCase,
-  TestOwner,
-  TestStage,
-  TestStatus,
-  WorkspaceTarget,
 } from '../types';
 
-export type ReviewTab = 'plan' | 'local' | 'issues' | 'tests' | 'pr' | 'deploy';
-export type SplitDirection = 'horizontal' | 'vertical';
-export type DropZone = 'left' | 'right' | 'top' | 'bottom' | 'center';
-
-interface DiffJumpTarget {
-  targetId: string;
-  filePath: string;
-  lineNumber?: number;
-}
-
-const MAX_TERMINAL_CHUNKS = 500;
-
-interface TerminalBanner {
-  tab: ReviewTab;
-  text: string;
-}
-
-interface HarborState {
-  agents: Agent[];
-  diffsByAgent: Record<string, Partial<Record<DiffMode, DiffFile[]>>>;
-  plansByAgent: Record<string, AgentPlan | null>;
-  planHistoryByAgent: Record<string, AgentPlan[]>;
-  settledDecisionsByAgent: Record<string, SettledPlanDecision[]>;
-  planLocalEditedByAgent: Record<string, boolean>;
-  prsByAgent: Record<string, PullRequest[]>;
-  prsLoadingByAgent: Record<string, boolean>;
-  prsErrorByAgent: Record<string, string | null>;
-  issuesByAgent: Record<string, ReviewIssue[]>;
-  testsByAgent: Record<string, TestCase[]>;
-  planPendingByAgent: Record<string, boolean>;
-  lastDiffUpdateByAgent: Record<string, string>;
-  draftComments: DraftComment[];
-  planNotes: PlanNote[];
-  acknowledgedPlanRisksByAgent: Record<string, Record<string, string>>;
-  viewedFilesByAgent: Record<string, Record<string, string>>;
-  terminalBannerByAgent: Record<string, TerminalBanner | null>;
-  terminalBuffers: Record<string, string[]>;
-  terminalEpochByAgent: Record<string, number>;
-  deploymentsByAgent: Record<string, RepoDeployments[]>;
-  deploymentsLoadingByAgent: Record<string, boolean>;
-  deploymentsErrorByAgent: Record<string, string | null>;
-  reviewTabByAgent: Record<string, ReviewTab>;
-  diffModeByAgent: Record<string, DiffMode>;
-  testsStageFilterByAgent: Record<string, 'all' | TestStage>;
-}
-
-export type FileReviewState = 'unreviewed' | 'viewed' | 'outdated';
-
-const [state, setState] = createStore<HarborState>({
-  agents: [],
-  diffsByAgent: {},
-  plansByAgent: {},
-  planHistoryByAgent: {},
-  settledDecisionsByAgent: {},
-  planLocalEditedByAgent: {},
-  prsByAgent: {},
-  prsLoadingByAgent: {},
-  prsErrorByAgent: {},
-  issuesByAgent: {},
-  testsByAgent: {},
-  planPendingByAgent: {},
-  lastDiffUpdateByAgent: {},
-  draftComments: [],
-  planNotes: [],
-  acknowledgedPlanRisksByAgent: {},
-  viewedFilesByAgent: {},
-  terminalBannerByAgent: {},
-  terminalBuffers: {},
-  terminalEpochByAgent: {},
-  deploymentsByAgent: {},
-  deploymentsLoadingByAgent: {},
-  deploymentsErrorByAgent: {},
-  reviewTabByAgent: {},
-  diffModeByAgent: {},
-  testsStageFilterByAgent: {},
+registerReviewTabLoaders({
+  loadPRs: loadAgentPRs,
+  loadDeployments: loadAgentDeployments,
 });
-
-// Scalar UI signals
-const [activeAgentId, setActiveAgentId] = createSignal<string | null>(null);
-const [_fallbackReviewTab, _setFallbackReviewTab] = createSignal<ReviewTab>(
-  IS_HOSTED_BUILD || isMockMode() ? 'plan' : 'local',
-);
-const reviewTab = (): ReviewTab => {
-  const id = activeAgentId();
-  return (id && state.reviewTabByAgent[id]) || _fallbackReviewTab();
-};
-function setReviewTab(next: ReviewTab, agentId?: string): void {
-  const id = agentId ?? activeAgentId();
-  if (id) {
-    setState('reviewTabByAgent', id, next);
-  } else {
-    _setFallbackReviewTab(next);
-  }
-  if (id && state.terminalBannerByAgent[id]?.tab === next) {
-    setState('terminalBannerByAgent', id, null);
-  }
-  if (
-    next === 'deploy' &&
-    id &&
-    !isMockMode() &&
-    state.deploymentsByAgent[id] === undefined
-  ) {
-    void loadAgentDeployments(id);
-  }
-  if (next === 'pr' && id && !isMockMode()) {
-    void loadAgentPRs(id);
-  }
-}
-const [_fallbackDiffMode, _setFallbackDiffMode] =
-  createSignal<DiffMode>('working');
-const diffMode = (): DiffMode => {
-  const id = activeAgentId();
-  return (id && state.diffModeByAgent[id]) || _fallbackDiffMode();
-};
-function setDiffMode(
-  next: DiffMode | ((prev: DiffMode) => DiffMode),
-): void {
-  const resolved = typeof next === 'function' ? next(diffMode()) : next;
-  const id = activeAgentId();
-  if (id) {
-    setState('diffModeByAgent', id, resolved);
-  } else {
-    _setFallbackDiffMode(resolved);
-  }
-  if (!id || isMockMode()) return;
-  void api
-    .getDiff(id, resolved)
-    .then((files) => {
-      if (!hasAgent(id)) return;
-      setState('diffsByAgent', id, resolved, files);
-      if (resolved === 'working') {
-        syncTargetStatsFromDiff(id);
-      }
-    })
-    .catch(() => {});
-}
-const [diffViewStyle, setDiffViewStyle] =
-  createSignal<DiffViewStyle>('unified');
-const [_fallbackTestsStageFilter, _setFallbackTestsStageFilter] = createSignal<
-  'all' | TestStage
->('all');
-const testsStageFilter = (): 'all' | TestStage => {
-  const id = activeAgentId();
-  return (
-    (id && state.testsStageFilterByAgent[id]) || _fallbackTestsStageFilter()
-  );
-};
-function setTestsStageFilter(next: 'all' | TestStage): void {
-  const id = activeAgentId();
-  if (id) {
-    setState('testsStageFilterByAgent', id, next);
-  } else {
-    _setFallbackTestsStageFilter(next);
-  }
-}
-const [jumpTarget, setJumpTarget] = createSignal<DiffJumpTarget | null>(null);
-const [sidebarOpen, setSidebarOpen] = createSignal(true);
-const [sidebarCompact, setSidebarCompact] = createSignal(false);
-const [reviewOpen, setReviewOpen] = createSignal(true);
-const [reviewSize, setReviewSize] = createSignal<ReviewSize>('wide');
-const [workspacePanes, setWorkspacePanes] = createSignal<string[]>([]);
-const [splitDirection, setSplitDirection] =
-  createSignal<SplitDirection>('horizontal');
-const [draggingAgentId, setDraggingAgentId] = createSignal<string | null>(null);
-const [sidebarWidth, setSidebarWidth] = createSignal(248);
-const [reviewWidth, setReviewWidth] = createSignal(540);
-const [newAgentModalOpen, setNewAgentModalOpen] = createSignal(false);
-const [newAgentParentId, setNewAgentParentId] = createSignal<string | null>(null);
-export interface ImagePreviewItem {
-  path: string;
-  agentId?: string;
-}
-
-export interface ImagePreviewState {
-  images: ImagePreviewItem[];
-  index: number;
-}
-
-const [imagePreview, setImagePreview] =
-  createSignal<ImagePreviewState | null>(null);
-
-export function openImagePreview(
-  images: ImagePreviewItem[],
-  index = 0,
-): void {
-  if (images.length === 0) return;
-  const clamped = Math.max(0, Math.min(index, images.length - 1));
-  setImagePreview({ images, index: clamped });
-}
-
-export function setImagePreviewIndex(index: number): void {
-  const cur = imagePreview();
-  if (!cur || cur.images.length === 0) return;
-  const clamped = Math.max(0, Math.min(index, cur.images.length - 1));
-  setImagePreview({ ...cur, index: clamped });
-}
-
-export function closeImagePreview(): void {
-  setImagePreview(null);
-}
-
-const [shortcutsModalOpen, setShortcutsModalOpen] = createSignal(false);
-
-export function openNewAgentModal(parentId?: string | null): void {
-  setNewAgentParentId(parentId?.trim() || null);
-  setNewAgentModalOpen(true);
-}
-
-export function getAgentPlan(agentId: string): AgentPlan | null {
-  return state.plansByAgent[agentId] ?? null;
-}
-const [localDaemonDetected, setLocalDaemonDetected] = createSignal(false);
-
-export function cycleReviewSize(): void {
-  const cur = reviewSize();
-  const next: ReviewSize =
-    cur === 'normal' ? 'wide' : cur === 'wide' ? 'full' : 'normal';
-  setReviewSize(next);
-}
-
-// Derived state via createMemo
-const activeAgent = createMemo<Agent | undefined>(() =>
-  state.agents.find((a) => a.id === activeAgentId()),
-);
-
-const activeAgents = createMemo<Agent[]>(() =>
-  state.agents.filter((a) => !a.archived),
-);
-
-const archivedAgents = createMemo<Agent[]>(() =>
-  state.agents.filter((a) => Boolean(a.archived)),
-);
-
-const activeDiffs = createMemo<DiffFile[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.diffsByAgent[id]?.[diffMode()] ?? [];
-});
-
-const activePRs = createMemo<PullRequest[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.prsByAgent[id] ?? [];
-});
-
-const activeIssues = createMemo<ReviewIssue[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.issuesByAgent[id] ?? [];
-});
-
-const activePlan = createMemo<AgentPlan | null>(() => {
-  const id = activeAgentId();
-  if (!id) return null;
-  return state.plansByAgent[id] ?? null;
-});
-
-const activePlanHistory = createMemo<AgentPlan[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.planHistoryByAgent[id] ?? [];
-});
-
-const activeSettledDecisions = createMemo<SettledPlanDecision[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.settledDecisionsByAgent[id] ?? [];
-});
-
-const activePlanNotes = createMemo<PlanNote[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.planNotes.filter((n) => n.agentId === id);
-});
-
-const isActivePlanPending = createMemo<boolean>(() =>
-  Boolean(state.planPendingByAgent[activeAgentId() ?? '']),
-);
-
-const openIssueCount = createMemo<number>(
-  () => activeIssues().filter((i) => i.status === 'open').length,
-);
-
-const activeTests = createMemo<TestCase[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.testsByAgent[id] ?? [];
-});
-
-const failedTestsCount = createMemo<number>(
-  () => activeTests().filter((t) => t.status === 'failed').length,
-);
-
-const pendingPostDeployTestsCount = createMemo<number>(
-  () =>
-    activeTests().filter(
-      (t) =>
-        t.stage === 'post_deploy' &&
-        (t.status === 'pending' || t.status === 'running' || t.status === 'failed'),
-    ).length,
-);
-
-const activeDiffUpdatedLabel = createMemo<string | null>(
-  () => state.lastDiffUpdateByAgent[activeAgentId() ?? ''] ?? null,
-);
-
-const activeDraftComments = createMemo<DraftComment[]>(() => {
-  const id = activeAgentId();
-  if (!id) return [];
-  return state.draftComments.filter((c) => c.agentId === id);
-});
-
-const needsAttentionCount = createMemo<number>(
-  () => state.agents.filter((a) => a.status === 'needs_attention').length,
-);
-
-const activeTerminalBanner = createMemo<TerminalBanner | null>(
-  () => state.terminalBannerByAgent[activeAgentId() ?? ''] ?? null,
-);
-
-const activeDeployments = createMemo<RepoDeployments[]>(
-  () => state.deploymentsByAgent[activeAgentId() ?? ''] ?? [],
-);
-
-const activeDeploymentsLoading = createMemo<boolean>(() =>
-  Boolean(state.deploymentsLoadingByAgent[activeAgentId() ?? '']),
-);
-
-const activePRsLoading = createMemo<boolean>(() =>
-  Boolean(state.prsLoadingByAgent[activeAgentId() ?? '']),
-);
-
-const activePRsError = createMemo<string | null>(
-  () => state.prsErrorByAgent[activeAgentId() ?? ''] ?? null,
-);
-
-const activeDeploymentsError = createMemo<string | null>(
-  () => state.deploymentsErrorByAgent[activeAgentId() ?? ''] ?? null,
-);
-
-const pendingDeploymentApprovalCount = createMemo<number>(() =>
-  activeDeployments().reduce((sum, r) => sum + r.pendingApprovals.length, 0),
-);
-
-const hasActiveDeploymentRun = createMemo<boolean>(() =>
-  activeDeployments().some((r) =>
-    r.runs.some((run) => run.status === 'queued' || run.status === 'in_progress'),
-  ),
-);
-
-const hasFailedLatestDeployment = createMemo<boolean>(() =>
-  activeDeployments().some((r) => r.runs[0]?.status === 'failure'),
-);
-
-export function dismissTerminalBanner(agentId: string): void {
-  if (!state.terminalBannerByAgent[agentId]) return;
-  setState('terminalBannerByAgent', agentId, null);
-}
-
-export function diffFileKey(targetId: string, filePath: string): string {
-  return `${targetId}:${filePath}`;
-}
-
-export function hasAgent(agentId: string): boolean {
-  return state.agents.some((a) => a.id === agentId);
-}
-
-export function getAgentPaneNumber(agentId: string): number | null {
-  const panes = workspacePanes();
-  if (panes.length <= 1) return null;
-  const idx = panes.indexOf(agentId);
-  return idx !== -1 ? idx + 1 : null;
-}
-
-export function getAgentPlacement(agentId: string): string | null {
-  const panes = workspacePanes();
-  if (panes.length > 1) {
-    const idx = panes.indexOf(agentId);
-    return idx !== -1 ? `pane ${idx + 1}` : null;
-  }
-  return activeAgentId() === agentId ? 'active' : null;
-}
-
-export function getAgentStats(agent: Agent): {
-  additions: number;
-  deletions: number;
-  filesChanged: number;
-  prNumbers: number[];
-} {
-  let additions = 0;
-  let deletions = 0;
-  let filesChanged = 0;
-  const prNumbers: number[] = [];
-
-  for (const t of agent.targets) {
-    additions += t.additions;
-    deletions += t.deletions;
-    filesChanged += t.filesChanged;
-    if (t.prNumber !== undefined) {
-      prNumbers.push(t.prNumber);
-    }
-  }
-
-  return { additions, deletions, filesChanged, prNumbers };
-}
-
-function pushTerminalBuffer(agentId: string, chunk: string): void {
-  setState('terminalBuffers', agentId, (existing = []) => {
-    const next = [...existing, chunk];
-    return next.length > MAX_TERMINAL_CHUNKS
-      ? next.slice(next.length - MAX_TERMINAL_CHUNKS)
-      : next;
-  });
-}
-
-export function recordTerminalHistoryOnly(agentId: string, chunk: string): void {
-  if (!hasAgent(agentId)) return;
-  pushTerminalBuffer(agentId, chunk);
-}
-
-export function appendTerminalOutput(agentId: string, chunk: string): void {
-  if (!hasAgent(agentId)) return;
-  pushTerminalBuffer(agentId, chunk);
-  emitTerminalOutput(agentId, chunk);
-}
-
-export function getTerminalScrollback(agentId: string): string[] {
-  return state.terminalBuffers[agentId] ?? [];
-}
-
-export function getTerminalEpoch(agentId: string): number {
-  return state.terminalEpochByAgent[agentId] ?? 0;
-}
-
-export function setAgentStatus(
-  agentId: string,
-  status: AgentStatus,
-  statusDetail?: string,
-): void {
-  setState(
-    'agents',
-    (a) => a.id === agentId,
-    produce((agent) => {
-      agent.status = status;
-      agent.updatedAt = 'just now';
-      if (statusDetail !== undefined) {
-        agent.statusDetail = statusDetail;
-      }
-    }),
-  );
-}
-
-export function isProtectedBranch(branch?: string): boolean {
-  return branch === 'main' || branch === 'master';
-}
-
-export function getPrimaryDisplayTargets(agent: Agent): WorkspaceTarget[] {
-  if (agent.targets.length <= 1) return agent.targets;
-  const nonContainers = agent.targets.filter((candidate) => {
-    const cleanCandidate = candidate.path.replace(/\/+$/, '');
-    const isParentContainer = agent.targets.some((other) => {
-      if (other.id === candidate.id) return false;
-      const cleanOther = other.path.replace(/\/+$/, '');
-      return cleanOther.startsWith(`${cleanCandidate}/`);
-    });
-    return !(candidate.kind === 'folder' || isParentContainer);
-  });
-  return nonContainers.length > 0 ? nonContainers : agent.targets;
-}
-
-function diffFileFingerprint(file: DiffFile): string {
-  const hunkSig = file.hunks
-    .map((h) => {
-      const body = h.lines.map((l) => `${l.type}:${l.content}`).join('\n');
-      return `${h.header}:${computeContentHash(body)}`;
-    })
-    .join('|');
-  return `${file.status}:${file.additions}:${file.deletions}:${file.hunks.length}:${computeContentHash(hunkSig)}`;
-}
-
-export function getFileReviewState(
-  agentId: string,
-  file: DiffFile,
-): FileReviewState {
-  const saved =
-    state.viewedFilesByAgent[agentId]?.[diffFileKey(file.targetId, file.path)];
-  if (!saved) return 'unreviewed';
-  return saved === diffFileFingerprint(file) ? 'viewed' : 'outdated';
-}
-
-export function countOffPlanFiles(agentId: string): number {
-  const plan = state.plansByAgent[agentId] ?? null;
-  if (!plan) return 0;
-  const files = state.diffsByAgent[agentId]?.working ?? [];
-  let offPlan = 0;
-  for (const f of files) {
-    if (!isFileInPlan(f, plan)) offPlan++;
-  }
-  return offPlan;
-}
-
-function normalizeQuestionText(text: string): string {
-  return text.trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
-export function getAgentReviewSummary(agentId: string): {
-  total: number;
-  unreviewed: number;
-  outdated: number;
-  openIssues: number;
-  blockingIssues: number;
-  unansweredDecisions: number;
-  unackedRisks: number;
-  offPlanFiles: number;
-  needsHuman: boolean;
-} {
-  const files = state.diffsByAgent[agentId]?.working ?? [];
-  let unreviewed = 0;
-  let outdated = 0;
-  for (const file of files) {
-    const reviewState = getFileReviewState(agentId, file);
-    if (reviewState === 'outdated') outdated++;
-    else if (reviewState === 'unreviewed') unreviewed++;
-  }
-  const issues = state.issuesByAgent[agentId] ?? [];
-  const openList = issues.filter((i) => i.status === 'open');
-  const openIssues = openList.length;
-  const blockingIssues = openList.filter(
-    (i) => i.severity === 'critical' || i.severity === 'high',
-  ).length;
-
-  const plan = state.plansByAgent[agentId] ?? null;
-  const settled = state.settledDecisionsByAgent[agentId] ?? [];
-  let unansweredDecisions = 0;
-  let unackedRisks = 0;
-  if (plan && plan.status === 'draft') {
-    unansweredDecisions = plan.questions.filter((q, idx) => {
-      const hasQueued = state.planNotes.some(
-        (n) => n.agentId === agentId && n.questionIndex === idx,
-      );
-      if (hasQueued) return false;
-      const norm = normalizeQuestionText(q);
-      return !settled.some((d) => normalizeQuestionText(d.question) === norm);
-    }).length;
-    unackedRisks = plan.risks.filter(
-      (r, idx) => !isPlanRiskAcknowledged(agentId, plan.id, idx, r),
-    ).length;
-  }
-  const offPlanFiles = countOffPlanFiles(agentId);
-  const agent = state.agents.find((a) => a.id === agentId);
-  const needsHuman =
-    agent?.status === 'needs_attention' ||
-    outdated > 0 ||
-    unansweredDecisions > 0 ||
-    blockingIssues > 0;
-
-  return {
-    total: files.length,
-    unreviewed,
-    outdated,
-    openIssues,
-    blockingIssues,
-    unansweredDecisions,
-    unackedRisks,
-    offPlanFiles,
-    needsHuman,
-  };
-}
-
-export function isFileViewed(
-  agentId: string,
-  targetId: string,
-  filePath: string,
-): boolean {
-  const key = diffFileKey(targetId, filePath);
-  const saved = state.viewedFilesByAgent[agentId]?.[key];
-  if (!saved) return false;
-  const list = state.diffsByAgent[agentId]?.[diffMode()] ?? [];
-  const file = list.find((f) => f.targetId === targetId && f.path === filePath);
-  if (!file) return true;
-  return saved === diffFileFingerprint(file);
-}
-
-export function markFileViewed(
-  agentId: string,
-  targetId: string,
-  filePath: string,
-): void {
-  const key = diffFileKey(targetId, filePath);
-  const list = state.diffsByAgent[agentId]?.[diffMode()] ?? [];
-  const file = list.find((f) => f.targetId === targetId && f.path === filePath);
-  const sig = file ? diffFileFingerprint(file) : 'viewed';
-  if (!state.viewedFilesByAgent[agentId]) {
-    setState('viewedFilesByAgent', agentId, { [key]: sig });
-    return;
-  }
-  setState('viewedFilesByAgent', agentId, key, sig);
-}
-
-export function toggleFileViewed(
-  agentId: string,
-  targetId: string,
-  filePath: string,
-): void {
-  const key = diffFileKey(targetId, filePath);
-  const current = isFileViewed(agentId, targetId, filePath);
-  if (current) {
-    if (!state.viewedFilesByAgent[agentId]) return;
-    setState('viewedFilesByAgent', agentId, key, '');
-    return;
-  }
-  markFileViewed(agentId, targetId, filePath);
-}
-
-function planRiskKey(planId: string, idx: number): string {
-  return `${planId}:${idx}`;
-}
-
-export function isPlanRiskAcknowledged(
-  agentId: string,
-  planId: string,
-  idx: number,
-  riskText: string,
-): boolean {
-  const saved =
-    state.acknowledgedPlanRisksByAgent[agentId]?.[planRiskKey(planId, idx)];
-  return Boolean(saved && saved === computeContentHash(riskText));
-}
-
-export function acknowledgeAllPlanRisks(agentId: string, plan: AgentPlan): void {
-  if (plan.risks.length === 0) return;
-  const updates: Record<string, string> = {};
-  plan.risks.forEach((riskText, idx) => {
-    updates[planRiskKey(plan.id, idx)] = computeContentHash(riskText);
-  });
-  setState('acknowledgedPlanRisksByAgent', agentId, (existing = {}) => ({
-    ...existing,
-    ...updates,
-  }));
-}
-
-export function togglePlanRiskAcknowledged(
-  agentId: string,
-  planId: string,
-  idx: number,
-  riskText: string,
-): void {
-  const key = planRiskKey(planId, idx);
-  if (isPlanRiskAcknowledged(agentId, planId, idx, riskText)) {
-    if (!state.acknowledgedPlanRisksByAgent[agentId]) return;
-    setState(
-      'acknowledgedPlanRisksByAgent',
-      agentId,
-      produce((map) => {
-        delete map[key];
-      }),
-    );
-    return;
-  }
-  const sig = computeContentHash(riskText);
-  if (!state.acknowledgedPlanRisksByAgent[agentId]) {
-    setState('acknowledgedPlanRisksByAgent', agentId, { [key]: sig });
-    return;
-  }
-  setState('acknowledgedPlanRisksByAgent', agentId, key, sig);
-}
-
-function syncTargetStatsFromDiff(agentId: string): void {
-  const working = state.diffsByAgent[agentId]?.working;
-  if (!working) return;
-  setState(
-    'agents',
-    (a) => a.id === agentId,
-    produce((agent) => {
-      for (const target of agent.targets) {
-        const files = working.filter((f) => f.targetId === target.id);
-        target.additions = files.reduce((s, f) => s + f.additions, 0);
-        target.deletions = files.reduce((s, f) => s + f.deletions, 0);
-        target.filesChanged = files.length;
-      }
-    }),
-  );
-}
 
 async function hydrateAgentReviewData(agentId: string): Promise<void> {
   const [
@@ -1971,579 +1417,6 @@ export async function sendPRThreadsToAgent(
   await dispatchFeedbackToAgent(id, items);
 }
 
-export function addPlanNote(input: {
-  agentId: string;
-  stepId?: string;
-  stepTitle?: string;
-  questionIndex?: number;
-  riskIndex?: number;
-  targetLabel?: string;
-  kind: PlanNoteKind;
-  body: string;
-}): void {
-  const body = input.body.trim();
-  if (!body) return;
-
-  const note: PlanNote = {
-    id: `pnote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    agentId: input.agentId,
-    stepId: input.stepId,
-    stepTitle: input.stepTitle,
-    questionIndex: input.questionIndex,
-    riskIndex: input.riskIndex,
-    targetLabel: input.targetLabel,
-    kind: input.kind,
-    body,
-    createdAt: 'just now',
-  };
-  setState('planNotes', (prev) => [...prev, note]);
-}
-
-export function removePlanNote(id: string): void {
-  setState('planNotes', (prev) => prev.filter((n) => n.id !== id));
-}
-
-export function setQuestionDecisionNote(
-  questionIndex: number,
-  questionText: string,
-  answer: string,
-): void {
-  const id = activeAgentId();
-  const body = answer.trim();
-  if (!id || !body) return;
-
-  const existing = state.planNotes.find(
-    (n) => n.agentId === id && n.questionIndex === questionIndex,
-  );
-  if (existing && existing.body.trim() === body) {
-    setState('planNotes', (prev) => prev.filter((n) => n.id !== existing.id));
-    return;
-  }
-
-  const nextNote: PlanNote = {
-    id:
-      existing?.id ??
-      `pnote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    agentId: id,
-    questionIndex,
-    targetLabel: questionText,
-    kind: 'question',
-    body,
-    createdAt: 'just now',
-  };
-  setState('planNotes', (prev) => [
-    ...prev.filter(
-      (n) => !(n.agentId === id && n.questionIndex === questionIndex),
-    ),
-    nextNote,
-  ]);
-}
-
-function parseStepFilesInput(
-  raw: string,
-  targets: WorkspaceTarget[],
-): PlanStep['files'] | undefined {
-  const tokens = raw
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
-  if (tokens.length === 0) return undefined;
-
-  const defaultTarget = targets.find((t) => t.kind !== 'folder')?.name ?? targets[0]?.name ?? 'workspace';
-  const targetNames = new Set(targets.map((t) => t.name.toLowerCase()));
-
-  return tokens.map((token) => {
-    let targetName = defaultTarget;
-    let rest = token;
-    const colonIdx = token.indexOf(':');
-    if (colonIdx > 1) {
-      const maybeTarget = token.slice(0, colonIdx).trim();
-      if (targetNames.has(maybeTarget.toLowerCase())) {
-        targetName =
-          targets.find((t) => t.name.toLowerCase() === maybeTarget.toLowerCase())
-            ?.name ?? maybeTarget;
-        rest = token.slice(colonIdx + 1).trim();
-      }
-    }
-    let lineNumber: number | undefined;
-    const lineMatch = rest.match(/^(.*):(\d+)$/);
-    if (lineMatch && lineMatch[1].trim()) {
-      rest = lineMatch[1].trim();
-      lineNumber = Number(lineMatch[2]);
-    }
-    return {
-      targetName,
-      filePath: rest,
-      ...(lineNumber !== undefined ? { lineNumber } : {}),
-    };
-  });
-}
-
-export async function addActivePlanStep(
-  title: string,
-  detail: string,
-  filesRaw = '',
-): Promise<void> {
-  const id = activeAgentId();
-  const plan = activePlan();
-  const nextTitle = title.trim();
-  if (
-    !id ||
-    !plan ||
-    plan.status !== 'draft' ||
-    state.planPendingByAgent[id] ||
-    !nextTitle
-  ) {
-    return;
-  }
-
-  let nextNum = plan.steps.length + 1;
-  const existingIds = new Set(plan.steps.map((s) => s.id));
-  while (existingIds.has(`step-${nextNum}`)) {
-    nextNum++;
-  }
-  const files = parseStepFilesInput(filesRaw, activeAgent()?.targets ?? []);
-  const newStep: PlanStep = {
-    id: `step-${nextNum}`,
-    title: nextTitle,
-    detail: detail.trim() || nextTitle,
-    ...(files ? { files } : {}),
-    status: 'pending',
-  };
-
-  const nextPlan: AgentPlan = {
-    ...plan,
-    steps: [...plan.steps, newStep],
-    updatedAt: 'just now',
-  };
-
-  setState('plansByAgent', id, nextPlan);
-  setState('planLocalEditedByAgent', id, true);
-
-  try {
-    const saved = await api.submitPlan(id, nextPlan);
-    setState('plansByAgent', id, saved);
-    announce(`Added step "${nextTitle}"`);
-  } catch {
-    setState('plansByAgent', id, plan);
-    announce('Failed to add step');
-  }
-}
-
-export async function moveActivePlanStep(
-  stepId: string,
-  direction: 'up' | 'down',
-): Promise<void> {
-  const id = activeAgentId();
-  const plan = activePlan();
-  if (!id || !plan || plan.status !== 'draft' || state.planPendingByAgent[id]) {
-    return;
-  }
-  const index = plan.steps.findIndex((s) => s.id === stepId);
-  const swapIndex = direction === 'up' ? index - 1 : index + 1;
-  if (index === -1 || swapIndex < 0 || swapIndex >= plan.steps.length) {
-    return;
-  }
-
-  const nextSteps = [...plan.steps];
-  const [item] = nextSteps.splice(index, 1);
-  nextSteps.splice(swapIndex, 0, item);
-
-  const nextPlan: AgentPlan = {
-    ...plan,
-    steps: nextSteps,
-    updatedAt: 'just now',
-  };
-
-  setState('plansByAgent', id, nextPlan);
-  setState('planLocalEditedByAgent', id, true);
-
-  try {
-    const saved = await api.submitPlan(id, nextPlan);
-    setState('plansByAgent', id, saved);
-    announce(`Moved "${item.title}" ${direction}`);
-  } catch {
-    setState('plansByAgent', id, plan);
-    announce('Failed to reorder step');
-  }
-}
-
-export async function togglePlanVerificationItem(
-  verifyId: string,
-): Promise<void> {
-  const id = activeAgentId();
-  const plan = activePlan();
-  if (!id || !plan || !plan.verification || state.planPendingByAgent[id]) {
-    return;
-  }
-  const target = plan.verification.find((v) => v.id === verifyId);
-  if (!target) return;
-
-  const nextStatus = target.status === 'passed' ? 'pending' : 'passed';
-  const nextPlan: AgentPlan = {
-    ...plan,
-    verification: plan.verification.map((v) =>
-      v.id === verifyId ? { ...v, status: nextStatus } : v,
-    ),
-    updatedAt: 'just now',
-  };
-
-  setState('plansByAgent', id, nextPlan);
-  try {
-    const saved = await api.submitPlan(id, nextPlan);
-    setState('plansByAgent', id, saved);
-  } catch {
-    setState('plansByAgent', id, plan);
-    announce('Failed to update verification check');
-  }
-}
-
-export async function reviseRemainingPlan(instruction: string): Promise<void> {
-  const id = activeAgentId();
-  const plan = activePlan();
-  const trimmed = instruction.trim();
-  if (!id || !plan || !trimmed || !hasAgent(id) || state.planPendingByAgent[id]) {
-    return;
-  }
-
-  const doneTitles = plan.steps
-    .filter((s) => s.status === 'done')
-    .map((s) => s.title);
-  const remainingLines = plan.steps
-    .filter((s) => s.status === 'pending' || s.status === 'in_progress')
-    .map((s) => `- ${s.title} (${s.id})`);
-
-  const lines = [
-    `Pause current execution of Plan v${plan.version} ("${plan.title}") and revise the remaining work:`,
-    `Revision request: ${trimmed}`,
-  ];
-  if (doneTitles.length > 0) {
-    lines.push(
-      `Already completed steps (preserve as "done"): ${doneTitles.join(', ')}`,
-    );
-  }
-  if (remainingLines.length > 0) {
-    lines.push('Remaining steps to revise:', ...remainingLines);
-  }
-  lines.push(
-    `Publish the updated plan as v${plan.version + 1} (status "draft") via mcp__harbor__harbor_submit_plan and wait for approval before continuing.`,
-  );
-
-  const prompt = lines.join('\n');
-  setState('planPendingByAgent', id, true);
-  setAgentStatus(id, 'working', `Revising Plan v${plan.version}`);
-
-  if (!isMockMode()) {
-    try {
-      const res = await api.sendPlanFeedback(id, prompt);
-      if (!res.injected) {
-        setState('planPendingByAgent', id, false);
-        announce('Unable to deliver revision request to terminal');
-      } else {
-        announce(`Requested revision for Plan v${plan.version}`);
-      }
-    } catch {
-      setState('planPendingByAgent', id, false);
-      announce('Failed to send plan revision request');
-    }
-    return;
-  }
-
-  const note: PlanNote = {
-    id: `pnote-${Date.now()}`,
-    agentId: id,
-    kind: 'suggestion',
-    body: trimmed,
-    createdAt: 'just now',
-  };
-  appendTerminalOutput(
-    id,
-    `\r\n\x1b[34m❯ [harbor plan revision]\x1b[0m\r\n${prompt.replace(/\n/g, '\r\n')}\r\n\r\n\x1b[32m✻ Revising remaining steps via harbor_submit_plan...\x1b[0m\r\n`,
-  );
-
-  setTimeout(() => {
-    void import('../lib/mockData').then(({ reviseMockPlan }) => {
-      if (!hasAgent(id)) return;
-      const current = state.plansByAgent[id] ?? plan;
-      const revised = {
-        ...reviseMockPlan(current, [note]),
-        status: 'draft' as const,
-      };
-      if (revised.version > current.version) {
-        setState('planHistoryByAgent', id, (hist = []) => {
-          if (hist.some((h) => h.version === current.version)) return hist;
-          return [...hist, current].slice(-10);
-        });
-      }
-      setState('plansByAgent', id, revised);
-      setState('planPendingByAgent', id, false);
-      void api.submitPlan(id, revised).catch(() => {});
-      appendTerminalOutput(
-        id,
-        `\x1b[32m✓ Published revised Plan v${revised.version} in Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-      );
-      setAgentStatus(
-        id,
-        'needs_attention',
-        `Plan v${revised.version} ready for review`,
-      );
-      announce(`Plan updated to v${revised.version}`);
-    });
-  }, 850);
-}
-
-export function clearActivePlanNotes(): void {
-  const id = activeAgentId();
-  if (!id) return;
-  setState('planNotes', (prev) => prev.filter((n) => n.agentId !== id));
-}
-
-export async function toggleActivePlanStepSkipped(
-  stepId: string,
-): Promise<void> {
-  const id = activeAgentId();
-  const plan = activePlan();
-  if (!id || !plan || plan.status !== 'draft' || state.planPendingByAgent[id]) {
-    return;
-  }
-  const target = plan.steps.find((s) => s.id === stepId);
-  if (!target) return;
-
-  const prevStatus = target.status;
-  const nextStatus: PlanStep['status'] =
-    prevStatus === 'skipped' ? 'pending' : 'skipped';
-
-  setState('plansByAgent', id, {
-    ...plan,
-    steps: plan.steps.map((s) =>
-      s.id === stepId ? { ...s, status: nextStatus } : s,
-    ),
-    updatedAt: 'just now',
-  });
-
-  try {
-    const saved = await api.updatePlanStep(id, stepId, nextStatus);
-    setState('plansByAgent', id, saved);
-    announce(
-      nextStatus === 'skipped'
-        ? `Marked step "${target.title}" skipped`
-        : `Restored step "${target.title}"`,
-    );
-  } catch {
-    setState('plansByAgent', id, plan);
-    announce('Failed to update step status');
-  }
-}
-
-export async function editActivePlanStep(
-  stepId: string,
-  title: string,
-  detail: string,
-): Promise<void> {
-  const id = activeAgentId();
-  const plan = activePlan();
-  const nextTitle = title.trim();
-  if (
-    !id ||
-    !plan ||
-    plan.status !== 'draft' ||
-    state.planPendingByAgent[id] ||
-    !nextTitle
-  ) {
-    return;
-  }
-
-  const nextPlan: AgentPlan = {
-    ...plan,
-    steps: plan.steps.map((s) =>
-      s.id === stepId ? { ...s, title: nextTitle, detail: detail.trim() } : s,
-    ),
-    updatedAt: 'just now',
-  };
-
-  setState('plansByAgent', id, nextPlan);
-  setState('planLocalEditedByAgent', id, true);
-
-  try {
-    const saved = await api.submitPlan(id, nextPlan);
-    setState('plansByAgent', id, saved);
-    announce(`Updated step "${nextTitle}"`);
-  } catch {
-    setState('plansByAgent', id, plan);
-    announce('Failed to save step edit');
-  }
-}
-
-export async function restorePlanVersion(
-  versionPlan: AgentPlan,
-): Promise<void> {
-  const id = activeAgentId();
-  const current = activePlan();
-  if (!id || !current || !hasAgent(id) || state.planPendingByAgent[id]) {
-    return;
-  }
-
-  const nextDraft: AgentPlan = {
-    ...versionPlan,
-    id: current.id,
-    agentId: id,
-    version: 0,
-    status: 'draft',
-    steps: versionPlan.steps.map((s) => ({
-      ...s,
-      status: s.status === 'skipped' ? 'skipped' : 'pending',
-    })),
-    updatedAt: 'just now',
-  };
-
-  try {
-    const saved = await api.submitPlan(id, nextDraft);
-    setState('planHistoryByAgent', id, (hist = []) => {
-      if (hist.some((h) => h.version === current.version)) return hist;
-      return [...hist, current].slice(-10);
-    });
-    setState('plansByAgent', id, saved);
-    setState('planLocalEditedByAgent', id, false);
-    announce(`Restored v${versionPlan.version} as draft v${saved.version}`);
-  } catch {
-    announce(`Failed to restore Plan v${versionPlan.version}`);
-  }
-}
-
-export async function sendPlanNotesToAgent(extraNote?: {
-  kind: PlanNoteKind;
-  body: string;
-}): Promise<void> {
-  const id = activeAgentId();
-  const plan = activePlan();
-  if (!id || !plan || !hasAgent(id) || state.planPendingByAgent[id]) return;
-
-  const notes: PlanNote[] = [...activePlanNotes()];
-  const extraBody = extraNote?.body.trim() ?? '';
-  if (extraNote && extraBody) {
-    notes.push({
-      id: `pnote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      agentId: id,
-      kind: extraNote.kind,
-      body: extraBody,
-      createdAt: 'just now',
-    });
-  }
-  if (notes.length === 0) return;
-
-  // Record answered questions as settled decisions before clearing queued notes
-  const answered = notes.filter(
-    (n) => n.questionIndex !== undefined && Boolean(n.targetLabel),
-  );
-  if (answered.length > 0) {
-    setState('settledDecisionsByAgent', id, (existing = []) => {
-      const next = [...existing];
-      for (const note of answered) {
-        const questionText = note.targetLabel!;
-        const norm = normalizeQuestionText(questionText);
-        const entry: SettledPlanDecision = {
-          id: `dec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          question: questionText,
-          answer: note.body,
-          version: plan.version,
-        };
-        const prevIdx = next.findIndex(
-          (d) => normalizeQuestionText(d.question) === norm,
-        );
-        if (prevIdx !== -1) {
-          next[prevIdx] = entry;
-        } else {
-          next.push(entry);
-        }
-      }
-      return next;
-    });
-  }
-
-  const prompt = formatPlanFollowupPrompt(plan, notes);
-  const terminalFormatted = prompt.replace(/\n/g, '\r\n');
-
-  clearActivePlanNotes();
-  setState('planPendingByAgent', id, true);
-  setAgentStatus(
-    id,
-    'working',
-    `Revising plan from ${notes.length} note${notes.length > 1 ? 's' : ''}`,
-  );
-
-  if (!isMockMode()) {
-    try {
-      const res = await api.sendPlanFeedback(id, prompt);
-      if (!res.injected) {
-        setState('planPendingByAgent', id, false);
-        announce('Unable to deliver plan notes to terminal');
-      } else {
-        announce(`Sent ${notes.length} plan note(s) to Claude`);
-      }
-    } catch {
-      setState('planPendingByAgent', id, false);
-      announce('Failed to send plan notes');
-    }
-    return;
-  }
-
-  appendTerminalOutput(
-    id,
-    `\r\n\x1b[34m❯ [harbor plan review]\x1b[0m\r\n${terminalFormatted}\r\n\r\n\x1b[32m✻ Updating plan via harbor_submit_plan...\x1b[0m\r\n`,
-  );
-
-  setTimeout(() => {
-    void import('../lib/mockData').then(({ reviseMockPlan }) => {
-      if (!hasAgent(id)) return;
-      const current = state.plansByAgent[id] ?? plan;
-      const revised = reviseMockPlan(current, notes);
-      if (revised.version > current.version) {
-        setState('planHistoryByAgent', id, (hist = []) => {
-          if (hist.some((h) => h.version === current.version)) return hist;
-          return [...hist, current].slice(-10);
-        });
-      }
-      setState('plansByAgent', id, revised);
-      setState('planPendingByAgent', id, false);
-      void api.submitPlan(id, revised).catch(() => {});
-      appendTerminalOutput(
-        id,
-        `\x1b[32m✓ Updated Plan v${revised.version} in Review → Plan.\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-      );
-      setAgentStatus(
-        id,
-        'needs_attention',
-        `Plan v${revised.version} ready for review`,
-      );
-      announce(`Plan updated to v${revised.version}`);
-    });
-  }, 850);
-}
-
-export function approveActivePlan(): void {
-  const id = activeAgentId();
-  const plan = activePlan();
-  if (!id || !plan || !hasAgent(id) || state.planPendingByAgent[id]) return;
-
-  const syncSteps = Boolean(state.planLocalEditedByAgent[id]);
-  const executingPlan: AgentPlan = {
-    ...plan,
-    status: 'executing',
-    updatedAt: 'just now',
-  };
-  setState('plansByAgent', id, executingPlan);
-  setState('planLocalEditedByAgent', id, false);
-  void api.submitPlan(id, executingPlan, { syncSteps }).catch(() => {});
-  setAgentStatus(id, 'working', `Executing Plan v${plan.version}`);
-  if (isMockMode()) {
-    appendTerminalOutput(
-      id,
-      `\r\n\x1b[34m❯ [harbor plan approved]\x1b[0m Executing Plan v${plan.version}: ${plan.title}\r\n\x1b[32m✻ Running approved steps (reporting progress via harbor_update_plan_step)...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-    );
-  }
-  announce(`Approved and started Plan v${plan.version}`);
-}
-
 export async function restartAgentSession(
   agentId: string,
   opts?: { fresh?: boolean; handoff?: boolean },
@@ -2604,410 +1477,6 @@ export async function discardDiffFile(
   announce(`Discarded changes in ${filePath}`);
 }
 
-function clearStoreSlices(): void {
-  const nextEpochs: Record<string, number> = {};
-  for (const ag of state.agents) {
-    nextEpochs[ag.id] = (state.terminalEpochByAgent[ag.id] ?? 0) + 1;
-  }
-  setActiveAgentId(null);
-  setWorkspacePanes([]);
-  setSplitDirection('horizontal');
-  setDraggingAgentId(null);
-  setState({
-    agents: [],
-    diffsByAgent: {},
-    plansByAgent: {},
-    planHistoryByAgent: {},
-    settledDecisionsByAgent: {},
-    planLocalEditedByAgent: {},
-    prsByAgent: {},
-    prsLoadingByAgent: {},
-    prsErrorByAgent: {},
-    issuesByAgent: {},
-    testsByAgent: {},
-    planPendingByAgent: {},
-    lastDiffUpdateByAgent: {},
-    draftComments: [],
-    planNotes: [],
-    acknowledgedPlanRisksByAgent: {},
-    viewedFilesByAgent: {},
-    terminalBannerByAgent: {},
-    terminalBuffers: {},
-    terminalEpochByAgent: nextEpochs,
-    deploymentsByAgent: {},
-    deploymentsLoadingByAgent: {},
-    deploymentsErrorByAgent: {},
-  });
-}
-
-function scheduleSimulatedRunCompletion(
-  agentId: string,
-  repoSlug: string,
-  runId: number,
-  envName: string | undefined,
-  ref: string,
-  sha: string,
-): void {
-  window.setTimeout(() => {
-    if (!hasAgent(agentId)) return;
-    setState(
-      'deploymentsByAgent',
-      agentId,
-      (list = []) =>
-        list.map((r) =>
-          r.repo !== repoSlug
-            ? r
-            : {
-                ...r,
-                runs: r.runs.map((run) => {
-                  if (run.id !== runId) return run;
-                  if (run.chainStage === 'building_artifact') {
-                    return {
-                      ...run,
-                      status: 'in_progress' as const,
-                      chainStage: 'deploying' as const,
-                      upstreamBuildNumber: run.upstreamBuildNumber ?? 2195,
-                    };
-                  }
-                  if (run.status === 'queued') {
-                    return { ...run, status: 'in_progress' as const };
-                  }
-                  return run;
-                }),
-              },
-        ),
-    );
-  }, 1100);
-
-  window.setTimeout(() => {
-    if (!hasAgent(agentId)) return;
-    let completed = false;
-    setState(
-      'deploymentsByAgent',
-      agentId,
-      (list = []) =>
-        list.map((r) => {
-          if (r.repo !== repoSlug) return r;
-          const nextRuns = r.runs.map((run) => {
-            if (run.id !== runId || run.status === 'cancelled') return run;
-            completed = true;
-            return {
-              ...run,
-              status: 'success' as const,
-              duration: '24s',
-              ...(run.chainStage
-                ? { chainStage: 'chained_complete' as const }
-                : {}),
-            };
-          });
-          if (!completed || !envName) return { ...r, runs: nextRuns };
-          const hasEnv = r.environments.some((e) => e.name === envName);
-          const nextEnvs = hasEnv
-            ? r.environments.map((e) =>
-                e.name === envName
-                  ? { ...e, state: 'active' as const, ref, sha, updatedAt: 'just now' }
-                  : e,
-              )
-            : [
-                {
-                  id: Date.now(),
-                  name: envName,
-                  protected: /prod/i.test(envName),
-                  state: 'active' as const,
-                  ref,
-                  sha,
-                  actor: 'h4r0015k',
-                  updatedAt: 'just now',
-                },
-                ...r.environments,
-              ];
-          return { ...r, environments: nextEnvs, runs: nextRuns, updatedAt: 'just now' };
-        }),
-    );
-    if (completed) {
-      announce(`Deployment run finished on ${envName || repoSlug}`);
-    }
-  }, 2200);
-}
-
-export async function loadAgentPRs(
-  agentId: string,
-  opts?: { refresh?: boolean },
-): Promise<void> {
-  if (!agentId || !hasAgent(agentId)) return;
-  if (isMockMode()) {
-    const prs = await api.getPRs(agentId, opts);
-    if (hasAgent(agentId)) {
-      setState('prsByAgent', agentId, prs);
-    }
-    return;
-  }
-
-  setState('prsLoadingByAgent', agentId, true);
-  setState('prsErrorByAgent', agentId, null);
-  try {
-    const prs = await api.getPRs(agentId, opts);
-    if (!hasAgent(agentId)) return;
-    setState('prsByAgent', agentId, prs);
-  } catch (err) {
-    if (!hasAgent(agentId)) return;
-    setState(
-      'prsErrorByAgent',
-      agentId,
-      err instanceof Error
-        ? err.message
-        : 'Unable to load GitHub pull requests',
-    );
-  } finally {
-    if (hasAgent(agentId)) {
-      setState('prsLoadingByAgent', agentId, false);
-    }
-  }
-}
-
-export async function loadAgentDeployments(
-  agentId: string,
-  opts?: { refresh?: boolean },
-): Promise<void> {
-  if (!agentId || !hasAgent(agentId)) return;
-
-  setState('deploymentsLoadingByAgent', agentId, true);
-  setState('deploymentsErrorByAgent', agentId, null);
-  try {
-    const list = await api.getDeployments(agentId, opts);
-    if (!hasAgent(agentId)) return;
-    setState('deploymentsByAgent', agentId, list);
-  } catch (err) {
-    if (!hasAgent(agentId)) return;
-    setState(
-      'deploymentsErrorByAgent',
-      agentId,
-      err instanceof Error ? err.message : 'Unable to load GitHub deployments',
-    );
-  } finally {
-    if (hasAgent(agentId)) {
-      setState('deploymentsLoadingByAgent', agentId, false);
-    }
-  }
-}
-
-export async function dispatchAgentDeployment(
-  input: DispatchDeploymentInput,
-): Promise<void> {
-  const id = activeAgentId();
-  if (!id || !hasAgent(id)) return;
-
-  if (isMockMode()) {
-    const newRun = await api.dispatchDeployment(id, input);
-    setState('deploymentsByAgent', id, (prev = []) =>
-      prev.map((r) =>
-        r.repo === input.repo ? { ...r, runs: [newRun, ...r.runs] } : r,
-      ),
-    );
-    const envName =
-      newRun.environment ||
-      input.environment ||
-      input.inputs?.environment ||
-      'staging';
-    appendTerminalOutput(
-      id,
-      `\r\n\x1b[34m❯ [harbor deploy]\x1b[0m Triggered ${newRun.name} on \x1b[1m${input.ref}\x1b[0m (${envName})\r\n\x1b[1;32mclaude>\x1b[0m `,
-    );
-    scheduleSimulatedRunCompletion(
-      id,
-      input.repo,
-      newRun.id,
-      envName,
-      input.ref,
-      newRun.sha,
-    );
-    announce(`Triggered ${newRun.name} on ${input.ref}`);
-    return;
-  }
-
-  await api.dispatchDeployment(id, input);
-  await loadAgentDeployments(id, { refresh: true });
-  announce(`Triggered deployment on ${input.ref}`);
-}
-
-export async function reviewAgentDeploymentApproval(payload: {
-  repo: string;
-  runId: number;
-  environmentId: number;
-  environmentName: string;
-  state: 'approved' | 'rejected';
-  comment?: string;
-}): Promise<void> {
-  const id = activeAgentId();
-  if (!id || !hasAgent(id)) return;
-
-  if (!isMockMode()) {
-    await api.reviewDeploymentApproval(id, payload);
-    await loadAgentDeployments(id, { refresh: true });
-    announce(
-      `${payload.state === 'approved' ? 'Approved' : 'Rejected'} ${payload.environmentName} deployment`,
-    );
-    return;
-  }
-
-  let runRef = 'main';
-  let runSha = '8f41c2a';
-  setState('deploymentsByAgent', id, (prev = []) =>
-    prev.map((r) => {
-      if (r.repo !== payload.repo) return r;
-      const matched = r.runs.find((x) => x.id === payload.runId);
-      if (matched) {
-        runRef = matched.ref;
-        runSha = matched.sha;
-      }
-      return {
-        ...r,
-        pendingApprovals: r.pendingApprovals.filter(
-          (a) => !(a.runId === payload.runId && a.environmentId === payload.environmentId),
-        ),
-        runs: r.runs.map((run) =>
-          run.id === payload.runId
-            ? {
-                ...run,
-                status: payload.state === 'approved' ? 'in_progress' : 'cancelled',
-              }
-            : run,
-        ),
-      };
-    }),
-  );
-
-  void api.reviewDeploymentApproval(id, payload).catch(() => {});
-  appendTerminalOutput(
-    id,
-    `\r\n\x1b[33m❯ [harbor deploy]\x1b[0m ${payload.state === 'approved' ? 'Approved' : 'Rejected'} ${payload.environmentName} gate for run #${payload.runId}\r\n\x1b[1;32mclaude>\x1b[0m `,
-  );
-  if (payload.state === 'approved') {
-    scheduleSimulatedRunCompletion(
-      id,
-      payload.repo,
-      payload.runId,
-      payload.environmentName,
-      runRef,
-      runSha,
-    );
-  }
-  announce(
-    `${payload.state === 'approved' ? 'Approved' : 'Rejected'} ${payload.environmentName} deployment`,
-  );
-}
-
-export async function rerunAgentDeploymentRun(payload: {
-  repo: string;
-  runId: number;
-  failedOnly?: boolean;
-  provider?: DeployProvider;
-  workflowPath?: string;
-  buildNumber?: number;
-}): Promise<void> {
-  const id = activeAgentId();
-  if (!id || !hasAgent(id)) return;
-
-  if (!isMockMode()) {
-    await api.rerunDeploymentRun(id, payload);
-    await loadAgentDeployments(id, { refresh: true });
-    announce(`Re-running workflow #${payload.buildNumber ?? payload.runId}`);
-    return;
-  }
-
-  const cloned = await api.rerunDeploymentRun(id, payload);
-  setState('deploymentsByAgent', id, (prev = []) =>
-    prev.map((r) =>
-      r.repo === payload.repo ? { ...r, runs: [cloned, ...r.runs] } : r,
-    ),
-  );
-  scheduleSimulatedRunCompletion(
-    id,
-    payload.repo,
-    cloned.id,
-    cloned.environment,
-    cloned.ref,
-    cloned.sha,
-  );
-  announce(`Re-running workflow #${payload.buildNumber ?? payload.runId}`);
-}
-
-export async function cancelAgentDeploymentRun(payload: {
-  repo: string;
-  runId: number;
-  provider?: DeployProvider;
-  workflowPath?: string;
-  buildNumber?: number;
-}): Promise<void> {
-  const id = activeAgentId();
-  if (!id || !hasAgent(id)) return;
-
-  if (!isMockMode()) {
-    await api.cancelDeploymentRun(id, payload);
-    await loadAgentDeployments(id, { refresh: true });
-    announce(`Cancelled workflow #${payload.buildNumber ?? payload.runId}`);
-    return;
-  }
-
-  setState('deploymentsByAgent', id, (prev = []) =>
-    prev.map((r) =>
-      r.repo !== payload.repo
-        ? r
-        : {
-            ...r,
-            pendingApprovals: r.pendingApprovals.filter((a) => a.runId !== payload.runId),
-            runs: r.runs.map((run) =>
-              run.id === payload.runId ? { ...run, status: 'cancelled' } : run,
-            ),
-          },
-    ),
-  );
-  void api.cancelDeploymentRun(id, payload).catch(() => {});
-  announce(`Cancelled workflow #${payload.buildNumber ?? payload.runId}`);
-}
-
-export async function sendDeploymentFailureToAgent(
-  repo: string,
-  run: DeploymentRun,
-  prompt: string,
-): Promise<void> {
-  const id = activeAgentId();
-  if (!id || !hasAgent(id)) return;
-  const body = prompt.trim();
-  if (!body) return;
-
-  const displayNum = run.buildNumber ?? run.id;
-  setAgentStatus(id, 'working', `Investigating failed deploy #${displayNum}`);
-  if (!isMockMode()) {
-    const res = await api.sendDeploymentFailureToAgent(id, {
-      repo,
-      runId: run.id,
-      prompt: body,
-      provider: run.provider,
-      workflowPath: run.workflowPath,
-      buildNumber: run.buildNumber,
-    });
-    if (res.injected) {
-      announce(`Sent failed deploy #${displayNum} logs to Claude`);
-    }
-    return;
-  }
-
-  const formatted = body.replace(/\n/g, '\r\n');
-  appendTerminalOutput(
-    id,
-    `\r\n\x1b[34m❯ [harbor deploy failure]\x1b[0m\r\n${formatted}\r\n\r\n\x1b[32m✻ Analyzing deployment failure on ${run.environment || repo}...\x1b[0m\r\n\r\n\x1b[1;32mclaude>\x1b[0m `,
-  );
-  announce(`Sent failed deploy #${displayNum} to agent`);
-}
-
-setJenkinsSavedHandler(() => {
-  const id = activeAgentId();
-  if (id && hasAgent(id)) {
-    void loadAgentDeployments(id, { refresh: true });
-  }
-});
-
 export async function checkLocalDaemon(customUrl?: string): Promise<boolean> {
   const target = customUrl ?? daemonBaseUrl();
   const ok = await probeDaemon(target);
@@ -3064,240 +1533,6 @@ export async function resetPreviewState(): Promise<void> {
   setNewAgentModalOpen(false);
   await loadInitialData();
   announce('Workspace reset');
-}
-
-export async function setTestStatus(
-  testId: string,
-  status: TestStatus,
-  evidence?: string,
-): Promise<void> {
-  const id = activeAgentId();
-  if (!id) return;
-  const prev = structuredClone(state.testsByAgent[id] ?? []);
-  setState(
-    'testsByAgent',
-    id,
-    produce((list) => {
-      const target = list.find((t) => t.id === testId);
-      if (!target) return;
-      target.status = status;
-      target.updatedAt = 'just now';
-      if (evidence !== undefined) {
-        target.evidence = evidence;
-      }
-    }),
-  );
-  try {
-    const saved = await api.updateTest(id, testId, { status, evidence });
-    if (hasAgent(id)) {
-      setState('testsByAgent', id, saved);
-    }
-  } catch (err) {
-    setState('testsByAgent', id, prev);
-    announce(
-      err instanceof Error ? err.message : 'Unable to update test status',
-    );
-  }
-}
-
-export function toggleManualTest(testId: string): void {
-  const id = activeAgentId();
-  if (!id) return;
-  const current = (state.testsByAgent[id] ?? []).find((t) => t.id === testId);
-  if (!current) return;
-  void setTestStatus(testId, current.status === 'passed' ? 'pending' : 'passed');
-}
-
-export async function addTestCase(input: {
-  title: string;
-  owner: TestOwner;
-  stage: TestStage;
-  expected?: string;
-  command?: string;
-}): Promise<void> {
-  const id = activeAgentId();
-  const title = input.title.trim();
-  if (!id || !title) return;
-  const saved = await api.upsertTests(id, {
-    tests: [
-      {
-        title,
-        owner: input.owner,
-        stage: input.stage,
-        status: 'pending',
-        expected: input.expected?.trim() || undefined,
-        command: input.command?.trim() || undefined,
-        source: 'manual',
-      },
-    ],
-  });
-  if (hasAgent(id)) {
-    setState('testsByAgent', id, saved);
-  }
-}
-
-export async function removeTestCase(testId: string): Promise<void> {
-  const id = activeAgentId();
-  if (!id) return;
-  const prev = structuredClone(state.testsByAgent[id] ?? []);
-  setState('testsByAgent', id, (cur = []) =>
-    cur.filter((t) => t.id !== testId),
-  );
-  try {
-    const saved = await api.deleteTest(id, testId);
-    if (hasAgent(id)) {
-      setState('testsByAgent', id, saved);
-    }
-  } catch (err) {
-    setState('testsByAgent', id, prev);
-    announce(err instanceof Error ? err.message : 'Unable to delete test case');
-  }
-}
-
-export async function runAgentTests(testIds?: string[]): Promise<void> {
-  const id = activeAgentId();
-  if (!id) return;
-  const list = state.testsByAgent[id] ?? [];
-  const targets = testIds
-    ? list.filter((t) => testIds.includes(t.id))
-    : list.filter(
-        (t) =>
-          t.owner === 'agent' &&
-          (t.status === 'pending' || t.status === 'failed'),
-      );
-  if (targets.length === 0) return;
-
-  await Promise.all(targets.map((tc) => setTestStatus(tc.id, 'running')));
-
-  if (isMockMode()) {
-    window.setTimeout(() => {
-      for (const tc of targets) {
-        const current = state.testsByAgent[id]?.find((t) => t.id === tc.id);
-        if (!current || current.status !== 'running') continue;
-        void setTestStatus(
-          tc.id,
-          'passed',
-          current.command
-            ? `ok (${current.command}) — mock check verified`
-            : 'Verified cleanly in mock preview',
-        );
-      }
-    }, 650);
-    return;
-  }
-
-  const lines = [
-    `Run and verify the following ${targets.length} test case(s) for this Harbor session, then update each via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence):`,
-    '',
-    ...targets.map((tc, i) => {
-      const cmd = tc.command ? ` [cmd: \`${tc.command}\`]` : '';
-      const exp = tc.expected ? ` — Expected: ${tc.expected}` : '';
-      return `${i + 1}. [${tc.id}] ${tc.title}${cmd}${exp}`;
-    }),
-  ];
-  await api.sendFeedback(id, [], lines.join('\n'));
-  announce(`Sent ${targets.length} test(s) to agent`);
-}
-
-export async function generateTestsWithAgent(): Promise<void> {
-  const id = activeAgentId();
-  if (!id) return;
-  if (isMockMode()) {
-    await addTestCase({
-      title: 'Generated: verify auth refresh fallback handles 401 cleanly',
-      owner: 'agent',
-      stage: 'local',
-      command: 'go test -run TestAuthFallback ./internal/auth',
-      expected: 'Expired token triggers single refresh without concurrent retry storm.',
-    });
-    announce('Generated sample test case');
-    return;
-  }
-
-  const prompt = [
-    'Review the current diff, open/resolved issues, and active plan for this session, check mcp__harbor__harbor_list_secrets for available dev/staging credentials and URLs, and publish a concise test checklist via mcp__harbor__harbor_upsert_tests:',
-    '- Put runnable CLI/unit/integration/curl checks AND Playwright/Chrome browser/login flows runnable with available Harbor Secrets (or localhost) under owner="agent" with command or concrete steps + expected.',
-    '- Put checks requiring subjective human visual judgment, external 2FA/email inboxes, or missing credentials under owner="user" with concrete steps + expected.',
-    '- Tag pre-PR checks stage="local" and checks requiring staging/dev deployment stage="post_deploy".',
-    '- Run any safe local agent checks you can now (prefer mcp__harbor__harbor_run_with_secrets for shell/curl, or mcp__harbor__harbor_get_secret for Playwright) and report results via mcp__harbor__harbor_update_test.',
-  ].join('\n');
-  await api.sendFeedback(id, [], prompt);
-  announce('Requested test generation from agent');
-}
-
-export async function sendFailedTestToAgent(
-  tc: TestCase,
-  note: string,
-): Promise<void> {
-  const id = activeAgentId();
-  if (!id) return;
-  const cleanNote = note.trim();
-  await setTestStatus(
-    tc.id,
-    'failed',
-    cleanNote || tc.evidence || 'Marked failed during QA',
-  );
-  if (isMockMode()) {
-    announce(`Marked "${tc.title}" failed`);
-    return;
-  }
-
-  const lines = [
-    `Test case failed: ${tc.title} [${tc.id}]`,
-    cleanNote ? `Observed failure: ${cleanNote}` : '',
-    tc.command ? `Command: \`${tc.command}\`` : '',
-    tc.expected ? `Expected: ${tc.expected}` : '',
-    tc.steps && tc.steps.length > 0
-      ? `Steps:\n${tc.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
-      : '',
-    'Investigate, fix the underlying issue, re-verify, and update the test via mcp__harbor__harbor_update_test.',
-  ].filter(Boolean);
-  await api.sendFeedback(id, [], lines.join('\n\n'));
-  announce('Sent failed test to agent');
-}
-
-export async function delegateTestToAgent(
-  tc: TestCase,
-  providedInput?: string,
-): Promise<void> {
-  const id = activeAgentId();
-  if (!id) return;
-  const extra = providedInput?.trim() ?? '';
-  await setTestStatus(tc.id, 'running');
-
-  if (isMockMode()) {
-    window.setTimeout(() => {
-      const current = state.testsByAgent[id]?.find((t) => t.id === tc.id);
-      if (!current || current.status !== 'running') return;
-      void setTestStatus(
-        tc.id,
-        'passed',
-        extra
-          ? 'Verified by Claude using provided input (mock preview)'
-          : 'Verified cleanly by Claude (mock preview)',
-      );
-    }, 650);
-    return;
-  }
-
-  const lines = [
-    `Run/verify this Harbor QA test case [${tc.id}] (${tc.stage}): ${tc.title}`,
-    tc.steps && tc.steps.length > 0
-      ? `Steps:\n${tc.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
-      : '',
-    tc.expected ? `Expected: ${tc.expected}` : '',
-    tc.command ? `Command: \`${tc.command}\`` : '',
-    extra ? `Provided input / context:\n${extra}` : '',
-    'Check mcp__harbor__harbor_list_secrets for any dev/staging logins, tokens, or URLs needed (prefer harbor_run_with_secrets for CLI/curl, or harbor_get_secret for Playwright/Chrome), and update the test result via mcp__harbor__harbor_update_test (status: "passed" or "failed" with concise evidence).',
-  ].filter(Boolean);
-  await api.sendFeedback(id, [], lines.join('\n\n'));
-  announce('Sent test case to Claude');
-}
-
-export function openPostDeployTests(): void {
-  setSecretsOpen(false);
-  setTestsStageFilter('post_deploy');
-  setReviewTab('tests');
 }
 
 export function openSecrets(): void {
