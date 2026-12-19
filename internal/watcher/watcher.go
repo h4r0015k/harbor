@@ -225,9 +225,10 @@ func (m *Manager) handleEvent(ev fsnotify.Event) {
 		if prev, ok := m.timers[id]; ok {
 			prev.Stop()
 		}
-		m.timers[id] = time.AfterFunc(m.debounce, func() {
+		var timer *time.Timer
+		timer = time.AfterFunc(m.debounce, func() {
 			m.mu.Lock()
-			if m.closed {
+			if m.closed || m.timers[id] != timer {
 				m.mu.Unlock()
 				return
 			}
@@ -237,6 +238,7 @@ func (m *Manager) handleEvent(ev fsnotify.Event) {
 				m.onChange(id)
 			}
 		})
+		m.timers[id] = timer
 	}
 }
 

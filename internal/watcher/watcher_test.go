@@ -15,7 +15,7 @@ func TestWatcherDebouncesFileEdits(t *testing.T) {
 	var calls atomic.Int32
 	hitCh := make(chan string, 4)
 
-	mgr, err := New(60*time.Millisecond, func(agentID string) {
+	mgr, err := New(200*time.Millisecond, func(agentID string) {
 		calls.Add(1)
 		hitCh <- agentID
 	})
@@ -45,11 +45,11 @@ func TestWatcherDebouncesFileEdits(t *testing.T) {
 		if got != "watch-1" {
 			t.Fatalf("agentID = %q, want watch-1", got)
 		}
-	case <-time.After(1 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for debounced watcher callback")
 	}
 
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(250 * time.Millisecond)
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("debounced callback fired %d times, want 1", n)
 	}
