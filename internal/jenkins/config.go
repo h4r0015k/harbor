@@ -12,8 +12,8 @@ import (
 )
 
 type persistedConfig struct {
-	SecretID      string                              `json:"secretId"`
-	ProxySecretID string                              `json:"proxySecretId,omitempty"`
+	SecretID      string                               `json:"secretId"`
+	ProxySecretID string                               `json:"proxySecretId,omitempty"`
 	RepoJobs      map[string][]model.JenkinsJobMapping `json:"repoJobs"`
 }
 

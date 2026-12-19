@@ -149,7 +149,7 @@ on:
 			return []byte(`{"workflows":[{"id":5,"name":"Deploy","path":".github/workflows/deploy.yml","state":"active"}]}`), nil
 		case "repos/acme/api/contents/.github/workflows/deploy.yml":
 			return []byte(wfYAML), nil
-		case "repos/acme/api/actions/runs?per_page=3":
+		case "repos/acme/api/actions/runs?per_page=15":
 			return []byte(`{"workflow_runs":[{"id":501,"name":"Deploy","path":".github/workflows/deploy.yml","head_branch":"main","head_sha":"abc1234999","status":"waiting","html_url":"https://github.com/acme/api/actions/runs/501","created_at":"2026-12-02T06:02:00Z","actor":{"login":"alice"}},{"id":500,"name":"Deploy","path":".github/workflows/deploy.yml","head_branch":"feat/x","head_sha":"def5678999","status":"completed","conclusion":"failure","html_url":"https://github.com/acme/api/actions/runs/500","created_at":"2026-12-02T05:00:00Z","run_started_at":"2026-12-02T05:00:00Z","updated_at":"2026-12-02T05:01:12Z","actor":{"login":"bob"}},{"id":499,"name":"Deploy","path":".github/workflows/deploy.yml","head_branch":"main","head_sha":"1111111999","status":"completed","conclusion":"success","html_url":"https://github.com/acme/api/actions/runs/499","created_at":"2026-12-02T04:00:00Z","actor":{"login":"bob"}},{"id":498,"name":"Deploy","path":".github/workflows/deploy.yml","head_branch":"main","head_sha":"2222222999","status":"completed","conclusion":"success","html_url":"https://github.com/acme/api/actions/runs/498","created_at":"2026-12-02T03:00:00Z","actor":{"login":"bob"}}]}`), nil
 		case "repos/acme/api/actions/runs/501/pending_deployments":
 			if len(stdin) > 0 {
@@ -195,8 +195,8 @@ on:
 	if len(repoData.PendingApprovals) != 1 || repoData.PendingApprovals[0].EnvironmentName != "production" {
 		t.Fatalf("unexpected pendingApprovals: %+v", repoData.PendingApprovals)
 	}
-	if len(repoData.Runs) != 3 || repoData.Runs[1].FailedSummary != "deploy-prod: Run smoke test" || !strings.Contains(repoData.Runs[1].FailedLogSnippet, "Error: build failed") {
-		t.Fatalf("unexpected runs (want capped at 3): %+v", repoData.Runs)
+	if len(repoData.Runs) != 4 || repoData.Runs[1].FailedSummary != "deploy-prod: Run smoke test" || !strings.Contains(repoData.Runs[1].FailedLogSnippet, "Error: build failed") {
+		t.Fatalf("unexpected runs (want 4 from fixture within limit 15): %+v", repoData.Runs)
 	}
 
 	if err := DispatchWorkflow(context.Background(), "acme/api", ".github/workflows/deploy.yml", "feat/x", map[string]string{"environment": "staging"}); err != nil {

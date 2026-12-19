@@ -3,6 +3,7 @@ package jenkins
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -246,8 +247,8 @@ func TestFetchJobDeploymentsDiscoverAndChain(t *testing.T) {
 					{
 						"parameterDefinitions": []map[string]any{
 							{
-								"name": "branch",
-								"type": "StringParameterDefinition",
+								"name":                  "branch",
+								"type":                  "StringParameterDefinition",
 								"defaultParameterValue": map[string]any{"value": "master"},
 							},
 						},
@@ -802,3 +803,56 @@ func TestResolveQueueAPIURLAndSanitizeHTTPURL(t *testing.T) {
 	}
 }
 
+func TestBuildDeployParamsPreservesArtifactWhenExtraEmpty(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/job/deploy-job/api/json") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{
+				"property": [{"parameterDefinitions": [
+					{"name": "UPSTREAM_BUILD", "defaultParameterValue": {"value": ""}},
+					{"name": "UPSTREAM_BUILD_COMMIT", "defaultParameterValue": {"value": ""}},
+					{"name": "BUILD_TIMESTAMP_ARTIFACT", "defaultParameterValue": {"value": ""}},
+					{"name": "branch", "defaultParameterValue": {"value": "main"}},
+					{"name": "ANSIBLE_ROLE", "defaultParameterValue": {"value": ""}}
+				]}],
+				"builds": [{"number": 10, "actions": [{"parameters": [
+					{"name": "ANSIBLE_ROLE", "value": "web-api"}
+				]}]}]
+			}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	c, err := NewClient(Credentials{BaseURL: ts.URL, Username: "u", Token: "t"}, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	params, err := c.BuildDeployParams(context.Background(), "deploy-job", &BuildInfo{
+		Number:       42,
+		SHA:          "abc1234",
+		FullSHA:      "abc1234567890",
+		TimestampUTC: "2026-12-19T00:00:00Z",
+		Ref:          "feat/login",
+	}, "feat/login", map[string]string{
+		"UPSTREAM_BUILD":           "",
+		"UPSTREAM_BUILD_COMMIT":    "stale",
+		"BUILD_TIMESTAMP_ARTIFACT": "",
+		"ANSIBLE_ROLE":             "",
+		"branch":                   "",
+	})
+	if err != nil {
+		t.Fatalf("BuildDeployParams: %v", err)
+	}
+	if params["UPSTREAM_BUILD"] != "42" || params["UPSTREAM_BUILD_COMMIT"] != "abc1234567890" || params["BUILD_TIMESTAMP_ARTIFACT"] != "2026-12-19T00:00:00Z" {
+		t.Fatalf("computed artifact params clobbered: %+v", params)
+	}
+	if params["ANSIBLE_ROLE"] != "web-api" {
+		t.Fatalf("expected preserved ANSIBLE_ROLE=web-api, got %q", params["ANSIBLE_ROLE"])
+	}
+	if params["branch"] != "feat/login" {
+		t.Fatalf("expected branch=feat/login, got %q", params["branch"])
+	}
+}

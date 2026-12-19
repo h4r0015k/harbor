@@ -24,7 +24,7 @@ const (
 	maxFailedRunLookups   = 3
 	maxFailedLogLines     = 40
 	maxFailedLogBytes     = 4096
-	defaultRunsLimit      = 3
+	defaultRunsLimit      = 15
 	defaultDeploysLimit   = 25
 	defaultWorkflowsLimit = 50
 )
@@ -828,18 +828,23 @@ func FetchRepoDeployments(ctx context.Context, req RepoDeploymentsRequest) (mode
 		if created == "" {
 			created = "recent"
 		}
+		var createdUnix int64
+		if ts, parseErr := time.Parse(time.RFC3339, r.CreatedAt); parseErr == nil {
+			createdUnix = ts.UnixMilli()
+		}
 		runs = append(runs, model.DeploymentRun{
-			ID:           r.ID,
-			Name:         r.Name,
-			WorkflowPath: r.Path,
-			Environment:  shaToEnv[sha],
-			Ref:          r.HeadBranch,
-			SHA:          sha,
-			Status:       state,
-			Actor:        actor,
-			CreatedAt:    created,
-			Duration:     dur,
-			URL:          r.HTMLURL,
+			ID:            r.ID,
+			Name:          r.Name,
+			WorkflowPath:  r.Path,
+			Environment:   shaToEnv[sha],
+			Ref:           r.HeadBranch,
+			SHA:           sha,
+			Status:        state,
+			Actor:         actor,
+			CreatedAt:     created,
+			CreatedAtUnix: createdUnix,
+			Duration:      dur,
+			URL:           r.HTMLURL,
 		})
 	}
 
@@ -1049,15 +1054,16 @@ func CreateGitHubDeployment(ctx context.Context, repo, ref, environment, descrip
 		actor = dep.Creator.Login
 	}
 	return model.DeploymentRun{
-		ID:          dep.ID,
-		Name:        fmt.Sprintf("Deploy to %s", env),
-		Environment: env,
-		Ref:         dep.Ref,
-		SHA:         shortSHA(dep.SHA),
-		Status:      model.DeploymentStateQueued,
-		Actor:       actor,
-		CreatedAt:   "just now",
-		URL:         fmt.Sprintf("https://github.com/%s/deployments", strings.TrimSpace(repo)),
+		ID:            dep.ID,
+		Name:          fmt.Sprintf("Deploy to %s", env),
+		Environment:   env,
+		Ref:           dep.Ref,
+		SHA:           shortSHA(dep.SHA),
+		Status:        model.DeploymentStateQueued,
+		Actor:         actor,
+		CreatedAt:     "just now",
+		CreatedAtUnix: time.Now().UnixMilli(),
+		URL:           fmt.Sprintf("https://github.com/%s/deployments", strings.TrimSpace(repo)),
 	}, nil
 }
 

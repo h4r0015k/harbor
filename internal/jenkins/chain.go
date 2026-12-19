@@ -2,6 +2,7 @@ package jenkins
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -31,16 +32,16 @@ type ChainStartRequest struct {
 }
 
 type chainEntry struct {
-	agentID      string
-	repo         string
-	mapping      model.JenkinsJobMapping
-	client       *Client
-	redact       func(string) string
-	cancel       context.CancelFunc
-	run          model.DeploymentRun
-	activeJob    string
-	activeBuild  int64
-	finishedAt   time.Time
+	agentID     string
+	repo        string
+	mapping     model.JenkinsJobMapping
+	client      *Client
+	redact      func(string) string
+	cancel      context.CancelFunc
+	run         model.DeploymentRun
+	activeJob   string
+	activeBuild int64
+	finishedAt  time.Time
 }
 
 // ChainManager orchestrates 2-stage Jenkins builds (artifact build -> downstream deploy).
@@ -85,6 +86,7 @@ func (m *ChainManager) Start(ctx context.Context, req ChainStartRequest) (model.
 	if err != nil {
 		return model.DeploymentRun{}, err
 	}
+	triggeredAtMs := time.Now().UnixMilli()
 	queueURL, err := req.Client.TriggerBuild(ctx, req.Mapping.BuildJobPath, buildParams)
 	if err != nil {
 		return model.DeploymentRun{}, err
@@ -104,6 +106,7 @@ func (m *ChainManager) Start(ctx context.Context, req ChainStartRequest) (model.
 		Ref:             req.Ref,
 		Status:          model.DeploymentStateInProgress,
 		CreatedAt:       "just now",
+		CreatedAtUnix:   triggeredAtMs,
 		URL:             req.Client.JobURL(req.Mapping.BuildJobPath),
 	}
 
@@ -125,8 +128,21 @@ func (m *ChainManager) Start(ctx context.Context, req ChainStartRequest) (model.
 	m.mu.Unlock()
 
 	extraClone := maps.Clone(req.ExtraInputs)
-	go m.runChain(bgCtx, entry, queueURL, extraClone, pollInt, req.OnStateChange)
+	go m.runChain(bgCtx, entry, queueURL, triggeredAtMs, extraClone, pollInt, req.OnStateChange)
 	return initialRun, nil
+}
+
+func isFatalPollErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http 401") ||
+		strings.Contains(msg, "http 403") ||
+		strings.Contains(msg, "http 404") ||
+		strings.Contains(msg, "authentication failed") ||
+		strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "reverse proxy authentication failed")
 }
 
 func (m *ChainManager) waitQueueAndBuild(
@@ -134,19 +150,32 @@ func (m *ChainManager) waitQueueAndBuild(
 	entry *chainEntry,
 	jobPath string,
 	queueURL string,
+	triggeredAtMs int64,
 	pollInt time.Duration,
 	onUpdate func(BuildInfo),
 ) (BuildInfo, bool, error) {
 	var buildNum int64
 	if strings.TrimSpace(queueURL) != "" {
+		consecErrs, fatalErrs := 0, 0
 		for buildNum == 0 {
 			num, _, cancelled, err := entry.client.PollQueueItem(ctx, queueURL)
 			if cancelled {
 				return BuildInfo{}, true, nil
 			}
-			if err == nil && num > 0 {
-				buildNum = num
-				break
+			if err == nil {
+				consecErrs, fatalErrs = 0, 0
+				if num > 0 {
+					buildNum = num
+					break
+				}
+			} else {
+				consecErrs++
+				if isFatalPollErr(err) {
+					fatalErrs++
+				}
+				if fatalErrs >= 3 || consecErrs >= 5 {
+					return BuildInfo{}, false, err
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -158,14 +187,30 @@ func (m *ChainManager) waitQueueAndBuild(
 
 	// Fallback if queue Location was omitted by controller
 	if buildNum == 0 {
-		detail, err := entry.client.fetchJobDetail(ctx, jobPath)
-		if err != nil {
-			return BuildInfo{}, false, err
+		for attempt := 0; attempt < 5; attempt++ {
+			detail, err := entry.client.fetchJobDetail(ctx, jobPath)
+			if err == nil {
+				for _, b := range detail.Builds {
+					if b.Timestamp == 0 || triggeredAtMs == 0 || b.Timestamp >= triggeredAtMs-5000 {
+						buildNum = b.Number
+						break
+					}
+				}
+				if buildNum > 0 {
+					break
+				}
+			} else if isFatalPollErr(err) {
+				return BuildInfo{}, false, err
+			}
+			select {
+			case <-ctx.Done():
+				return BuildInfo{}, false, ctx.Err()
+			case <-time.After(pollInt):
+			}
 		}
-		if len(detail.Builds) == 0 {
-			return BuildInfo{}, false, fmt.Errorf("no build started for %s", jobPath)
+		if buildNum == 0 {
+			return BuildInfo{}, false, fmt.Errorf("no newly started build found for %s", jobPath)
 		}
-		buildNum = detail.Builds[0].Number
 	}
 
 	m.mu.Lock()
@@ -173,12 +218,22 @@ func (m *ChainManager) waitQueueAndBuild(
 	entry.activeBuild = buildNum
 	m.mu.Unlock()
 
+	consecErrs, fatalErrs := 0, 0
 	for {
 		info, err := entry.client.GetBuildInfo(ctx, jobPath, buildNum)
 		if err == nil {
+			consecErrs, fatalErrs = 0, 0
 			onUpdate(info)
 			if !info.Building && info.Result != "" {
 				return info, info.State == model.DeploymentStateCancelled, nil
+			}
+		} else {
+			consecErrs++
+			if isFatalPollErr(err) {
+				fatalErrs++
+			}
+			if fatalErrs >= 3 || consecErrs >= 5 {
+				return BuildInfo{}, false, err
 			}
 		}
 		select {
@@ -209,6 +264,7 @@ func (m *ChainManager) runChain(
 	ctx context.Context,
 	entry *chainEntry,
 	buildQueueURL string,
+	buildTriggeredAtMs int64,
 	extraInputs map[string]string,
 	pollInt time.Duration,
 	onChange func(string),
@@ -216,7 +272,7 @@ func (m *ChainManager) runChain(
 	defer entry.cancel()
 
 	// Stage 1: Wait for upstream artifact build.
-	artInfo, cancelled, err := m.waitQueueAndBuild(ctx, entry, entry.mapping.BuildJobPath, buildQueueURL, pollInt, func(info BuildInfo) {
+	artInfo, cancelled, err := m.waitQueueAndBuild(ctx, entry, entry.mapping.BuildJobPath, buildQueueURL, buildTriggeredAtMs, pollInt, func(info BuildInfo) {
 		upURL := strings.TrimSpace(info.URL)
 		if upURL == "" && info.Number > 0 {
 			upURL = fmt.Sprintf("%s%d/", entry.client.JobURL(entry.mapping.BuildJobPath), info.Number)
@@ -237,7 +293,11 @@ func (m *ChainManager) runChain(
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			m.finishEntry(entry, model.DeploymentStateCancelled, "Auto-chain cancelled", "", onChange)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				m.finishEntry(entry, model.DeploymentStateFailure, "Auto-chain timed out", "", onChange)
+			} else {
+				m.finishEntry(entry, model.DeploymentStateCancelled, "Auto-chain cancelled", "", onChange)
+			}
 		} else {
 			m.finishEntry(entry, model.DeploymentStateFailure, err.Error(), "", onChange)
 		}
@@ -265,6 +325,7 @@ func (m *ChainManager) runChain(
 		m.finishEntry(entry, model.DeploymentStateFailure, err.Error(), "", onChange)
 		return
 	}
+	deployTriggeredAtMs := time.Now().UnixMilli()
 	deployQueueURL, err := entry.client.TriggerBuild(ctx, entry.mapping.JobPath, deployParams)
 	if err != nil {
 		m.finishEntry(entry, model.DeploymentStateFailure, err.Error(), "", onChange)
@@ -287,7 +348,7 @@ func (m *ChainManager) runChain(
 		onChange(entry.agentID)
 	}
 
-	deployInfo, deployCancelled, err := m.waitQueueAndBuild(ctx, entry, entry.mapping.JobPath, deployQueueURL, pollInt, func(info BuildInfo) {
+	deployInfo, deployCancelled, err := m.waitQueueAndBuild(ctx, entry, entry.mapping.JobPath, deployQueueURL, deployTriggeredAtMs, pollInt, func(info BuildInfo) {
 		m.mu.Lock()
 		entry.run.BuildNumber = info.Number
 		if info.URL != "" {
@@ -297,7 +358,11 @@ func (m *ChainManager) runChain(
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			m.finishEntry(entry, model.DeploymentStateCancelled, "Deploy cancelled", "", onChange)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				m.finishEntry(entry, model.DeploymentStateFailure, "Deploy timed out", "", onChange)
+			} else {
+				m.finishEntry(entry, model.DeploymentStateCancelled, "Deploy cancelled", "", onChange)
+			}
 		} else {
 			m.finishEntry(entry, model.DeploymentStateFailure, err.Error(), "", onChange)
 		}
