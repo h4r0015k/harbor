@@ -49,7 +49,14 @@ func wsOriginPatterns() []string {
 
 func applyCORS(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	if origin == "" || !allowedOrigin(origin) {
+	if origin == "" {
+		return false
+	}
+	if !allowedOrigin(origin) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			writeError(w, http.StatusForbidden, "origin not allowed")
+			return true
+		}
 		return false
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)

@@ -186,9 +186,25 @@ func TestVaultRedactAndResolveForMCP(t *testing.T) {
 		t.Fatalf("Create DISABLED_KEY: %v", err)
 	}
 
-	// Longest-first replacement; skips URLs and short strings (<6).
-	redacted := v.Redact("long=1234$AaG00_ext short=1234$AaG00 url=https://api.dev3.example/v1 pin=1234")
-	want := "long=[REDACTED:ADMIN_PASS_LONG] short=[REDACTED:ADMIN_PASS] url=https://api.dev3.example/v1 pin=1234"
+	// Longest-first replacement; skips plain public URLs and short strings (<6), but redacts webhooks and credentialed URLs.
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:      "WEBHOOK_URL",
+		Value:    "https://hooks.slack.com/services/T11111/B22222/SecretTokenXYZ123",
+		Env:      "dev3",
+		AllowMCP: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("Create WEBHOOK_URL: %v", err)
+	}
+	if _, err := v.Create(model.UpsertSecretInput{
+		Key:      "CRED_URL",
+		Value:    "https://user:superpass@db.dev3.example/v1",
+		Env:      "dev3",
+		AllowMCP: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("Create CRED_URL: %v", err)
+	}
+	redacted := v.Redact("long=1234$AaG00_ext short=1234$AaG00 url=https://api.dev3.example/v1 hook=https://hooks.slack.com/services/T11111/B22222/SecretTokenXYZ123 cred=https://user:superpass@db.dev3.example/v1 pin=1234")
+	want := "long=[REDACTED:ADMIN_PASS_LONG] short=[REDACTED:ADMIN_PASS] url=https://api.dev3.example/v1 hook=[REDACTED:WEBHOOK_URL] cred=[REDACTED:CRED_URL] pin=1234"
 	if redacted != want {
 		t.Fatalf("Redact() = %q, want %q", redacted, want)
 	}

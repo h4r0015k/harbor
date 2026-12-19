@@ -1319,6 +1319,21 @@ func TestCORSAndPrivateNetworkAccess(t *testing.T) {
 	if !foundWS {
 		t.Fatalf("expected preview.example.dev in wsOriginPatterns(), got %v", patterns)
 	}
+
+	// 5. Untrusted origin mutating requests (CSRF) must be rejected with 403.
+	reqCSRF, err := http.NewRequest(http.MethodPost, ts.URL+"/api/secrets/lock", nil)
+	if err != nil {
+		t.Fatalf("NewRequest CSRF POST: %v", err)
+	}
+	reqCSRF.Header.Set("Origin", "https://evil.example.com")
+	resCSRF, err := http.DefaultClient.Do(reqCSRF)
+	if err != nil {
+		t.Fatalf("Do CSRF POST: %v", err)
+	}
+	resCSRF.Body.Close()
+	if resCSRF.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for untrusted-origin POST, got %d", resCSRF.StatusCode)
+	}
 }
 
 func TestServerAuthTokenGate(t *testing.T) {

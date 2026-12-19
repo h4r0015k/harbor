@@ -93,6 +93,9 @@ func (s *Server) handleUpdateSecret(w http.ResponseWriter, r *http.Request) {
 		writeSecretError(w, err)
 		return
 	}
+	if s.mcpHandler != nil {
+		s.mcpHandler.RevokeSecretKeyGrants(entry.Key)
+	}
 	s.broadcastSecretsUpdated()
 	writeJSON(w, http.StatusOK, entry)
 }
@@ -104,9 +107,16 @@ func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	var deletedKey string
+	if entry, _, getErr := s.vault.GetByID(id); getErr == nil {
+		deletedKey = entry.Key
+	}
 	if err := s.vault.Delete(id); err != nil {
 		writeSecretError(w, err)
 		return
+	}
+	if s.mcpHandler != nil && deletedKey != "" {
+		s.mcpHandler.RevokeSecretKeyGrants(deletedKey)
 	}
 	s.broadcastSecretsUpdated()
 	w.WriteHeader(http.StatusNoContent)
@@ -164,6 +174,10 @@ func (s *Server) handleLockSecrets(w http.ResponseWriter, r *http.Request) {
 	if err := s.vault.Lock(); err != nil {
 		writeSecretError(w, err)
 		return
+	}
+	s.clearCachedJenkinsClient()
+	if s.mcpHandler != nil {
+		s.mcpHandler.ClearAllSecretSessionState()
 	}
 	s.broadcastSecretsUpdated()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -270,6 +284,10 @@ func (s *Server) handleResolveSecretApproval(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleListSecretAudit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s.vault != nil && s.vault.IsLocked() {
+		writeSecretError(w, secrets.ErrVaultLocked)
+		return
+	}
 	if s.mcpHandler == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"entries": []model.SecretAuditEntry{},

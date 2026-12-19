@@ -46,6 +46,7 @@ var systemCABundlePaths = []string{
 // ProxyRule binds a per-run placeholder token to a real secret value for a single normalized host:port.
 type ProxyRule struct {
 	Key             string
+	Scheme          string
 	AllowedHostPort string
 	Placeholder     string
 	RealValue       string
@@ -72,6 +73,11 @@ type SecretProxy struct {
 	scrubPairs      []scrubPair
 	targetsLoopback bool
 
+	mu          sync.RWMutex
+	closed      bool
+	activeConns map[net.Conn]struct{}
+	wg          sync.WaitGroup
+
 	leafMu    sync.Mutex
 	leafCache map[string]*tls.Certificate
 
@@ -79,23 +85,23 @@ type SecretProxy struct {
 	client    *http.Client
 }
 
-// NormalizeHostPort parses an http:// or https:// URL into lowercase host:port and reports if it is loopback.
-func NormalizeHostPort(rawURL string) (hostPort string, isLoopback bool, ok bool) {
+// NormalizeHostPortScheme parses an http:// or https:// URL into scheme, lowercase host:port, and reports if it is loopback.
+func NormalizeHostPortScheme(rawURL string) (scheme string, hostPort string, isLoopback bool, ok bool) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
-		return "", false, false
+		return "", "", false, false
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return "", false, false
+		return "", "", false, false
 	}
-	scheme := strings.ToLower(u.Scheme)
+	scheme = strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return "", false, false
+		return "", "", false, false
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if host == "" {
-		return "", false, false
+		return "", "", false, false
 	}
 	port := u.Port()
 	if port == "" {
@@ -111,7 +117,13 @@ func NormalizeHostPort(rawURL string) (hostPort string, isLoopback bool, ok bool
 			loopback = true
 		}
 	}
-	return net.JoinHostPort(host, port), loopback, true
+	return scheme, net.JoinHostPort(host, port), loopback, true
+}
+
+// NormalizeHostPort parses an http:// or https:// URL into lowercase host:port and reports if it is loopback.
+func NormalizeHostPort(rawURL string) (hostPort string, isLoopback bool, ok bool) {
+	_, hostPort, isLoopback, ok = NormalizeHostPortScheme(rawURL)
+	return hostPort, isLoopback, ok
 }
 
 func normalizeConnectTarget(target string) string {
@@ -155,7 +167,7 @@ func StartSecretProxy(entries []model.SecretEntry, values map[string]string) (*S
 		if val == "" {
 			continue
 		}
-		hostPort, isLoop, ok := NormalizeHostPort(entry.URL)
+		scheme, hostPort, isLoop, ok := NormalizeHostPortScheme(entry.URL)
 		if !ok {
 			continue
 		}
@@ -170,6 +182,7 @@ func StartSecretProxy(entries []model.SecretEntry, values map[string]string) (*S
 		ph := placeholderPrefix + hex.EncodeToString(rnd[:]) + placeholderSuffix
 		rule := ProxyRule{
 			Key:             entry.Key,
+			Scheme:          scheme,
 			AllowedHostPort: hostPort,
 			Placeholder:     ph,
 			RealValue:       val,
@@ -263,6 +276,7 @@ func StartSecretProxy(entries []model.SecretEntry, values map[string]string) (*S
 		allRules:        allRules,
 		scrubPairs:      buildScrubPairs(allRules),
 		targetsLoopback: targetsLoopback,
+		activeConns:     make(map[net.Conn]struct{}),
 		leafCache:       make(map[string]*tls.Certificate),
 		transport:       tr,
 		client: &http.Client{
@@ -293,15 +307,15 @@ func StartSecretProxy(entries []model.SecretEntry, values map[string]string) (*S
 func (p *SecretProxy) EnvOverrides() map[string]string {
 	proxyURL := fmt.Sprintf("http://harbor:%s@%s", p.proxyToken, p.addr)
 	env := map[string]string{
-		"HTTP_PROXY":         proxyURL,
-		"HTTPS_PROXY":        proxyURL,
-		"http_proxy":         proxyURL,
-		"https_proxy":        proxyURL,
-		"NODE_USE_ENV_PROXY": "1",
+		"HTTP_PROXY":          proxyURL,
+		"HTTPS_PROXY":         proxyURL,
+		"http_proxy":          proxyURL,
+		"https_proxy":         proxyURL,
+		"NODE_USE_ENV_PROXY":  "1",
 		"NODE_EXTRA_CA_CERTS": p.caOnlyPath,
-		"SSL_CERT_FILE":      p.caBundlePath,
-		"REQUESTS_CA_BUNDLE": p.caBundlePath,
-		"CURL_CA_BUNDLE":     p.caBundlePath,
+		"SSL_CERT_FILE":       p.caBundlePath,
+		"REQUESTS_CA_BUNDLE":  p.caBundlePath,
+		"CURL_CA_BUNDLE":      p.caBundlePath,
 	}
 	if !p.targetsLoopback {
 		env["NO_PROXY"] = "localhost,127.0.0.1,::1"
@@ -323,11 +337,64 @@ func (p *SecretProxy) Addr() string {
 	return p.addr
 }
 
+func (p *SecretProxy) trackHijackedConn(conn net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	p.activeConns[conn] = struct{}{}
+	p.wg.Add(1)
+	return true
+}
+
+func (p *SecretProxy) untrackHijackedConn(conn net.Conn) {
+	p.mu.Lock()
+	delete(p.activeConns, conn)
+	p.mu.Unlock()
+	p.wg.Done()
+}
+
+func (p *SecretProxy) rulesForTarget(target, scheme string) []ProxyRule {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed {
+		return nil
+	}
+	raw := p.rulesByHost[target]
+	if len(raw) == 0 {
+		return nil
+	}
+	var filtered []ProxyRule
+	for _, r := range raw {
+		if r.Scheme == "" || strings.EqualFold(r.Scheme, scheme) {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered
+}
+
 // Close shuts down the proxy listener, removes temporary CA files, and wipes rule secrets from memory.
 func (p *SecretProxy) Close() {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	conns := make([]net.Conn, 0, len(p.activeConns))
+	for c := range p.activeConns {
+		conns = append(conns, c)
+	}
+	p.mu.Unlock()
+
+	for _, c := range conns {
+		_ = c.Close()
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if p.server != nil {
@@ -339,12 +406,16 @@ func (p *SecretProxy) Close() {
 	if p.transport != nil {
 		p.transport.CloseIdleConnections()
 	}
+	p.wg.Wait()
+
 	if p.caOnlyPath != "" {
 		_ = os.Remove(p.caOnlyPath)
 	}
 	if p.caBundlePath != "" {
 		_ = os.Remove(p.caBundlePath)
 	}
+
+	p.mu.Lock()
 	for i := range p.allRules {
 		p.allRules[i].RealValue = ""
 	}
@@ -357,6 +428,8 @@ func (p *SecretProxy) Close() {
 			p.rulesByHost[host][i].RealValue = ""
 		}
 	}
+	p.rulesByHost = nil
+	p.mu.Unlock()
 }
 
 func (p *SecretProxy) authenticateProxy(r *http.Request) bool {
@@ -408,18 +481,24 @@ func (p *SecretProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		_ = clientConn.Close()
 		return
 	}
+	if !p.trackHijackedConn(clientConn) {
+		_ = clientConn.Close()
+		return
+	}
 
-	rules := p.rulesByHost[target]
+	rules := p.rulesForTarget(target, "https")
 	if len(rules) == 0 {
 		// Unlisted HTTPS target: raw TCP passthrough (no TLS MITM, no placeholder substitution).
 		upstream, err := net.DialTimeout("tcp", target, 15*time.Second)
 		if err != nil {
+			p.untrackHijackedConn(clientConn)
 			_ = clientConn.Close()
 			return
 		}
 		go p.tunnelRaw(clientConn, clientRW, upstream)
 		return
 	}
+	defer p.untrackHijackedConn(clientConn)
 
 	leafCert, err := p.leafForHostPort(target)
 	if err != nil {
@@ -444,12 +523,20 @@ func (p *SecretProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		if req.URL.Scheme == "" {
-			req.URL.Scheme = "https"
+		if req.URL.Scheme != "" && !strings.EqualFold(req.URL.Scheme, "https") {
+			_ = writeMITMError(tlsConn, http.StatusForbidden, "scheme mismatch for CONNECT tunnel")
+			return
 		}
-		if req.URL.Host == "" {
-			req.URL.Host = target
+		if req.URL.Host != "" && normalizeConnectTarget(req.URL.Host) != target {
+			_ = writeMITMError(tlsConn, http.StatusForbidden, "host mismatch for CONNECT tunnel")
+			return
 		}
+		if req.Host != "" && normalizeConnectTarget(req.Host) != target {
+			_ = writeMITMError(tlsConn, http.StatusForbidden, "Host header mismatch for CONNECT tunnel")
+			return
+		}
+		req.URL.Scheme = "https"
+		req.URL.Host = target
 		if err := p.forwardMITMRequest(tlsConn, req, target, rules); err != nil {
 			return
 		}
@@ -463,6 +550,7 @@ func (p *SecretProxy) tunnelRaw(clientConn net.Conn, clientRW *bufio.ReadWriter,
 	defer func() {
 		_ = clientConn.Close()
 		_ = upstream.Close()
+		p.untrackHijackedConn(clientConn)
 	}()
 	errCh := make(chan error, 2)
 	go func() {
@@ -484,7 +572,7 @@ func (p *SecretProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		r.URL.Host = r.Host
 	}
 	target := normalizeHTTPTarget(r.URL)
-	rules := p.rulesByHost[target]
+	rules := p.rulesForTarget(target, strings.ToLower(r.URL.Scheme))
 
 	outReq, err := p.prepareUpstreamRequest(r, rules)
 	if err != nil {
@@ -534,8 +622,10 @@ func (p *SecretProxy) forwardMITMRequest(tlsConn net.Conn, r *http.Request, targ
 	if err != nil {
 		return writeMITMError(tlsConn, http.StatusBadRequest, err.Error())
 	}
-	if outReq.URL.Host == "" {
-		outReq.URL.Host = target
+	outReq.URL.Scheme = "https"
+	outReq.URL.Host = target
+	if outReq.Host == "" {
+		outReq.Host = target
 	}
 
 	resp, err := p.client.Do(outReq)
@@ -728,15 +818,22 @@ func buildScrubPairs(rules []ProxyRule) []scrubPair {
 }
 
 func (p *SecretProxy) scrubText(text string) string {
-	if text == "" || len(p.scrubPairs) == 0 {
+	if text == "" {
+		return text
+	}
+	p.mu.RLock()
+	pairs := p.scrubPairs
+	if len(pairs) == 0 {
+		p.mu.RUnlock()
 		return text
 	}
 	out := text
-	for _, item := range p.scrubPairs {
+	for _, item := range pairs {
 		if item.val != "" && strings.Contains(out, item.val) {
 			out = strings.ReplaceAll(out, item.val, "[REDACTED:"+item.key+"]")
 		}
 	}
+	p.mu.RUnlock()
 	return out
 }
 

@@ -77,7 +77,7 @@ func isLoopbackAddr(addr string) bool {
 	}
 	host = strings.TrimPrefix(host, "[")
 	host = strings.TrimSuffix(host, "]")
-	return host == "" || host == "127.0.0.1" || host == "localhost" || host == "::1"
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 func randomHexToken(numBytes int) string {

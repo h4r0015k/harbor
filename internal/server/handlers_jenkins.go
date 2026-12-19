@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"harbor/internal/jenkins"
 	"harbor/internal/model"
+	"harbor/internal/secrets"
 )
 
 func jenkinsClientFingerprint(entry model.SecretEntry, token, proxyUser, proxyPass string, httpClient *http.Client) string {
@@ -43,6 +45,9 @@ func (s *Server) jenkinsClientForSecrets(secretID, proxySecretID string) (*jenki
 	}
 	entry, token, err := s.vault.GetByID(sid)
 	if err != nil {
+		if errors.Is(err, secrets.ErrVaultLocked) {
+			return nil, model.SecretEntry{}, fmt.Errorf("Harbor Secrets vault is locked — unlock Secrets first")
+		}
 		return nil, model.SecretEntry{}, fmt.Errorf("jenkins Vault secret not found")
 	}
 
@@ -50,6 +55,9 @@ func (s *Server) jenkinsClientForSecrets(secretID, proxySecretID string) (*jenki
 	if pid := strings.TrimSpace(proxySecretID); pid != "" {
 		proxyEntry, proxyVal, pErr := s.vault.GetByID(pid)
 		if pErr != nil {
+			if errors.Is(pErr, secrets.ErrVaultLocked) {
+				return nil, entry, fmt.Errorf("Harbor Secrets vault is locked — unlock Secrets first")
+			}
 			return nil, entry, fmt.Errorf("reverse proxy Vault secret not found")
 		}
 		proxyUser = proxyEntry.Username
@@ -126,8 +134,8 @@ func (s *Server) handleGetJenkinsConfig(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleSaveJenkinsConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var in struct {
-		SecretID      string                              `json:"secretId"`
-		ProxySecretID string                              `json:"proxySecretId,omitempty"`
+		SecretID      string                               `json:"secretId"`
+		ProxySecretID string                               `json:"proxySecretId,omitempty"`
 		RepoJobs      map[string][]model.JenkinsJobMapping `json:"repoJobs"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {

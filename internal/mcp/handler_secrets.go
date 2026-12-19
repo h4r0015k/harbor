@@ -154,6 +154,90 @@ func (h *Handler) ListPendingApprovals() []model.SecretApprovalRequest {
 	return out
 }
 
+func secretGrantKey(tool, key string) string {
+	return tool + ":" + key
+}
+
+// ClearAllSecretSessionState revokes all per-session MCP grants and denies any queued approval prompts.
+func (h *Handler) ClearAllSecretSessionState() {
+	h.approvalMu.Lock()
+	h.sessionGrants = make(map[string]map[string]bool)
+	pending := make([]*pendingApproval, 0, len(h.pendingApprovals))
+	for id, pa := range h.pendingApprovals {
+		pending = append(pending, pa)
+		delete(h.pendingApprovals, id)
+	}
+	h.approvalMu.Unlock()
+
+	for _, pa := range pending {
+		select {
+		case pa.ch <- ApprovalDeny:
+		default:
+		}
+		if h.broker != nil {
+			h.broker.Publish(events.Event{
+				Type:    "secret.approval.resolved",
+				AgentID: pa.req.AgentID,
+				Payload: map[string]any{
+					"id":       pa.req.ID,
+					"decision": ApprovalDeny,
+				},
+			})
+		}
+	}
+}
+
+// ClearAgentSecretGrants revokes session grants and denies queued approvals for a single agent.
+func (h *Handler) ClearAgentSecretGrants(agentID string) {
+	h.approvalMu.Lock()
+	delete(h.sessionGrants, agentID)
+	var pending []*pendingApproval
+	for id, pa := range h.pendingApprovals {
+		if pa.req.AgentID == agentID {
+			pending = append(pending, pa)
+			delete(h.pendingApprovals, id)
+		}
+	}
+	h.approvalMu.Unlock()
+
+	for _, pa := range pending {
+		select {
+		case pa.ch <- ApprovalDeny:
+		default:
+		}
+		if h.broker != nil {
+			h.broker.Publish(events.Event{
+				Type:    "secret.approval.resolved",
+				AgentID: pa.req.AgentID,
+				Payload: map[string]any{
+					"id":       pa.req.ID,
+					"decision": ApprovalDeny,
+				},
+			})
+		}
+	}
+}
+
+// RevokeSecretKeyGrants clears cached session grants for a secret key after value/policy rotation or deletion.
+func (h *Handler) RevokeSecretKeyGrants(key string) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	suffix := ":" + key
+	h.approvalMu.Lock()
+	for agentID, grants := range h.sessionGrants {
+		for gk := range grants {
+			if strings.HasSuffix(gk, suffix) {
+				delete(grants, gk)
+			}
+		}
+		if len(grants) == 0 {
+			delete(h.sessionGrants, agentID)
+		}
+	}
+	h.approvalMu.Unlock()
+}
+
 // ResolveApproval delivers a user's allow/deny decision to a waiting MCP secret call.
 func (h *Handler) ResolveApproval(id, decision string) (model.SecretApprovalRequest, bool) {
 	switch decision {
@@ -162,10 +246,36 @@ func (h *Handler) ResolveApproval(id, decision string) (model.SecretApprovalRequ
 		return model.SecretApprovalRequest{}, false
 	}
 
+	var siblingResolved []*pendingApproval
 	h.approvalMu.Lock()
 	pa, ok := h.pendingApprovals[id]
 	if ok {
 		delete(h.pendingApprovals, id)
+		if decision == ApprovalAllowSession {
+			if h.sessionGrants[pa.req.AgentID] == nil {
+				h.sessionGrants[pa.req.AgentID] = make(map[string]bool)
+			}
+			for _, k := range pa.req.SecretKeys {
+				h.sessionGrants[pa.req.AgentID][secretGrantKey(pa.req.Tool, k)] = true
+			}
+			grants := h.sessionGrants[pa.req.AgentID]
+			for sibID, sib := range h.pendingApprovals {
+				if sib.req.AgentID != pa.req.AgentID || sib.req.Tool != pa.req.Tool {
+					continue
+				}
+				allGranted := true
+				for _, sk := range sib.req.SecretKeys {
+					if !grants[secretGrantKey(sib.req.Tool, sk)] {
+						allGranted = false
+						break
+					}
+				}
+				if allGranted {
+					siblingResolved = append(siblingResolved, sib)
+					delete(h.pendingApprovals, sibID)
+				}
+			}
+		}
 	}
 	h.approvalMu.Unlock()
 
@@ -187,6 +297,22 @@ func (h *Handler) ResolveApproval(id, decision string) (model.SecretApprovalRequ
 				"decision": decision,
 			},
 		})
+	}
+	for _, sib := range siblingResolved {
+		select {
+		case sib.ch <- ApprovalAllowSession:
+		default:
+		}
+		if h.broker != nil {
+			h.broker.Publish(events.Event{
+				Type:    "secret.approval.resolved",
+				AgentID: sib.req.AgentID,
+				Payload: map[string]any{
+					"id":       sib.req.ID,
+					"decision": ApprovalAllowSession,
+				},
+			})
+		}
 	}
 	return pa.req, true
 }
@@ -229,7 +355,7 @@ func (h *Handler) requestSecretApproval(ctx context.Context, agent model.Agent, 
 	grants := h.sessionGrants[agent.ID]
 	var ungranted []string
 	for _, k := range needs {
-		if !grants[k] {
+		if !grants[secretGrantKey(tool, k)] {
 			ungranted = append(ungranted, k)
 		}
 	}
@@ -279,7 +405,7 @@ func (h *Handler) requestSecretApproval(ctx context.Context, agent model.Agent, 
 				h.sessionGrants[agent.ID] = make(map[string]bool)
 			}
 			for _, k := range ungranted {
-				h.sessionGrants[agent.ID][k] = true
+				h.sessionGrants[agent.ID][secretGrantKey(tool, k)] = true
 			}
 			h.approvalMu.Unlock()
 			return "", true
@@ -439,8 +565,7 @@ func scrubInjectedOutput(text string, vault *secrets.Vault, envVars map[string]s
 		if len(val) < 4 {
 			continue
 		}
-		lower := strings.ToLower(val)
-		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		if secrets.IsPlainPublicURL(val) {
 			continue
 		}
 		pairs = append(pairs, pair{key: entry.Key, val: val})
@@ -587,6 +712,9 @@ func (h *Handler) toolRunWithSecrets(ctx context.Context, agent model.Agent, raw
 	envList := make([]string, 0, len(rawEnv)+len(childEnvVars))
 	for _, kv := range rawEnv {
 		if key, _, ok := strings.Cut(kv, "="); ok {
+			if key == "HARBOR_VAULT_KEY" || key == "HARBOR_TOKEN" {
+				continue
+			}
 			if _, override := childEnvVars[key]; override {
 				continue
 			}
