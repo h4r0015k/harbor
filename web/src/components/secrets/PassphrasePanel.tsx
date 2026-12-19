@@ -1,4 +1,4 @@
-import { createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import {
   removeSecretsVaultPassphrase,
   secretsPassphraseProtected,
@@ -17,6 +17,14 @@ export function PassphrasePanel(props: PassphrasePanelProps) {
   const [confirmPass, setConfirmPass] = createSignal('');
   const [passBusy, setPassBusy] = createSignal(false);
   const [passError, setPassError] = createSignal<string | null>(null);
+
+  createEffect(() => {
+    if (!secretsPassphraseProtected()) {
+      setPassMode('set');
+      setCurPass('');
+      setPassError(null);
+    }
+  });
 
   const handlePassphraseSubmit = async (e: SubmitEvent) => {
     e.preventDefault();

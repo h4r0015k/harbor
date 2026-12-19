@@ -11,6 +11,7 @@ import {
   openSecrets,
   restoreAgent,
   secrets,
+  secretsLocked,
   secretsOpen,
   setDraggingAgentId,
   setShortcutsModalOpen,
@@ -262,9 +263,18 @@ export function AgentSidebar() {
               />
               <span class="truncate">Secrets</span>
             </span>
-            <span class="font-mono-code text-[10px] text-fg-subtle tabular-nums">
-              {secrets().length}
-            </span>
+            <Show
+              when={!secretsLocked()}
+              fallback={
+                <span class="rounded border border-warn-border bg-warn-bg px-1 py-0.5 text-[9px] font-medium text-warn">
+                  Locked
+                </span>
+              }
+            >
+              <span class="font-mono-code text-[10px] text-fg-subtle tabular-nums">
+                {secrets().length}
+              </span>
+            </Show>
           </button>
 
           <button

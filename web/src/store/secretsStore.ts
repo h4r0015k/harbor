@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import type {
   SecretAccessNotice,
   SecretApprovalRequest,
@@ -218,14 +218,35 @@ export async function toggleSecretProxy(id: string): Promise<void> {
   setSecrets((prev) => prev.map((s) => (s.id === id ? updated : s)));
 }
 
+export function resetSecretsTransientState(): void {
+  for (const timer of secretAccessTimers.values()) {
+    window.clearTimeout(timer);
+  }
+  secretAccessTimers.clear();
+  setSecretAccessToasts([]);
+  setPendingSecretApprovals([]);
+  setSecretAudit([]);
+  setSecretsError(null);
+}
+
 export async function resolveSecretApproval(
   id: string,
   decision: 'allow_once' | 'allow_session' | 'deny',
 ): Promise<void> {
   try {
     await api.resolveSecretApproval(id, decision);
-  } finally {
     setPendingSecretApprovals((prev) => prev.filter((p) => p.id !== id));
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+      setPendingSecretApprovals((prev) => prev.filter((p) => p.id !== id));
+      return;
+    }
+    announce(
+      err instanceof Error
+        ? `Secret approval failed: ${err.message}`
+        : 'Failed to submit secret approval',
+    );
+    throw err;
   }
 }
 

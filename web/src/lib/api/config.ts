@@ -102,9 +102,11 @@ export { isMockMode, setMockMode, daemonBaseUrl };
 
 export class ApiError extends Error {
   code?: string;
-  constructor(message: string, code?: string) {
+  status?: number;
+  constructor(message: string, code?: string, status?: number) {
     super(message);
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -134,7 +136,7 @@ export async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T
         // Keep raw error text
       }
     }
-    throw new ApiError(msg, code);
+    throw new ApiError(msg, code, res.status);
   }
   if (res.status === 204) {
     return undefined as T;

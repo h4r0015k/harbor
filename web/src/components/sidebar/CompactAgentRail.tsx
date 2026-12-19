@@ -12,6 +12,7 @@ import {
   openAgentInSplit,
   openNewAgentModal,
   openSecrets,
+  secretsLocked,
   secretsOpen,
   selectAgent,
   setDraggingAgentId,
@@ -233,7 +234,7 @@ export function CompactAgentRail(props: CompactAgentRailProps) {
           type="button"
           aria-label="Secrets vault"
           aria-current={secretsOpen() ? 'page' : undefined}
-          title="Secrets vault"
+          title={secretsLocked() ? 'Secrets vault (locked)' : 'Secrets vault'}
           onClick={() => (secretsOpen() ? closeSecrets() : openSecrets())}
           class={`relative flex h-7 w-7 items-center justify-center rounded border transition cursor-pointer ${
             secretsOpen()
@@ -243,6 +244,9 @@ export function CompactAgentRail(props: CompactAgentRailProps) {
         >
           <Show when={secretsOpen()}>
             <span class="absolute -left-[12px] inset-y-1 w-[2px] rounded-r bg-accent" />
+          </Show>
+          <Show when={secretsLocked()}>
+            <span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-warn" />
           </Show>
           <IconKey class="h-3.5 w-3.5" />
         </button>

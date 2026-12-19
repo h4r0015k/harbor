@@ -63,7 +63,7 @@ export function SecretForm(props: SecretFormProps) {
       setFormError('Password / value is required when creating a secret.');
       return;
     }
-    const wantProxy = formAllowMcp() && formProxyOnly();
+    const wantProxy = formProxyOnly();
 
     setSaving(true);
     setFormError(null);

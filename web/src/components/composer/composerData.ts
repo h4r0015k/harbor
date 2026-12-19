@@ -148,5 +148,8 @@ export function formatFailedTestsContext(tests: TestCase[]): string {
 
 export function formatSecretRefSnippet(sec: SecretEntry): string {
   const meta = [sec.env, sec.url, sec.username].filter(Boolean).join(' · ');
+  if (sec.proxyOnly) {
+    return `Use Harbor Vault secret ${sec.key}${meta ? ` (${meta})` : ''} via harbor_run_with_secrets (proxy/script-only — raw value is redacted)`;
+  }
   return `Use Harbor Vault secret ${sec.key}${meta ? ` (${meta})` : ''} (prefer harbor_run_with_secrets for shell/curl, or harbor_get_secret for browser/non-shell)`;
 }
