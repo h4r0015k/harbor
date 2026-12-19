@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -311,5 +312,51 @@ func TestWorkspaceBashDeltaContainerAndNewWorktree(t *testing.T) {
 	}
 	if len(touches[wtDir]) != 1 || touches[wtDir][0] != "README.md" {
 		t.Fatalf("expected worktree touches [README.md], got %v", touches[wtDir])
+	}
+}
+
+func TestCollectSingleFileDiffSecurityAndStagedDiscard(t *testing.T) {
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "repo")
+	initGitRepo(t, repo)
+
+	secretPath := filepath.Join(parent, "outside.txt")
+	if err := os.WriteFile(secretPath, []byte("top-secret\n"), 0o644); err != nil {
+		t.Fatalf("write outside.txt: %v", err)
+	}
+	cleanFile := filepath.Join(repo, "clean.txt")
+	if err := os.WriteFile(cleanFile, []byte("clean\n"), 0o644); err != nil {
+		t.Fatalf("write clean.txt: %v", err)
+	}
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-m", "init")
+
+	agent := model.Agent{
+		ID:      "ag-sec",
+		Cwd:     repo,
+		Targets: []model.WorkspaceTarget{{ID: "t1", Name: "repo", Path: repo}},
+	}
+
+	if _, ok := CollectSingleFileDiff(context.Background(), agent, "t1", "../outside.txt", model.DiffModeWorking); ok {
+		t.Fatalf("expected CollectSingleFileDiff to reject path traversal")
+	}
+	if _, ok := CollectSingleFileDiff(context.Background(), agent, "t1", "clean.txt", model.DiffModeWorking); ok {
+		t.Fatalf("expected clean tracked file with no diff to return ok=false")
+	}
+
+	stagedNew := filepath.Join(repo, "staged_new.go")
+	if err := os.WriteFile(stagedNew, []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write staged_new.go: %v", err)
+	}
+	runGit(t, repo, "add", "staged_new.go")
+
+	if err := DiscardFileChange(context.Background(), repo, "staged_new.go"); err != nil {
+		t.Fatalf("DiscardFileChange staged_new.go: %v", err)
+	}
+	if _, err := os.Stat(stagedNew); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected staged_new.go removed after discard, stat err=%v", err)
+	}
+	if status, err := execGit(context.Background(), repo, "status", "--porcelain"); err != nil || strings.TrimSpace(status) != "" {
+		t.Fatalf("expected clean repo after discarding staged new file, got %q (err=%v)", status, err)
 	}
 }
