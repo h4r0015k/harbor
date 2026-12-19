@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"harbor/internal/events"
 	"harbor/internal/model"
@@ -49,7 +50,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	agent, err := s.store.UpdateAgent(id, in)
+	agent, reparented, err := s.store.UpdateAgentWithChildren(id, in)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -60,24 +61,40 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		AgentID: agent.ID,
 		Payload: agent,
 	})
+	for _, child := range reparented {
+		s.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: child.ID,
+			Payload: child,
+		})
+	}
 	writeJSON(w, http.StatusOK, agent)
 }
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if err := s.store.DeleteAgent(id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if s.watcher != nil {
 		s.watcher.RemoveAgent(id)
 	}
 	s.term.CleanupAgent(id)
-	if err := s.store.DeleteAgent(id); err != nil {
-		writeStoreError(w, err)
-		return
+	if s.mcpHandler != nil {
+		s.mcpHandler.ClearAgentSecretGrants(id)
 	}
 	s.invalidateDeployCache(id)
 	s.invalidatePRCache(id)
 	cleanupAgentAttachments(id)
 	s.bashMu.Lock()
 	delete(s.bashSnaps, id)
+	prefix := id + ":"
+	for k := range s.bashSnaps {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.bashSnaps, k)
+		}
+	}
 	s.bashMu.Unlock()
 
 	s.broker.Publish(events.Event{
@@ -88,12 +105,6 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setAgentArchived(w http.ResponseWriter, id string, archived bool) {
-	if archived {
-		if s.watcher != nil {
-			s.watcher.RemoveAgent(id)
-		}
-		s.term.CleanupAgent(id)
-	}
 	status := model.AgentStatusIdle
 	detail := "Restored"
 	if archived {
@@ -108,7 +119,15 @@ func (s *Server) setAgentArchived(w http.ResponseWriter, id string, archived boo
 		writeStoreError(w, err)
 		return
 	}
-	if !archived {
+	if archived {
+		if s.watcher != nil {
+			s.watcher.RemoveAgent(id)
+		}
+		s.term.CleanupAgent(id)
+		if s.mcpHandler != nil {
+			s.mcpHandler.ClearAgentSecretGrants(id)
+		}
+	} else {
 		if s.watcher != nil {
 			s.watcher.SyncAgent(agent)
 		}

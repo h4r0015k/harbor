@@ -191,8 +191,10 @@ func (s *Session) wasIntentionalClose() bool {
 type Manager struct {
 	mu                sync.Mutex
 	opts              Options
+	closed            bool
 	sessions          map[string]*Session
 	starting          map[string]chan struct{}
+	cancelled         map[string]uint64
 	initialPromptSent map[string]bool
 }
 
@@ -204,6 +206,7 @@ func NewManager(opts Options) *Manager {
 		opts:              opts,
 		sessions:          make(map[string]*Session),
 		starting:          make(map[string]chan struct{}),
+		cancelled:         make(map[string]uint64),
 		initialPromptSent: make(map[string]bool),
 	}
 }
@@ -211,6 +214,10 @@ func NewManager(opts Options) *Manager {
 func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 	m.mu.Lock()
 	for {
+		if m.closed {
+			m.mu.Unlock()
+			return nil, ErrSessionNotRunning
+		}
 		if existing, ok := m.sessions[agent.ID]; ok {
 			existing.mu.Lock()
 			isClosed := existing.closed
@@ -232,6 +239,7 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 
 	gate := make(chan struct{})
 	m.starting[agent.ID] = gate
+	cancelSeq := m.cancelled[agent.ID]
 	includeInitialPrompt := !m.initialPromptSent[agent.ID]
 	m.mu.Unlock()
 
@@ -257,8 +265,17 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 	args := buildCommandArgs(cmdName, m.opts.HarborURL, agent, includeInitialPrompt)
 	cmd := exec.Command(cmdName, args...)
 	cmd.Dir = cwd
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, kv := range os.Environ() {
+		if key, _, ok := strings.Cut(kv, "="); ok {
+			if key == "HARBOR_VAULT_KEY" || key == "HARBOR_TOKEN" {
+				continue
+			}
+		}
+		env = append(env, kv)
+	}
 	cmd.Env = append(
-		os.Environ(),
+		env,
 		"TERM=xterm-256color",
 		"COLORTERM=truecolor",
 		"HARBOR_AGENT_ID="+agent.ID,
@@ -282,13 +299,21 @@ func (m *Manager) Ensure(agent model.Agent) (*Session, error) {
 	}
 
 	m.mu.Lock()
-	m.sessions[agent.ID] = sess
-	if includeInitialPrompt {
-		m.initialPromptSent[agent.ID] = true
+	aborted := m.closed || m.cancelled[agent.ID] != cancelSeq
+	if !aborted {
+		m.sessions[agent.ID] = sess
+		if includeInitialPrompt {
+			m.initialPromptSent[agent.ID] = true
+		}
 	}
 	delete(m.starting, agent.ID)
 	close(gate)
 	m.mu.Unlock()
+
+	if aborted {
+		sess.Close()
+		return nil, ErrSessionNotRunning
+	}
 
 	go m.readLoop(sess, ptmx)
 	return sess, nil
@@ -344,12 +369,11 @@ func (m *Manager) writePromptPaste(agentID, prompt string) (*Session, error) {
 
 	m.mu.Lock()
 	sess := m.sessions[agentID]
-	defaultClaude := filepath.Base(m.opts.Command) == "claude"
 	m.mu.Unlock()
 	if sess == nil {
 		return nil, ErrSessionNotRunning
 	}
-	isClaude := sess.isClaude || defaultClaude
+	isClaude := sess.isClaude
 
 	payload := []byte(body)
 	if isClaude {
@@ -403,6 +427,8 @@ func (m *Manager) CleanupAgent(agentID string) {
 
 func (m *Manager) CloseSession(agentID string) {
 	m.mu.Lock()
+	m.cancelled[agentID]++
+	waitCh := m.starting[agentID]
 	sess := m.sessions[agentID]
 	if sess != nil {
 		delete(m.sessions, agentID)
@@ -411,16 +437,37 @@ func (m *Manager) CloseSession(agentID string) {
 	if sess != nil {
 		sess.Close()
 	}
+	if waitCh != nil {
+		<-waitCh
+		m.mu.Lock()
+		late := m.sessions[agentID]
+		if late != nil {
+			delete(m.sessions, agentID)
+		}
+		m.mu.Unlock()
+		if late != nil {
+			late.Close()
+		}
+	}
 }
 
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
+	m.closed = true
 	list := make([]*Session, 0, len(m.sessions))
 	for id, sess := range m.sessions {
 		list = append(list, sess)
 		delete(m.sessions, id)
 	}
+	waits := make([]chan struct{}, 0, len(m.starting))
+	for _, ch := range m.starting {
+		waits = append(waits, ch)
+	}
 	m.mu.Unlock()
+
+	for _, ch := range waits {
+		<-ch
+	}
 
 	var wg sync.WaitGroup
 	for _, sess := range list {

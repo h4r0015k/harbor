@@ -826,6 +826,7 @@ type UpdateAgentInput struct {
 	Status          *AgentStatus `json:"status,omitempty"`
 	StatusDetail    *string      `json:"statusDetail,omitempty"`
 	ClaudeSessionID *string      `json:"claudeSessionId,omitempty"`
+	InitialPrompt   *string      `json:"initialPrompt,omitempty"`
 }
 
 type FeedbackItem struct {
@@ -984,6 +985,7 @@ type DeploymentRun struct {
 	Status              DeploymentState `json:"status"`
 	Actor               string          `json:"actor"`
 	CreatedAt           string          `json:"createdAt"`
+	CreatedAtUnix       int64           `json:"createdAtUnix,omitempty"`
 	Duration            string          `json:"duration,omitempty"`
 	URL                 string          `json:"url"`
 	FailedSummary       string          `json:"failedSummary,omitempty"`

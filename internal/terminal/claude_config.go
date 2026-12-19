@@ -131,7 +131,8 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 				{Matcher: "Bash", Hooks: entry},
 			},
 			"PostToolUse": {
-				{Matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|ExitPlanMode", Hooks: entry},
+				{Matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash", Hooks: entry},
+				{Matcher: "ExitPlanMode", Hooks: contextEntry},
 			},
 			"UserPromptSubmit": {
 				{Hooks: contextEntry},

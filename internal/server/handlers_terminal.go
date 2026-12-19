@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/coder/websocket"
 
@@ -28,6 +29,10 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	agent, ok := s.store.GetAgent(id)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if agent.Archived {
+		writeError(w, http.StatusConflict, "agent is archived")
 		return
 	}
 
@@ -51,8 +56,30 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 			notice = fmt.Sprintf("\r\n\x1b[31m✖ Failed to start command: %v\x1b[0m\r\n", err)
 		}
 		_ = conn.Write(r.Context(), websocket.MessageBinary, []byte(notice))
-		_ = conn.Close(websocket.StatusNormalClosure, "session unavailable")
+		_ = conn.Close(websocket.StatusCode(4001), "session unavailable")
 		return
+	}
+
+	if agent.InitialPrompt != "" || agent.Status == model.AgentStatusExited {
+		var upd model.UpdateAgentInput
+		if agent.InitialPrompt != "" {
+			empty := ""
+			upd.InitialPrompt = &empty
+		}
+		wasExited := agent.Status == model.AgentStatusExited
+		if wasExited {
+			idle := model.AgentStatusIdle
+			detail := "Connected"
+			upd.Status = &idle
+			upd.StatusDetail = &detail
+		}
+		if updated, uErr := s.store.UpdateAgent(id, upd); uErr == nil && wasExited {
+			s.broker.Publish(events.Event{
+				Type:    "agent.updated",
+				AgentID: id,
+				Payload: updated,
+			})
+		}
 	}
 
 	snapshot, ch, unsubscribe := sess.Subscribe()
@@ -67,6 +94,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
+	var exitedNormally atomic.Bool
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -78,6 +106,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				return
 			case chunk, open := <-ch:
 				if !open {
+					exitedNormally.Store(true)
 					return
 				}
 				if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
@@ -120,6 +149,9 @@ readLoop:
 
 	cancel()
 	wg.Wait()
+	if exitedNormally.Load() {
+		_ = conn.Close(websocket.StatusNormalClosure, "session exited")
+	}
 }
 
 func buildSessionHandoffPrompt(agent model.Agent, plan *model.AgentPlan, issues []model.ReviewIssue) string {
@@ -192,13 +224,20 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 	handoff := r.URL.Query().Get("handoff") == "1" || strings.EqualFold(r.URL.Query().Get("handoff"), "true")
 	fresh := handoff || r.URL.Query().Get("fresh") == "1" || strings.EqualFold(r.URL.Query().Get("fresh"), "true")
 	if fresh {
+		if s.mcpHandler != nil {
+			s.mcpHandler.ClearAgentSecretGrants(id)
+		}
 		empty := ""
 		zero := 0
-		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
+		upd := model.UpdateAgentInput{
 			ClaudeSessionID: &empty,
 			ContextPercent:  &zero,
 			ContextTokens:   &zero,
-		}); err == nil {
+		}
+		if !handoff {
+			upd.InitialPrompt = &empty
+		}
+		if updated, err := s.store.UpdateAgent(id, upd); err == nil {
 			agent = updated
 		}
 	}

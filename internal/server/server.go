@@ -32,16 +32,16 @@ type bashSnapEntry struct {
 }
 
 type Server struct {
-	store       *store.Store
-	vault       *secrets.Vault
-	broker      *events.Broker
-	term        *terminal.Manager
-	watcher     *watcher.Manager
-	mcpHandler  *mcp.Handler
-	bashMu      sync.Mutex
-	bashSnaps   map[string]bashSnapEntry
-	deployMu    sync.Mutex
-	deployCache map[string]deployCacheEntry
+	store             *store.Store
+	vault             *secrets.Vault
+	broker            *events.Broker
+	term              *terminal.Manager
+	watcher           *watcher.Manager
+	mcpHandler        *mcp.Handler
+	bashMu            sync.Mutex
+	bashSnaps         map[string]bashSnapEntry
+	deployMu          sync.Mutex
+	deployCache       map[string]deployCacheEntry
 	prMu              sync.Mutex
 	prCache           map[string]prCacheEntry
 	deployAPI         deployClient
@@ -52,8 +52,8 @@ type Server struct {
 	jenkinsClientKey  string
 	jenkinsClient     *jenkins.Client
 	uiFS              fs.FS
-	authToken   string
-	mux         *http.ServeMux
+	authToken         string
+	mux               *http.ServeMux
 }
 
 func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *watcher.Manager) *Server {

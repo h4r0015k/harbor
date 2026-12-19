@@ -488,7 +488,24 @@ func bashCommandMentionsRepo(cmd, cleanRoot string) bool {
 		return true
 	}
 	base := filepath.Base(cleanRoot)
-	return base != "" && base != "." && base != string(filepath.Separator) && strings.Contains(cmd, base)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return false
+	}
+	for _, tok := range strings.Fields(cmd) {
+		cleaned := strings.Trim(tok, `"'()[]{}<>;,&|`)
+		if cleaned == "" || strings.HasPrefix(cleaned, "http://") || strings.HasPrefix(cleaned, "https://") {
+			continue
+		}
+		if cleaned == base ||
+			strings.HasPrefix(cleaned, base+"/") ||
+			strings.HasPrefix(cleaned, "./"+base+"/") ||
+			cleaned == "./"+base ||
+			strings.HasSuffix(cleaned, "/"+base) ||
+			strings.Contains(cleaned, "/"+base+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {

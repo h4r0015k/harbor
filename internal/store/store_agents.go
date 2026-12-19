@@ -129,7 +129,13 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 		if pIdx == -1 {
 			return model.Agent{}, fmt.Errorf("%w: parent session %q not found", ErrInvalidInput, agent.ParentID)
 		}
+		if s.snap.Agents[pIdx].Archived {
+			return model.Agent{}, fmt.Errorf("%w: parent session %q is archived", ErrInvalidInput, agent.ParentID)
+		}
 		if grandParent := strings.TrimSpace(s.snap.Agents[pIdx].ParentID); grandParent != "" {
+			if gpIdx := s.agentIndexLocked(grandParent); gpIdx != -1 && s.snap.Agents[gpIdx].Archived {
+				return model.Agent{}, fmt.Errorf("%w: parent session %q is archived", ErrInvalidInput, grandParent)
+			}
 			agent.ParentID = grandParent
 		}
 	}
@@ -151,6 +157,12 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 }
 
 func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, error) {
+	agent, _, err := s.UpdateAgentWithChildren(id, in)
+	return agent, err
+}
+
+// UpdateAgentWithChildren updates an agent and returns both the updated agent and any reparented child sessions.
+func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (model.Agent, []model.Agent, error) {
 	if in.ParentID == nil &&
 		in.Name == nil &&
 		in.Model == nil &&
@@ -159,8 +171,9 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		in.ContextTokens == nil &&
 		in.Status == nil &&
 		in.StatusDetail == nil &&
-		in.ClaudeSessionID == nil {
-		return model.Agent{}, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
+		in.ClaudeSessionID == nil &&
+		in.InitialPrompt == nil {
+		return model.Agent{}, nil, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
 	}
 
 	s.mu.Lock()
@@ -168,7 +181,7 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 
 	idx := s.agentIndexLocked(id)
 	if idx == -1 {
-		return model.Agent{}, ErrNotFound
+		return model.Agent{}, nil, ErrNotFound
 	}
 
 	prev := s.snap.Agents[idx]
@@ -180,17 +193,23 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 	if hasParentUpdate {
 		resolvedParent = strings.TrimSpace(*in.ParentID)
 		if resolvedParent == id {
-			return model.Agent{}, fmt.Errorf("%w: session cannot be its own parent", ErrInvalidInput)
+			return model.Agent{}, nil, fmt.Errorf("%w: session cannot be its own parent", ErrInvalidInput)
 		}
 		if resolvedParent != "" {
 			pIdx := s.agentIndexLocked(resolvedParent)
 			if pIdx == -1 {
-				return model.Agent{}, fmt.Errorf("%w: parent session %q not found", ErrInvalidInput, resolvedParent)
+				return model.Agent{}, nil, fmt.Errorf("%w: parent session %q not found", ErrInvalidInput, resolvedParent)
+			}
+			if s.snap.Agents[pIdx].Archived {
+				return model.Agent{}, nil, fmt.Errorf("%w: parent session %q is archived", ErrInvalidInput, resolvedParent)
 			}
 			if grandParent := strings.TrimSpace(s.snap.Agents[pIdx].ParentID); grandParent != "" {
+				if gpIdx := s.agentIndexLocked(grandParent); gpIdx != -1 && s.snap.Agents[gpIdx].Archived {
+					return model.Agent{}, nil, fmt.Errorf("%w: parent session %q is archived", ErrInvalidInput, grandParent)
+				}
 				resolvedParent = grandParent
 				if resolvedParent == id {
-					return model.Agent{}, fmt.Errorf("%w: session cannot be its own parent", ErrInvalidInput)
+					return model.Agent{}, nil, fmt.Errorf("%w: session cannot be its own parent", ErrInvalidInput)
 				}
 			}
 		}
@@ -198,23 +217,25 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 	if in.Name != nil {
 		trimmed := strings.TrimSpace(*in.Name)
 		if trimmed == "" {
-			return model.Agent{}, fmt.Errorf("%w: agent name cannot be empty", ErrInvalidInput)
+			return model.Agent{}, nil, fmt.Errorf("%w: agent name cannot be empty", ErrInvalidInput)
 		}
 		agent.Name = trimmed
 		agent.NameSource = model.AgentNameSourceManual
 	}
 	if in.Status != nil {
 		if !model.ValidAgentStatus(*in.Status) {
-			return model.Agent{}, fmt.Errorf("%w: invalid agent status %q", ErrInvalidInput, *in.Status)
+			return model.Agent{}, nil, fmt.Errorf("%w: invalid agent status %q", ErrInvalidInput, *in.Status)
 		}
 		agent.Status = *in.Status
 	}
+	var reparented []model.Agent
 	if hasParentUpdate {
 		if resolvedParent != "" {
 			for i := range s.snap.Agents {
 				if s.snap.Agents[i].ParentID == id {
 					s.snap.Agents[i].ParentID = resolvedParent
 					s.snap.Agents[i].UpdatedAt = "just now"
+					reparented = append(reparented, cloneAgent(s.snap.Agents[i]))
 				}
 			}
 		}
@@ -248,7 +269,11 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 	if in.ClaudeSessionID != nil {
 		agent.ClaudeSessionID = strings.TrimSpace(*in.ClaudeSessionID)
 	}
-	if agent.ParentID == prev.ParentID &&
+	if in.InitialPrompt != nil {
+		agent.InitialPrompt = strings.TrimSpace(*in.InitialPrompt)
+	}
+	if len(reparented) == 0 &&
+		agent.ParentID == prev.ParentID &&
 		agent.Name == prev.Name &&
 		agent.NameSource == prev.NameSource &&
 		agent.Model == prev.Model &&
@@ -257,16 +282,17 @@ func (s *Store) UpdateAgent(id string, in model.UpdateAgentInput) (model.Agent, 
 		agent.ContextTokens == prev.ContextTokens &&
 		agent.Status == prev.Status &&
 		agent.StatusDetail == prev.StatusDetail &&
-		agent.ClaudeSessionID == prev.ClaudeSessionID {
-		return cloneAgent(prev), nil
+		agent.ClaudeSessionID == prev.ClaudeSessionID &&
+		agent.InitialPrompt == prev.InitialPrompt {
+		return cloneAgent(prev), nil, nil
 	}
 	agent.UpdatedAt = "just now"
 	s.snap.Agents[idx] = agent
 
 	if err := s.saveLocked(); err != nil {
-		return model.Agent{}, err
+		return model.Agent{}, nil, err
 	}
-	return cloneAgent(agent), nil
+	return cloneAgent(agent), reparented, nil
 }
 
 const maxAutoSessionNameRunes = 48
