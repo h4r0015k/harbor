@@ -1,4 +1,4 @@
-import { createMemo, Show } from 'solid-js';
+import { createMemo, lazy, Show, Suspense } from 'solid-js';
 import {
   activeAgentId,
   activeDraftComments,
@@ -24,7 +24,6 @@ import {
   setReviewTab,
 } from '../store/harborStore';
 import { ISSUE_SEVERITY_META, ISSUE_SEVERITY_RANK } from './AgentMeta';
-import { DeployReviewView } from './DeployReviewView';
 import {
   IconAlertCircle,
   IconCheck,
@@ -38,11 +37,24 @@ import {
   IconListChecks,
   IconRocket,
 } from './Icons';
-import { IssuesReviewView } from './IssuesReviewView';
+import { LazyErrorBoundary } from './LazyErrorBoundary';
 import { LocalDiffView } from './LocalDiffView';
-import { PlanReviewView } from './PlanReviewView';
-import { PRReviewView } from './PRReviewView';
-import { TestsReviewView } from './TestsReviewView';
+
+const PlanReviewView = lazy(() =>
+  import('./PlanReviewView').then((m) => ({ default: m.PlanReviewView })),
+);
+const IssuesReviewView = lazy(() =>
+  import('./IssuesReviewView').then((m) => ({ default: m.IssuesReviewView })),
+);
+const TestsReviewView = lazy(() =>
+  import('./TestsReviewView').then((m) => ({ default: m.TestsReviewView })),
+);
+const PRReviewView = lazy(() =>
+  import('./PRReviewView').then((m) => ({ default: m.PRReviewView })),
+);
+const DeployReviewView = lazy(() =>
+  import('./DeployReviewView').then((m) => ({ default: m.DeployReviewView })),
+);
 
 const REVIEW_SIZE_LABEL = {
   normal: 'Std',
@@ -495,24 +507,34 @@ export function ReviewPanel() {
         aria-labelledby={`review-tab-${reviewTab()}`}
         class="flex-1 min-h-0"
       >
-        <Show when={reviewTab() === 'plan'}>
-          <PlanReviewView />
-        </Show>
-        <Show when={reviewTab() === 'local'}>
-          <LocalDiffView />
-        </Show>
-        <Show when={reviewTab() === 'issues'}>
-          <IssuesReviewView />
-        </Show>
-        <Show when={reviewTab() === 'tests'}>
-          <TestsReviewView />
-        </Show>
-        <Show when={reviewTab() === 'pr'}>
-          <PRReviewView />
-        </Show>
-        <Show when={reviewTab() === 'deploy'}>
-          <DeployReviewView />
-        </Show>
+        <LazyErrorBoundary label="review panel">
+          <Suspense
+            fallback={
+              <div class="flex items-center justify-center h-full text-xs text-fg-muted">
+                Loading…
+              </div>
+            }
+          >
+            <Show when={reviewTab() === 'plan'}>
+              <PlanReviewView />
+            </Show>
+            <Show when={reviewTab() === 'local'}>
+              <LocalDiffView />
+            </Show>
+            <Show when={reviewTab() === 'issues'}>
+              <IssuesReviewView />
+            </Show>
+            <Show when={reviewTab() === 'tests'}>
+              <TestsReviewView />
+            </Show>
+            <Show when={reviewTab() === 'pr'}>
+              <PRReviewView />
+            </Show>
+            <Show when={reviewTab() === 'deploy'}>
+              <DeployReviewView />
+            </Show>
+          </Suspense>
+        </LazyErrorBoundary>
       </div>
     </aside>
   );

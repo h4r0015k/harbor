@@ -73,11 +73,13 @@ export function TerminalPane() {
 
   const visiblePanes = createMemo(() => {
     const valid = workspacePanes().filter((id) =>
-      state.agents.some((a) => a.id === id),
+      state.agents.some((a) => a.id === id && !a.archived),
     );
     if (valid.length > 0) return valid;
     const id = activeAgentId();
-    return id ? [id] : [];
+    return id && state.agents.some((a) => a.id === id && !a.archived)
+      ? [id]
+      : [];
   });
 
   const isSplit = () => visiblePanes().length > 1;
@@ -677,6 +679,7 @@ export function TerminalPane() {
                                   <button
                                     type="button"
                                     aria-label={`Close ${pa().name} pane`}
+                                    onMouseDown={(e) => e.stopPropagation()}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       closeWorkspacePane(paneId);

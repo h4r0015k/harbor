@@ -1,4 +1,13 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  untrack,
+} from 'solid-js';
 import { api, isMockMode } from '../lib/api';
 import { fileBaseName } from '../lib/format';
 import {
@@ -208,6 +217,7 @@ export function NewAgentModal() {
   function handleCwdInput(next: string) {
     setCwd(next);
     setSubmitError(null);
+    setCurrentInfo(null);
     if (primaryInspectTimer !== undefined) {
       window.clearTimeout(primaryInspectTimer);
     }
@@ -339,66 +349,70 @@ export function NewAgentModal() {
     setExtraDirs((rows) => rows.filter((r) => r.key !== key));
   }
 
-  createEffect(() => {
-    if (!newAgentModalOpen()) {
-      clearPendingTimers();
-      return;
-    }
+  createEffect(
+    on(newAgentModalOpen, (open) => {
+      if (!open) {
+        clearPendingTimers();
+        return;
+      }
 
-    const reqParentId = newAgentParentId();
-    const rawParent = reqParentId
-      ? activeAgents().find((a) => a.id === reqParentId)
-      : undefined;
-    const resolvedParent = rawParent?.parentId
-      ? activeAgents().find((a) => a.id === rawParent.parentId) ?? rawParent
-      : rawParent;
-    setLinkedParentId(resolvedParent?.id ?? null);
+      untrack(() => {
+        const reqParentId = newAgentParentId();
+        const rawParent = reqParentId
+          ? activeAgents().find((a) => a.id === reqParentId)
+          : undefined;
+        const resolvedParent = rawParent?.parentId
+          ? activeAgents().find((a) => a.id === rawParent.parentId) ?? rawParent
+          : rawParent;
+        setLinkedParentId(resolvedParent?.id ?? null);
 
-    const seedCwd = resolvedParent?.cwd ?? activeAgent()?.cwd ?? '';
-    setCwd(seedCwd);
-    setCurrentInfo(null);
-    setInspectingCwd(Boolean(seedCwd));
-    setBrowserOpen(false);
-    setBrowserTarget('primary');
-    setBrowseFilter('');
-    setBrowseError(null);
-    setSessionName('');
-    setPermissionMode('manual');
-    setModelName('');
-    setCommandName('claude');
+        const seedCwd = resolvedParent?.cwd ?? activeAgent()?.cwd ?? '';
+        setCwd(seedCwd);
+        setCurrentInfo(null);
+        setInspectingCwd(Boolean(seedCwd));
+        setBrowserOpen(false);
+        setBrowserTarget('primary');
+        setBrowseFilter('');
+        setBrowseError(null);
+        setSessionName('');
+        setPermissionMode('manual');
+        setModelName('');
+        setCommandName('claude');
 
-    const inheritedExtras: ExtraDirRow[] = resolvedParent
-      ? resolvedParent.targets
-          .filter((t) => t.path && t.path !== seedCwd)
-          .map((t) => ({
-            key: nextRowKey++,
-            path: t.path,
-            info: {
-              path: t.path,
-              name: t.name,
-              exists: true,
-              isDir: true,
-              isGitRepo: t.kind === 'repo' || t.kind === 'worktree',
-              isWorktree: t.kind === 'worktree',
-              branch: t.branch,
-            },
-            checking: false,
-          }))
-      : [];
-    setExtraDirs(inheritedExtras);
-    setIncludeParentPlan(
-      Boolean(resolvedParent && getAgentPlan(resolvedParent.id)),
-    );
-    setInitialPrompt('');
-    setSubmitError(null);
-    setSubmitting(false);
+        const inheritedExtras: ExtraDirRow[] = resolvedParent
+          ? resolvedParent.targets
+              .filter((t) => t.path && t.path !== seedCwd)
+              .map((t) => ({
+                key: nextRowKey++,
+                path: t.path,
+                info: {
+                  path: t.path,
+                  name: t.name,
+                  exists: true,
+                  isDir: true,
+                  isGitRepo: t.kind === 'repo' || t.kind === 'worktree',
+                  isWorktree: t.kind === 'worktree',
+                  branch: t.branch,
+                },
+                checking: false,
+              }))
+          : [];
+        setExtraDirs(inheritedExtras);
+        setIncludeParentPlan(
+          Boolean(resolvedParent && getAgentPlan(resolvedParent.id)),
+        );
+        setInitialPrompt('');
+        setSubmitError(null);
+        setSubmitting(false);
 
-    void loadBrowse(seedCwd || undefined, {
-      applyPrimary: Boolean(seedCwd),
-      syncCwdIfEmpty: !seedCwd,
-    });
-    queueMicrotask(() => cwdInputRef?.focus());
-  });
+        void loadBrowse(seedCwd || undefined, {
+          applyPrimary: Boolean(seedCwd),
+          syncCwdIfEmpty: !seedCwd,
+        });
+        queueMicrotask(() => cwdInputRef?.focus());
+      });
+    }),
+  );
 
   const filteredEntries = createMemo(() => {
     const entries = browseData()?.entries ?? [];
@@ -495,12 +509,20 @@ export function NewAgentModal() {
   function handleModalKeyDown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       close();
     } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
+      e.stopPropagation();
       void handleSubmit();
     }
   }
+
+  createEffect(() => {
+    if (!newAgentModalOpen()) return;
+    window.addEventListener('keydown', handleModalKeyDown, true);
+    onCleanup(() => window.removeEventListener('keydown', handleModalKeyDown, true));
+  });
 
   return (
     <Show when={newAgentModalOpen()}>
@@ -509,7 +531,6 @@ export function NewAgentModal() {
         onClick={(e) => {
           if (e.target === e.currentTarget) close();
         }}
-        onKeyDown={handleModalKeyDown}
       >
         <div
           role="dialog"

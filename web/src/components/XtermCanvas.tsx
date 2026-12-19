@@ -261,10 +261,18 @@ export function XtermCanvas(props: XtermCanvasProps) {
       }
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (ws !== socket) return;
       ws = null;
       if (disposed || intentionalClose) return;
+
+      if (event.code === 4001 || event.code === 1000) {
+        setReconnectState('disconnected');
+        if (event.code === 1000) {
+          term?.write('\r\n\x1b[90m[session exited]\x1b[0m\r\n');
+        }
+        return;
+      }
 
       const delays = [500, 1000, 2000, 4000, 8000];
       if (reconnectAttempts < delays.length) {
@@ -413,6 +421,8 @@ export function XtermCanvas(props: XtermCanvasProps) {
     const id = props.agentId;
     if (!term || key === lastSessionKey) return;
     lastSessionKey = key;
+    reconnectAttempts = 0;
+    setReconnectState('connected');
     term.reset();
 
     if (isMockMode()) {

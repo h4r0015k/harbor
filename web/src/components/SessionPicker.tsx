@@ -1,6 +1,6 @@
 import { For, Show } from 'solid-js';
 import { useDismissible } from '../lib/useDismissible';
-import { getAgentPlacement, state } from '../store/harborStore';
+import { activeAgents, getAgentPlacement } from '../store/harborStore';
 import { AGENT_STATUS_META } from './AgentMeta';
 import { IconCheck } from './Icons';
 
@@ -34,7 +34,7 @@ export function SessionPicker(props: SessionPickerProps) {
         </div>
 
         <div class="max-h-52 overflow-y-auto">
-          <For each={state.agents}>
+          <For each={activeAgents()}>
             {(candidate) => {
               const isCurrent = () => props.selectedId === candidate.id;
               const place = () => getAgentPlacement(candidate.id);

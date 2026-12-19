@@ -1,9 +1,11 @@
-import { type JSX, onCleanup, onMount, Show } from 'solid-js';
+import { type JSX, lazy, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import { isTypingContext } from '../lib/format';
 import {
   closeSecrets,
   cycleReviewSize,
   cycleTheme,
+  imagePreview,
+  newAgentModalOpen,
   reviewOpen,
   reviewSize,
   reviewWidth,
@@ -16,6 +18,7 @@ import {
   setSidebarCompact,
   setSidebarOpen,
   setSidebarWidth,
+  shortcutsModalOpen,
   sidebarCompact,
   sidebarOpen,
   sidebarWidth,
@@ -23,13 +26,25 @@ import {
   toggleSplitNextAgent,
 } from '../store/harborStore';
 import { AgentSidebar } from './AgentSidebar';
-import { ImagePreviewModal } from './ImagePreviewModal';
-import { NewAgentModal } from './NewAgentModal';
+import { LazyErrorBoundary } from './LazyErrorBoundary';
 import { ReviewPanel } from './ReviewPanel';
 import { SecretApprovalToast } from './SecretApprovalToast';
-import { SecretsView } from './SecretsView';
-import { ShortcutsModal } from './ShortcutsModal';
 import { TerminalPane } from './TerminalPane';
+
+const NewAgentModal = lazy(() =>
+  import('./NewAgentModal').then((m) => ({ default: m.NewAgentModal })),
+);
+const ImagePreviewModal = lazy(() =>
+  import('./ImagePreviewModal').then((m) => ({
+    default: m.ImagePreviewModal,
+  })),
+);
+const SecretsView = lazy(() =>
+  import('./SecretsView').then((m) => ({ default: m.SecretsView })),
+);
+const ShortcutsModal = lazy(() =>
+  import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
+);
 
 export type MobileWorkbenchPane = 'sessions' | 'terminal' | 'review';
 
@@ -242,7 +257,17 @@ export function Workbench(props: WorkbenchProps) {
       {/* Full-Pane Secrets Vault */}
       <Show when={secretsOpen()}>
         <div class="flex-1 min-w-0 h-full overflow-hidden">
-          <SecretsView />
+          <LazyErrorBoundary label="Secrets Vault">
+            <Suspense
+              fallback={
+                <div class="flex items-center justify-center h-full text-xs text-fg-muted">
+                  Loading secrets…
+                </div>
+              }
+            >
+              <SecretsView />
+            </Suspense>
+          </LazyErrorBoundary>
         </div>
       </Show>
 
@@ -297,9 +322,27 @@ export function Workbench(props: WorkbenchProps) {
         </div>
       </Show>
 
-      <NewAgentModal />
-      <ImagePreviewModal />
-      <ShortcutsModal />
+      <Show when={newAgentModalOpen()}>
+        <LazyErrorBoundary label="New Session modal">
+          <Suspense>
+            <NewAgentModal />
+          </Suspense>
+        </LazyErrorBoundary>
+      </Show>
+      <Show when={imagePreview()}>
+        <LazyErrorBoundary label="Image Preview">
+          <Suspense>
+            <ImagePreviewModal />
+          </Suspense>
+        </LazyErrorBoundary>
+      </Show>
+      <Show when={shortcutsModalOpen()}>
+        <LazyErrorBoundary label="Shortcuts modal">
+          <Suspense>
+            <ShortcutsModal />
+          </Suspense>
+        </LazyErrorBoundary>
+      </Show>
       <SecretApprovalToast />
     </div>
   );

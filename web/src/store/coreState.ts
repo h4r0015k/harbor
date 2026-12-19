@@ -383,7 +383,12 @@ export const pendingDeploymentApprovalCount = createMemo<number>(() =>
 
 export const hasActiveDeploymentRun = createMemo<boolean>(() =>
   activeDeployments().some((r) =>
-    r.runs.some((run) => run.status === 'queued' || run.status === 'in_progress'),
+    r.runs.some(
+      (run) =>
+        run.status === 'queued' ||
+        run.status === 'in_progress' ||
+        run.status === 'waiting',
+    ),
   ),
 );
 
@@ -522,7 +527,7 @@ export function getFileReviewState(
   file: DiffFile,
 ): FileReviewState {
   const saved =
-    state.viewedFilesByAgent[agentId]?.[diffFileKey(file.targetId, file.path)];
+    state.viewedFilesByAgent[agentId]?.[`working:${diffFileKey(file.targetId, file.path)}`];
   if (!saved) return 'unreviewed';
   return saved === diffFileFingerprint(file) ? 'viewed' : 'outdated';
 }
@@ -606,15 +611,24 @@ export function getAgentReviewSummary(agentId: string): {
   };
 }
 
+function agentDiffMode(agentId: string): DiffMode {
+  return state.diffModeByAgent[agentId] ?? 'working';
+}
+
+function viewedDiffKey(mode: DiffMode, targetId: string, filePath: string): string {
+  return `${mode}:${diffFileKey(targetId, filePath)}`;
+}
+
 export function isFileViewed(
   agentId: string,
   targetId: string,
   filePath: string,
 ): boolean {
-  const key = diffFileKey(targetId, filePath);
+  const mode = agentDiffMode(agentId);
+  const key = viewedDiffKey(mode, targetId, filePath);
   const saved = state.viewedFilesByAgent[agentId]?.[key];
   if (!saved) return false;
-  const list = state.diffsByAgent[agentId]?.[diffMode()] ?? [];
+  const list = state.diffsByAgent[agentId]?.[mode] ?? [];
   const file = list.find((f) => f.targetId === targetId && f.path === filePath);
   if (!file) return true;
   return saved === diffFileFingerprint(file);
@@ -625,8 +639,9 @@ export function markFileViewed(
   targetId: string,
   filePath: string,
 ): void {
-  const key = diffFileKey(targetId, filePath);
-  const list = state.diffsByAgent[agentId]?.[diffMode()] ?? [];
+  const mode = agentDiffMode(agentId);
+  const key = viewedDiffKey(mode, targetId, filePath);
+  const list = state.diffsByAgent[agentId]?.[mode] ?? [];
   const file = list.find((f) => f.targetId === targetId && f.path === filePath);
   const sig = file ? diffFileFingerprint(file) : 'viewed';
   if (!state.viewedFilesByAgent[agentId]) {
@@ -636,12 +651,27 @@ export function markFileViewed(
   setState('viewedFilesByAgent', agentId, key, sig);
 }
 
+export function clearFileViewed(
+  agentId: string,
+  targetId: string,
+  filePath: string,
+): void {
+  if (!state.viewedFilesByAgent[agentId]) return;
+  for (const mode of ['working', 'branch'] as const) {
+    const key = viewedDiffKey(mode, targetId, filePath);
+    if (state.viewedFilesByAgent[agentId][key]) {
+      setState('viewedFilesByAgent', agentId, key, '');
+    }
+  }
+}
+
 export function toggleFileViewed(
   agentId: string,
   targetId: string,
   filePath: string,
 ): void {
-  const key = diffFileKey(targetId, filePath);
+  const mode = agentDiffMode(agentId);
+  const key = viewedDiffKey(mode, targetId, filePath);
   const current = isFileViewed(agentId, targetId, filePath);
   if (current) {
     if (!state.viewedFilesByAgent[agentId]) return;
@@ -727,6 +757,7 @@ export function clearStoreSlices(): void {
     nextEpochs[ag.id] = (state.terminalEpochByAgent[ag.id] ?? 0) + 1;
   }
   setActiveAgentId(null);
+  setJumpTarget(null);
   setWorkspacePanes([]);
   setSplitDirection('horizontal');
   setDraggingAgentId(null);
@@ -754,5 +785,74 @@ export function clearStoreSlices(): void {
     deploymentsByAgent: {},
     deploymentsLoadingByAgent: {},
     deploymentsErrorByAgent: {},
+    reviewTabByAgent: {},
+    diffModeByAgent: {},
+    testsStageFilterByAgent: {},
   });
+}
+
+export function removeAgentLocalState(id: string): void {
+  const idx = state.agents.findIndex((a) => a.id === id);
+  if (idx === -1) return;
+
+  setState('agents', (prev) =>
+    prev
+      .filter((a) => a.id !== id)
+      .map((a) => (a.parentId === id ? { ...a, parentId: undefined } : a)),
+  );
+  setState('draftComments', (prev) => prev.filter((c) => c.agentId !== id));
+  setState('planNotes', (prev) => prev.filter((n) => n.agentId !== id));
+  setState('diffsByAgent', produce((m) => { delete m[id]; }));
+  setState('plansByAgent', produce((m) => { delete m[id]; }));
+  setState('planHistoryByAgent', produce((m) => { delete m[id]; }));
+  setState('settledDecisionsByAgent', produce((m) => { delete m[id]; }));
+  setState('planLocalEditedByAgent', produce((m) => { delete m[id]; }));
+  setState('prsByAgent', produce((m) => { delete m[id]; }));
+  setState('prsLoadingByAgent', produce((m) => { delete m[id]; }));
+  setState('prsErrorByAgent', produce((m) => { delete m[id]; }));
+  setState('issuesByAgent', produce((m) => { delete m[id]; }));
+  setState('testsByAgent', produce((m) => { delete m[id]; }));
+  setState('planPendingByAgent', produce((m) => { delete m[id]; }));
+  setState('lastDiffUpdateByAgent', produce((m) => { delete m[id]; }));
+  setState('acknowledgedPlanRisksByAgent', produce((m) => { delete m[id]; }));
+  setState('viewedFilesByAgent', produce((m) => { delete m[id]; }));
+  setState('terminalBannerByAgent', produce((m) => { delete m[id]; }));
+  setState('terminalBuffers', produce((m) => { delete m[id]; }));
+  setState('terminalEpochByAgent', produce((m) => { delete m[id]; }));
+  setState('deploymentsByAgent', produce((m) => { delete m[id]; }));
+  setState('deploymentsLoadingByAgent', produce((m) => { delete m[id]; }));
+  setState('deploymentsErrorByAgent', produce((m) => { delete m[id]; }));
+  setState('reviewTabByAgent', produce((m) => { delete m[id]; }));
+  setState('diffModeByAgent', produce((m) => { delete m[id]; }));
+  setState('testsStageFilterByAgent', produce((m) => { delete m[id]; }));
+
+  const nextPanes = workspacePanes().filter((paneId) =>
+    state.agents.some((a) => a.id === paneId && !a.archived),
+  );
+
+  if (activeAgentId() === id) {
+    const remaining = state.agents.filter((a) => !a.archived);
+    if (remaining.length === 0) {
+      setActiveAgentId(null);
+      setWorkspacePanes([]);
+    } else {
+      const nextIndex = Math.min(idx, remaining.length - 1);
+      const promotedId =
+        nextPanes[0] ?? remaining[Math.max(0, nextIndex)].id;
+      setActiveAgentId(promotedId);
+      setWorkspacePanes(nextPanes.length > 0 ? nextPanes : [promotedId]);
+      const tab = state.reviewTabByAgent[promotedId] || _fallbackReviewTab();
+      if (
+        tab === 'deploy' &&
+        !isMockMode() &&
+        state.deploymentsByAgent[promotedId] === undefined
+      ) {
+        void reviewTabLoaders.loadDeployments?.(promotedId);
+      } else if (tab === 'pr' && !isMockMode()) {
+        void reviewTabLoaders.loadPRs?.(promotedId);
+      }
+    }
+  } else {
+    setWorkspacePanes(nextPanes);
+  }
 }

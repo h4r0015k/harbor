@@ -364,7 +364,12 @@ export function AgentSidebarRow(props: AgentSidebarRowProps) {
                 e.stopPropagation();
                 props.onSetConfirmDeleteId(null);
                 props.onSetLinkingAgentId(null);
-                openNewAgentModal(props.agent.parentId || props.agent.id);
+                const rawParentId = props.agent.parentId;
+                const activeParentId =
+                  rawParentId && activeAgents().some((a) => a.id === rawParentId)
+                    ? rawParentId
+                    : props.agent.id;
+                openNewAgentModal(activeParentId);
               }}
               class="rounded p-1 text-fg-subtle hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 transition cursor-pointer"
             >

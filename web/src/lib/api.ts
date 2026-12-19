@@ -23,10 +23,15 @@ let mockModulePromise: Promise<typeof import('./api/mockApi')> | null = null;
 
 function loadMockModule(): Promise<typeof import('./api/mockApi')> {
   if (!mockModulePromise) {
-    mockModulePromise = import('./api/mockApi').then((mod) => {
-      mockModule = mod;
-      return mod;
-    });
+    mockModulePromise = import('./api/mockApi')
+      .then((mod) => {
+        mockModule = mod;
+        return mod;
+      })
+      .catch((err) => {
+        mockModulePromise = null;
+        throw err;
+      });
   }
   return mockModulePromise;
 }
