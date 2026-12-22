@@ -4,11 +4,17 @@ import type { Agent } from '../types';
 import {
   activeAgents,
   archivedAgents,
+  closeHooks,
   closeSecrets,
   deleteAgentPermanently,
+  hooks,
+  hooksOpen,
   needsAttentionCount,
+  openHooks,
+  openInboxCount,
   openNewAgentModal,
   openSecrets,
+  pendingOutboxCount,
   restoreAgent,
   secrets,
   secretsLocked,
@@ -28,6 +34,7 @@ import {
   IconPlus,
   IconRotate,
   IconTrash,
+  IconWebhook,
 } from './Icons';
 import { AgentSidebarRow } from './sidebar/AgentSidebarRow';
 import { CompactAgentRail } from './sidebar/CompactAgentRail';
@@ -243,49 +250,92 @@ export function AgentSidebar() {
           </div>
         </div>
 
-        {/* Bottom Utility Footer: Secrets & Shortcuts */}
-        <div class="shrink-0 border-t border-border p-2 flex items-center gap-1.5 bg-surface">
+        {/* Bottom Utility Footer: Hooks, Secrets & Shortcuts */}
+        <div class="shrink-0 border-t border-border p-2 space-y-1 bg-surface">
           <button
             type="button"
-            aria-current={secretsOpen() ? 'page' : undefined}
-            onClick={() => (secretsOpen() ? closeSecrets() : openSecrets())}
-            class={`flex flex-1 min-w-0 items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-              secretsOpen()
+            aria-current={hooksOpen() ? 'page' : undefined}
+            onClick={() => (hooksOpen() ? closeHooks() : openHooks())}
+            class={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+              hooksOpen()
                 ? 'bg-surface-2 text-fg ring-1 ring-border-strong'
                 : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
             }`}
           >
             <span class="flex items-center gap-2 min-w-0">
-              <IconKey
+              <IconWebhook
                 class={`h-3.5 w-3.5 shrink-0 ${
-                  secretsOpen() ? 'text-accent' : 'text-fg-subtle'
+                  hooksOpen() ? 'text-accent' : 'text-fg-subtle'
                 }`}
               />
-              <span class="truncate">Secrets</span>
+              <span class="truncate">Hooks</span>
             </span>
             <Show
-              when={!secretsLocked()}
+              when={pendingOutboxCount() > 0}
               fallback={
-                <span class="rounded border border-warn-border bg-warn-bg px-1 py-0.5 text-[9px] font-medium text-warn">
-                  Locked
-                </span>
+                <Show
+                  when={openInboxCount() > 0}
+                  fallback={
+                    <span class="font-mono-code text-[10px] text-fg-subtle tabular-nums">
+                      {hooks().length}
+                    </span>
+                  }
+                >
+                  <span class="rounded bg-accent/15 px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-accent tabular-nums">
+                    {openInboxCount()}
+                  </span>
+                </Show>
               }
             >
-              <span class="font-mono-code text-[10px] text-fg-subtle tabular-nums">
-                {secrets().length}
+              <span class="rounded border border-warn-border bg-warn-bg px-1 py-0.5 text-[9px] font-medium text-warn tabular-nums">
+                {pendingOutboxCount()} push
               </span>
             </Show>
           </button>
 
-          <button
-            type="button"
-            aria-label="Keyboard shortcuts and theme"
-            title="Shortcuts & theme (?)"
-            onClick={() => setShortcutsModalOpen(true)}
-            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-          >
-            <IconHelpCircle class="h-3.5 w-3.5" />
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-current={secretsOpen() ? 'page' : undefined}
+              onClick={() => (secretsOpen() ? closeSecrets() : openSecrets())}
+              class={`flex flex-1 min-w-0 items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                secretsOpen()
+                  ? 'bg-surface-2 text-fg ring-1 ring-border-strong'
+                  : 'text-fg-muted hover:bg-surface-2/60 hover:text-fg'
+              }`}
+            >
+              <span class="flex items-center gap-2 min-w-0">
+                <IconKey
+                  class={`h-3.5 w-3.5 shrink-0 ${
+                    secretsOpen() ? 'text-accent' : 'text-fg-subtle'
+                  }`}
+                />
+                <span class="truncate">Secrets</span>
+              </span>
+              <Show
+                when={!secretsLocked()}
+                fallback={
+                  <span class="rounded border border-warn-border bg-warn-bg px-1 py-0.5 text-[9px] font-medium text-warn">
+                    Locked
+                  </span>
+                }
+              >
+                <span class="font-mono-code text-[10px] text-fg-subtle tabular-nums">
+                  {secrets().length}
+                </span>
+              </Show>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Keyboard shortcuts and theme"
+              title="Shortcuts & theme (?)"
+              onClick={() => setShortcutsModalOpen(true)}
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg transition cursor-pointer"
+            >
+              <IconHelpCircle class="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         <Show when={IS_HOSTED_BUILD && !isMockMode()}>

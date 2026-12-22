@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"harbor/internal/connectors"
 	"harbor/internal/events"
 	"harbor/internal/git"
 	"harbor/internal/model"
@@ -42,6 +43,7 @@ type pendingApproval struct {
 type Handler struct {
 	store            *store.Store
 	vault            *secrets.Vault
+	connectors       *connectors.Manager
 	broker           *events.Broker
 	watcher          *watcher.Manager
 	refreshDiff      func(agentID string)
@@ -74,6 +76,10 @@ func (h *Handler) SetDeploymentsFetcher(fn DeploymentsFetcher) {
 
 func (h *Handler) SetSecretsVault(v *secrets.Vault) {
 	h.vault = v
+}
+
+func (h *Handler) SetConnectorsManager(m *connectors.Manager) {
+	h.connectors = m
 }
 
 type rpcRequest struct {
@@ -224,6 +230,12 @@ func (h *Handler) callTool(ctx context.Context, agent model.Agent, name string, 
 		return h.toolSetStatus(agent, rawArgs)
 	case "harbor_rename_session":
 		return h.toolRenameSession(agent, rawArgs)
+	case "harbor_hooks_list":
+		return h.toolHooksList()
+	case "harbor_hooks_read":
+		return h.toolHooksRead(rawArgs)
+	case "harbor_hook_push":
+		return h.toolHookPush(ctx, agent, rawArgs)
 	default:
 		return fmt.Sprintf("unknown tool: %s", name), true
 	}

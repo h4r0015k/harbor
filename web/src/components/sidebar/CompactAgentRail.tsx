@@ -5,13 +5,18 @@ import { getThemeDefinition } from '../../lib/themes';
 import {
   activeAgentId,
   activeAgents,
+  closeHooks,
   closeSecrets,
   cycleTheme,
   getAgentPaneNumber,
   getAgentStats,
+  hooksOpen,
   openAgentInSplit,
+  openHooks,
+  openInboxCount,
   openNewAgentModal,
   openSecrets,
+  pendingOutboxCount,
   secretsLocked,
   secretsOpen,
   selectAgent,
@@ -28,6 +33,7 @@ import {
   IconMoon,
   IconPlus,
   IconSun,
+  IconWebhook,
 } from '../Icons';
 
 export interface CompactAgentRailProps {
@@ -94,7 +100,7 @@ export function CompactAgentRail(props: CompactAgentRailProps) {
         <For each={activeAgents()}>
           {(agent) => {
             const isSelected = () =>
-              activeAgentId() === agent.id && !secretsOpen();
+              activeAgentId() === agent.id && !secretsOpen() && !hooksOpen();
             const meta = () => AGENT_STATUS_META[agent.status];
             const paneNumber = () => getAgentPaneNumber(agent.id);
 
@@ -230,6 +236,35 @@ export function CompactAgentRail(props: CompactAgentRailProps) {
       </Show>
 
       <div class="shrink-0 border-t border-border py-2 flex flex-col items-center gap-1">
+        <button
+          type="button"
+          aria-label="External hooks"
+          aria-current={hooksOpen() ? 'page' : undefined}
+          title={
+            pendingOutboxCount() > 0
+              ? `Hooks (${pendingOutboxCount()} pending push)`
+              : openInboxCount() > 0
+                ? `Hooks (${openInboxCount()} unread)`
+                : 'Hooks'
+          }
+          onClick={() => (hooksOpen() ? closeHooks() : openHooks())}
+          class={`relative flex h-7 w-7 items-center justify-center rounded border transition cursor-pointer ${
+            hooksOpen()
+              ? 'border-border-strong bg-surface-2 text-fg'
+              : 'border-transparent text-fg-subtle hover:bg-surface-2 hover:text-fg'
+          }`}
+        >
+          <Show when={hooksOpen()}>
+            <span class="absolute -left-[12px] inset-y-1 w-[2px] rounded-r bg-accent" />
+          </Show>
+          <Show when={pendingOutboxCount() > 0}>
+            <span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-warn" />
+          </Show>
+          <Show when={pendingOutboxCount() === 0 && openInboxCount() > 0}>
+            <span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-accent" />
+          </Show>
+          <IconWebhook class="h-3.5 w-3.5" />
+        </button>
         <button
           type="button"
           aria-label="Secrets vault"

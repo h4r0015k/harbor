@@ -1,9 +1,11 @@
 import { type JSX, lazy, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import { isTypingContext } from '../lib/format';
 import {
+  closeHooks,
   closeSecrets,
   cycleReviewSize,
   cycleTheme,
+  hooksOpen,
   imagePreview,
   newAgentModalOpen,
   reviewOpen,
@@ -26,6 +28,7 @@ import {
   toggleSplitNextAgent,
 } from '../store/harborStore';
 import { AgentSidebar } from './AgentSidebar';
+import { HookPushToast } from './HookPushToast';
 import { LazyErrorBoundary } from './LazyErrorBoundary';
 import { ReviewPanel } from './ReviewPanel';
 import { SecretApprovalToast } from './SecretApprovalToast';
@@ -41,6 +44,9 @@ const ImagePreviewModal = lazy(() =>
 );
 const SecretsView = lazy(() =>
   import('./SecretsView').then((m) => ({ default: m.SecretsView })),
+);
+const HooksView = lazy(() =>
+  import('./HooksView').then((m) => ({ default: m.HooksView })),
 );
 const ShortcutsModal = lazy(() =>
   import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })),
@@ -80,6 +86,7 @@ export function Workbench(props: WorkbenchProps) {
       if (e.altKey && !e.metaKey && !e.ctrlKey && e.key in ALT_TAB_KEYS) {
         e.preventDefault();
         closeSecrets();
+        closeHooks();
         setReviewOpen(true);
         setReviewTab(ALT_TAB_KEYS[e.key as keyof typeof ALT_TAB_KEYS]);
         return;
@@ -119,6 +126,16 @@ export function Workbench(props: WorkbenchProps) {
       ) {
         e.preventDefault();
         closeSecrets();
+        return;
+      }
+
+      if (
+        e.key === 'Escape' &&
+        !isTypingContext(e.target) &&
+        hooksOpen()
+      ) {
+        e.preventDefault();
+        closeHooks();
         return;
       }
 
@@ -257,7 +274,7 @@ export function Workbench(props: WorkbenchProps) {
       {/* Full-Pane Secrets Vault */}
       <Show when={secretsOpen()}>
         <div class="flex-1 min-w-0 h-full overflow-hidden">
-          <LazyErrorBoundary label="Secrets Vault">
+          <LazyErrorBoundary label="Secrets Vault" onClose={closeSecrets}>
             <Suspense
               fallback={
                 <div class="flex items-center justify-center h-full text-xs text-fg-muted">
@@ -271,10 +288,27 @@ export function Workbench(props: WorkbenchProps) {
         </div>
       </Show>
 
-      {/* Middle Pane: Active Agent Terminal (kept mounted when Secrets is open to preserve PTY WS) */}
+      {/* Full-Pane External Hooks */}
+      <Show when={hooksOpen()}>
+        <div class="flex-1 min-w-0 h-full overflow-hidden">
+          <LazyErrorBoundary label="Hooks" onClose={closeHooks}>
+            <Suspense
+              fallback={
+                <div class="flex items-center justify-center h-full text-xs text-fg-muted">
+                  Loading hooks…
+                </div>
+              }
+            >
+              <HooksView />
+            </Suspense>
+          </LazyErrorBoundary>
+        </div>
+      </Show>
+
+      {/* Middle Pane: Active Agent Terminal (kept mounted when Secrets/Hooks is open to preserve PTY WS) */}
       <div
         class={
-          secretsOpen() || isReviewFull()
+          secretsOpen() || hooksOpen() || isReviewFull()
             ? 'hidden'
             : `flex-1 min-w-0 lg:min-w-[280px] h-full overflow-hidden ${
                 props.mobilePane && !showMobilePane('terminal')
@@ -287,7 +321,7 @@ export function Workbench(props: WorkbenchProps) {
       </div>
 
       {/* Right Pane: Code & PR Review */}
-      <Show when={!secretsOpen() && reviewOpen()}>
+      <Show when={!secretsOpen() && !hooksOpen() && reviewOpen()}>
         <Show when={!isReviewFull()}>
           <div
             role="separator"
@@ -344,6 +378,7 @@ export function Workbench(props: WorkbenchProps) {
         </LazyErrorBoundary>
       </Show>
       <SecretApprovalToast />
+      <HookPushToast />
     </div>
   );
 }

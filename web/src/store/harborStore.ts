@@ -47,6 +47,39 @@ export {
   updateSecret,
 } from './secretsStore';
 export {
+  closeHooks,
+  createHook,
+  deleteHook,
+  deleteInboxItem,
+  dismissHookDispatchToast,
+  dispatchInboxItem,
+  fetchHooksData,
+  focusedInboxId,
+  focusedOutboxId,
+  hookDispatchToasts,
+  hookInbox,
+  hookOutbox,
+  hooks,
+  hooksError,
+  hooksLoading,
+  hooksOpen,
+  hooksTab,
+  openHooks,
+  openInboxCount,
+  pendingHookOutbox,
+  pendingOutboxCount,
+  resolveOutboxPush,
+  retryOutboxPush,
+  rotateHookToken,
+  setFocusedInboxId,
+  setFocusedOutboxId,
+  setHooksOpen,
+  setHooksTab,
+  testHookOutbound,
+  updateHook,
+  updateInboxStatus,
+} from './hooksStore';
+export {
   discoverJenkinsMappings,
   jenkinsConfig,
   jenkinsConfigLoading,
@@ -157,6 +190,10 @@ import {
   resetSecretsTransientState,
   setSecretsOpen,
 } from './secretsStore';
+import {
+  resetHooksTransientState,
+  setHooksOpen,
+} from './hooksStore';
 import type { DropZone, SplitDirection } from './coreState';
 import {
   activeAgent,
@@ -375,6 +412,7 @@ export function toggleSplitNextAgent(): void {
 
 export function selectAgent(id: string): void {
   setSecretsOpen(false);
+  setHooksOpen(false);
   const previousMain = activeAgentId();
   const cur = workspacePanes().filter((paneId) => hasAgent(paneId));
   if (!cur.includes(id)) {
@@ -627,6 +665,8 @@ export async function restartAgentSession(
         target.claudeSessionId = updated.claudeSessionId;
         target.contextPercent = updated.contextPercent ?? 0;
         target.contextTokens = updated.contextTokens ?? 0;
+        target.canaryStatus = updated.canaryStatus;
+        target.canaryMisses = updated.canaryMisses ?? 0;
         target.status = updated.status;
         target.statusDetail = updated.statusDetail;
       }),
@@ -683,6 +723,7 @@ export async function connectToLocalDaemon(
   disconnectEventStream();
   clearStoreSlices();
   resetSecretsTransientState();
+  resetHooksTransientState();
   setDaemonBaseUrl(targetUrl);
   setMockMode(false);
   try {
@@ -700,6 +741,7 @@ export async function switchToPreviewMode(): Promise<void> {
   resetMockState();
   clearStoreSlices();
   resetSecretsTransientState();
+  resetHooksTransientState();
   setMockMode(true);
   setReviewTab('plan');
   await loadInitialData();
@@ -711,6 +753,7 @@ export async function resetPreviewState(): Promise<void> {
   resetMockState();
   clearStoreSlices();
   resetSecretsTransientState();
+  resetHooksTransientState();
   setReviewTab('plan');
   setWorkspacePanes([]);
   setSplitDirection('horizontal');
@@ -721,6 +764,7 @@ export async function resetPreviewState(): Promise<void> {
 }
 
 export function openSecrets(): void {
+  setHooksOpen(false);
   setSecretsOpen(true);
   void fetchSecrets();
 }

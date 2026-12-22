@@ -19,6 +19,7 @@ import type {
 } from '../../types';
 import { formatFeedbackPrompt, slugify } from '../format';
 import { ApiError } from './config';
+import { mockConnectorsApi, resetMockConnectors } from './connectorsMockApi';
 import type { AgentFileMatch, HarborAPI } from './types';
 
 interface MockState {
@@ -60,6 +61,7 @@ function getMockState(): Promise<MockState> {
 
 export function resetMockState(): void {
   mockStatePromise = null;
+  resetMockConnectors();
 }
 
 function buildTarget(input: CreateTargetInput): WorkspaceTarget {
@@ -88,6 +90,7 @@ function buildTarget(input: CreateTargetInput): WorkspaceTarget {
 }
 
 export const mockApi: HarborAPI = {
+  ...mockConnectorsApi,
   async listAgents() {
     const ms = await getMockState();
     return structuredClone(ms.agents);
@@ -288,6 +291,8 @@ export const mockApi: HarborAPI = {
     const next: Agent = {
       ...existing,
       claudeSessionId: opts?.fresh ? undefined : existing.claudeSessionId,
+      canaryStatus: opts?.fresh ? undefined : existing.canaryStatus,
+      canaryMisses: opts?.fresh ? 0 : existing.canaryMisses,
       status: 'idle',
       statusDetail: opts?.fresh
         ? 'Fresh session started'

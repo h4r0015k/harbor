@@ -100,6 +100,10 @@ export async function probeDaemon(baseUrl = daemonBaseUrl()): Promise<boolean> {
 export { isMockMode, setMockMode, daemonBaseUrl };
 
 
+export function asArray<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v as T[]) : [];
+}
+
 export class ApiError extends Error {
   code?: string;
   status?: number;

@@ -17,9 +17,11 @@ import type {
   TestCase,
 } from '../../types';
 import { apiUrl, jsonRequest } from './config';
+import { httpConnectorsApi } from './connectorsApi';
 import type { AgentFileMatch, HarborAPI, UploadedAttachment } from './types';
 
 export const httpApi: HarborAPI = {
+  ...httpConnectorsApi,
   listAgents() {
     return jsonRequest<Agent[]>(apiUrl('/api/agents'));
   },

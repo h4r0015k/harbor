@@ -8,6 +8,20 @@ export function safeExternalUrl(raw?: string): string | undefined {
   return trimmed;
 }
 
+export function formatRelativeTime(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 45) return 'just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
 export function computeContentHash(input: string): string {
   let h = 2166136261;
   for (let i = 0; i < input.length; i++) {

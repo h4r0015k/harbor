@@ -466,3 +466,20 @@ export function IconCornerDownRight(props: IconProps) {
     </SvgIcon>
   );
 }
+
+export function IconWebhook(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M8.75 2.25 4.25 8.5h3.5l-.5 5.25 4.5-6.25h-3.5l.5-5.25z" />
+    </SvgIcon>
+  );
+}
+
+export function IconInbox(props: IconProps) {
+  return (
+    <SvgIcon class={props.class}>
+      <path d="M3 3.5h10l1 5.5v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V9l1-5.5z" />
+      <path d="M2.25 9h3.5l1 1.75h2.5L10.25 9h3.5" />
+    </SvgIcon>
+  );
+}

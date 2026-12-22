@@ -93,6 +93,9 @@ type Agent struct {
 	ClaudeSessionID string                      `json:"claudeSessionId,omitempty"`
 	PermissionMode  string                      `json:"permissionMode,omitempty"`
 	InitialPrompt   string                      `json:"initialPrompt,omitempty"`
+	HookSource      *HookSourceRef              `json:"hookSource,omitempty"`
+	CanaryStatus    string                      `json:"canaryStatus,omitempty"` // "" | "ok" | "missing"
+	CanaryMisses    int                         `json:"canaryMisses,omitempty"`
 	Status          AgentStatus                 `json:"status"`
 	StatusDetail    string                      `json:"statusDetail,omitempty"`
 	UpdatedAt       string                      `json:"updatedAt"`
@@ -814,6 +817,7 @@ type CreateAgentInput struct {
 	Targets        []CreateTargetInput `json:"targets"`
 	PermissionMode string              `json:"permissionMode,omitempty"`
 	InitialPrompt  string              `json:"initialPrompt,omitempty"`
+	HookSource     *HookSourceRef      `json:"hookSource,omitempty"`
 }
 
 type UpdateAgentInput struct {
@@ -827,6 +831,8 @@ type UpdateAgentInput struct {
 	StatusDetail    *string      `json:"statusDetail,omitempty"`
 	ClaudeSessionID *string      `json:"claudeSessionId,omitempty"`
 	InitialPrompt   *string      `json:"initialPrompt,omitempty"`
+	CanaryStatus    *string      `json:"canaryStatus,omitempty"`
+	CanaryMisses    *int         `json:"canaryMisses,omitempty"`
 }
 
 type FeedbackItem struct {
@@ -851,8 +857,9 @@ type HookEventInput struct {
 	ToolName      string          `json:"tool_name,omitempty"`
 	ToolInput      json.RawMessage `json:"tool_input,omitempty"`
 	ToolUseID      string          `json:"tool_use_id,omitempty"`
-	Cwd            string          `json:"cwd,omitempty"`
-	TranscriptPath string          `json:"transcript_path,omitempty"`
+	Cwd                  string          `json:"cwd,omitempty"`
+	TranscriptPath       string          `json:"transcript_path,omitempty"`
+	LastAssistantMessage string          `json:"last_assistant_message,omitempty"`
 }
 
 type UpdateStepStatusInput struct {

@@ -471,7 +471,7 @@ func (c *Client) ListJobs(ctx context.Context) ([]model.JenkinsJobSummary, error
 	if err := c.getJSON(ctx, c.baseURL+"/api/json?tree="+url.QueryEscape(tree), &root); err != nil {
 		return nil, err
 	}
-	var out []model.JenkinsJobSummary
+	out := make([]model.JenkinsJobSummary, 0)
 	var walk func(prefix string, items []jenkinsJobTreeItem)
 	walk = func(prefix string, items []jenkinsJobTreeItem) {
 		for _, item := range items {

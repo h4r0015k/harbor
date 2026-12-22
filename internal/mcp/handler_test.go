@@ -126,8 +126,8 @@ func TestMCPLifecycleAndTools(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 14 {
-		t.Fatalf("len(tools) = %d, want 14", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 17 {
+		t.Fatalf("len(tools) = %d, want 17", len(listResp.Result.Tools))
 	}
 
 	// 4. harbor_report_changes on external repo file

@@ -233,6 +233,8 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 			ClaudeSessionID: &empty,
 			ContextPercent:  &zero,
 			ContextTokens:   &zero,
+			CanaryStatus:    &empty,
+			CanaryMisses:    &zero,
 		}
 		if !handoff {
 			upd.InitialPrompt = &empty

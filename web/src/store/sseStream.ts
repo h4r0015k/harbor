@@ -8,6 +8,13 @@ import {
   setPendingSecretApprovals,
 } from './secretsStore';
 import {
+  fetchHooksData,
+  removeHookInboxItem,
+  setHooksList,
+  upsertHookInboxItem,
+  upsertHookOutboxItem,
+} from './hooksStore';
+import {
   activeAgentId,
   diffMode,
   hasAgent,
@@ -24,6 +31,9 @@ import { api, apiUrl, isMockMode } from '../lib/api';
 import type {
   Agent,
   AgentPlan,
+  ConnectorHook,
+  ConnectorInboxItem,
+  ConnectorOutboxItem,
   PullRequest,
   ReviewIssue,
   SecretApprovalRequest,
@@ -149,6 +159,7 @@ async function resyncAfterReconnect(): Promise<void> {
     await Promise.allSettled([
       ...agents.map((a) => hydrateAgentReviewData(a.id)),
       fetchSecrets(),
+      fetchHooksData(),
       api
         .listSecretApprovals()
         .then((list) => setPendingSecretApprovals(list))
@@ -218,6 +229,9 @@ export function connectEventStream(): void {
           target.contextTokens = incoming.contextTokens;
           target.targets = incoming.targets;
           target.claudeSessionId = incoming.claudeSessionId;
+          target.hookSource = incoming.hookSource;
+          target.canaryStatus = incoming.canaryStatus;
+          target.canaryMisses = incoming.canaryMisses;
           target.status = incoming.status;
           target.statusDetail = incoming.statusDetail;
           target.updatedAt = incoming.updatedAt;
@@ -437,6 +451,42 @@ export function connectEventStream(): void {
     if (!id) return;
     setPendingSecretApprovals((prev) => prev.filter((p) => p.id !== id));
   });
+
+  es.addEventListener('hooks.updated', (e) => {
+    const ev = parseSSE<{ payload?: ConnectorHook[] }>(e);
+    if (Array.isArray(ev?.payload)) {
+      setHooksList(ev.payload);
+    } else {
+      void fetchHooksData();
+    }
+  });
+
+  es.addEventListener('hook.inbound', (e) => {
+    const ev = parseSSE<{ payload?: ConnectorInboxItem }>(e);
+    const item = ev?.payload;
+    if (!item?.id) return;
+    upsertHookInboxItem(item, { notifyDispatch: true });
+    if (item.status === 'open') {
+      announce(`New ${item.hookId} message: ${item.title}`);
+    }
+  });
+
+  es.addEventListener('hook.inbox.deleted', (e) => {
+    const ev = parseSSE<{ payload?: { id?: string } }>(e);
+    const id = ev?.payload?.id;
+    if (!id) return;
+    removeHookInboxItem(id);
+  });
+
+  es.addEventListener('hook.outbox', (e) => {
+    const ev = parseSSE<{ payload?: ConnectorOutboxItem }>(e);
+    const item = ev?.payload;
+    if (!item?.id) return;
+    upsertHookOutboxItem(item);
+    if (item.status === 'pending') {
+      announce(`Claude wants to push to ${item.hookId} (${item.action})`);
+    }
+  });
 }
 
 if (import.meta.hot) {
@@ -495,6 +545,7 @@ export async function loadInitialData(): Promise<void> {
     await Promise.allSettled([
       ...agents.map((a) => hydrateAgentReviewData(a.id)),
       fetchSecrets(),
+      fetchHooksData(),
       api
         .listSecretApprovals()
         .then((list) => setPendingSecretApprovals(list))

@@ -1,3 +1,4 @@
+import type { ConnectorsAPI } from './connectorsApi';
 import type {
   Agent,
   AgentPlan,
@@ -43,7 +44,7 @@ export interface AgentFileMatch {
 /**
  * HarborAPI is the narrow contract between the SolidJS UI and the Go daemon.
  */
-export interface HarborAPI {
+export interface HarborAPI extends ConnectorsAPI {
   listAgents(): Promise<Agent[]>;
   createAgent(input: CreateAgentInput): Promise<Agent>;
   browseDirs(path?: string): Promise<DirBrowseResponse>;

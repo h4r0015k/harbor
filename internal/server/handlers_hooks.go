@@ -740,6 +740,21 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			update.ContextPercent = &pct
 		}
 	}
+	if eventName == "Stop" {
+		if present, evaluated := evaluateCanary(in); evaluated {
+			if present {
+				okStatus := "ok"
+				zero := 0
+				update.CanaryStatus = &okStatus
+				update.CanaryMisses = &zero
+			} else {
+				missStatus := "missing"
+				misses := curAgent.CanaryMisses + 1
+				update.CanaryStatus = &missStatus
+				update.CanaryMisses = &misses
+			}
+		}
+	}
 
 	agent, err := s.store.UpdateAgent(id, update)
 	if err != nil {
@@ -747,7 +762,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	statusChanged := agent.Status != prevStatus || agent.StatusDetail != prevDetail || agent.ClaudeSessionID != prevSessionID || agent.ContextPercent != curAgent.ContextPercent
+	statusChanged := agent.Status != prevStatus ||
+		agent.StatusDetail != prevDetail ||
+		agent.ClaudeSessionID != prevSessionID ||
+		agent.ContextPercent != curAgent.ContextPercent ||
+		agent.CanaryStatus != curAgent.CanaryStatus ||
+		agent.CanaryMisses != curAgent.CanaryMisses
 	if touchUpdated || targetAdded || statusChanged {
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",

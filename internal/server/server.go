@@ -9,10 +9,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
 
+	"harbor/internal/connectors"
 	"harbor/internal/events"
 	"harbor/internal/jenkins"
 	"harbor/internal/mcp"
@@ -34,6 +36,7 @@ type bashSnapEntry struct {
 type Server struct {
 	store             *store.Store
 	vault             *secrets.Vault
+	connectors        *connectors.Manager
 	broker            *events.Broker
 	term              *terminal.Manager
 	watcher           *watcher.Manager
@@ -70,9 +73,15 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 		log.Printf("warning: failed to initialize jenkins config (%v); falling back to memory", jErr)
 		jenkinsCfg, _ = jenkins.NewConfigStore("")
 	}
+	connMgr, cErr := connectors.NewManager(st.DataDir())
+	if cErr != nil {
+		log.Printf("warning: failed to initialize connectors (%v); falling back to memory", cErr)
+		connMgr, _ = connectors.NewManager("")
+	}
 	s := &Server{
 		store:         st,
 		vault:         vault,
+		connectors:    connMgr,
 		broker:        broker,
 		term:          term,
 		watcher:       watch,
@@ -87,6 +96,7 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 	s.mcpHandler = mcp.NewHandler(st, broker, watch, s.refreshAgentDiff)
 	s.mcpHandler.SetDeploymentsFetcher(s.fetchAgentDeploymentsForMCP)
 	s.mcpHandler.SetSecretsVault(vault)
+	s.mcpHandler.SetConnectorsManager(connMgr)
 	s.registerRoutes()
 	return s
 }
@@ -164,6 +174,21 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/deployments/runs/{runId}/send-logs", s.handleSendDeploymentFailureLogs)
 	s.mux.HandleFunc("POST /api/hooks/{id}", s.handleHook)
 
+	s.mux.HandleFunc("GET /api/connectors", s.handleListConnectors)
+	s.mux.HandleFunc("POST /api/connectors", s.handleCreateConnector)
+	s.mux.HandleFunc("PATCH /api/connectors/{id}", s.handleUpdateConnector)
+	s.mux.HandleFunc("DELETE /api/connectors/{id}", s.handleDeleteConnector)
+	s.mux.HandleFunc("POST /api/connectors/{id}/token/rotate", s.handleRotateConnectorToken)
+	s.mux.HandleFunc("POST /api/connectors/{id}/test", s.handleTestConnector)
+	s.mux.HandleFunc("GET /api/connectors/inbox", s.handleListConnectorInbox)
+	s.mux.HandleFunc("POST /api/connectors/inbox/{itemId}/dispatch", s.handleDispatchConnectorInbox)
+	s.mux.HandleFunc("PATCH /api/connectors/inbox/{itemId}", s.handleUpdateConnectorInbox)
+	s.mux.HandleFunc("DELETE /api/connectors/inbox/{itemId}", s.handleDeleteConnectorInbox)
+	s.mux.HandleFunc("GET /api/connectors/outbox", s.handleListConnectorOutbox)
+	s.mux.HandleFunc("POST /api/connectors/outbox/{pushId}/resolve", s.handleResolveConnectorOutbox)
+	s.mux.HandleFunc("POST /api/connectors/outbox/{pushId}/retry", s.handleRetryConnectorOutbox)
+	s.mux.HandleFunc("POST /api/connectors/{id}/inbound", s.handleInboundConnector)
+
 	s.mux.Handle("/mcp/agents/{id}", s.mcpHandler)
 	s.mux.HandleFunc("/", s.handleUI)
 }
@@ -193,6 +218,9 @@ func (s *Server) isAuthorized(r *http.Request) bool {
 	}
 	isProtected := strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/ws/") || strings.HasPrefix(path, "/mcp/")
 	if !isProtected {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/connectors/") && strings.HasSuffix(path, "/inbound") {
 		return true
 	}
 	if (strings.HasPrefix(path, "/api/hooks/") || strings.HasPrefix(path, "/mcp/")) && isLoopbackRemoteAddr(r.RemoteAddr) {
@@ -241,6 +269,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
+	if rv := reflect.ValueOf(v); rv.IsValid() && rv.Kind() == reflect.Slice && rv.IsNil() {
+		_, _ = w.Write([]byte("[]\n"))
+		return
+	}
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		log.Printf("writeJSON error: %v", err)
 	}

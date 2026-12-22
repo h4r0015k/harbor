@@ -9,6 +9,7 @@ import {
   getAgentReviewSummary,
   getAgentStats,
   getPrimaryDisplayTargets,
+  hooksOpen,
   isProtectedBranch,
   linkAgentToParent,
   openAgentInSplit,
@@ -55,6 +56,9 @@ function agentControlLine(agent: Agent): { text: string; warn: boolean } | null 
   }
   const s = getAgentReviewSummary(agent.id);
   const parts: string[] = [];
+  if (agent.canaryStatus === 'missing') {
+    parts.push('canary missed');
+  }
   if (s.outdated > 0) parts.push(`${s.outdated} changed`);
   if (s.unansweredDecisions > 0) {
     parts.push(
@@ -71,13 +75,17 @@ function agentControlLine(agent: Agent): { text: string; warn: boolean } | null 
     parts.push(`${s.openIssues} issue${s.openIssues === 1 ? '' : 's'}`);
   }
   if (parts.length === 0) return null;
-  return { text: parts.join(' · '), warn: s.needsHuman };
+  return {
+    text: parts.join(' · '),
+    warn: s.needsHuman || agent.canaryStatus === 'missing',
+  };
 }
 
 export function AgentSidebarRow(props: AgentSidebarRowProps) {
   const children = () =>
     props.isChild ? [] : (props.childrenByParent.get(props.agent.id) ?? []);
-  const isSelected = () => activeAgentId() === props.agent.id && !secretsOpen();
+  const isSelected = () =>
+    activeAgentId() === props.agent.id && !secretsOpen() && !hooksOpen();
   const meta = () => AGENT_STATUS_META[props.agent.status];
   const stats = () => getAgentStats(props.agent);
   const hasDiffStats = () => stats().additions > 0 || stats().deletions > 0;
@@ -300,6 +308,17 @@ export function AgentSidebarRow(props: AgentSidebarRowProps) {
                       </span>
                     )}
                   </For>
+
+                  <Show when={props.agent.hookSource}>
+                    {(hs) => (
+                      <span
+                        title={`From ${hs().hookName || hs().hookId}`}
+                        class="shrink-0 rounded border border-border bg-canvas/80 px-1 py-px font-mono-code text-[10px] text-accent"
+                      >
+                        {hs().hookId}
+                      </span>
+                    )}
+                  </Show>
                 </div>
 
                 <Show when={hasDiffStats()}>

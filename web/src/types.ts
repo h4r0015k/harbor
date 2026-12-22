@@ -1,3 +1,6 @@
+import type { HookSourceRef } from './types/connectors';
+export type * from './types/connectors';
+
 export type AgentStatus =
   | 'starting'
   | 'working'
@@ -37,6 +40,9 @@ export interface Agent {
   targets: WorkspaceTarget[];
   claudeSessionId?: string;
   permissionMode?: PermissionMode;
+  hookSource?: HookSourceRef;
+  canaryStatus?: 'ok' | 'missing';
+  canaryMisses?: number;
   status: AgentStatus;
   statusDetail?: string;
   updatedAt: string;

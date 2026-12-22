@@ -2170,3 +2170,17 @@ func TestBashSnapshotDoesNotStealOtherSessionRepo(t *testing.T) {
 		t.Fatalf("expected 0 diff files for reader, got %+v", files)
 	}
 }
+
+func TestWriteJSONNilSliceEncodesEmptyArray(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeJSON(rec, http.StatusOK, ([]string)(nil))
+	if got := strings.TrimSpace(rec.Body.String()); got != "[]" {
+		t.Fatalf("writeJSON(nil slice) = %q, want []", got)
+	}
+
+	ptrRec := httptest.NewRecorder()
+	writeJSON(ptrRec, http.StatusOK, (*model.AgentPlan)(nil))
+	if got := strings.TrimSpace(ptrRec.Body.String()); got != "null" {
+		t.Fatalf("writeJSON(nil pointer) = %q, want null", got)
+	}
+}

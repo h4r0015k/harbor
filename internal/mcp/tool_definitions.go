@@ -7,7 +7,7 @@ type toolDefinition struct {
 }
 
 func toolDefinitions() []toolDefinition {
-	return []toolDefinition{
+	defs := []toolDefinition{
 		{
 			Name:        "harbor_report_changes",
 			Description: "Register files or external git repos modified via Bash/worktrees, and/or flag complex/non-trivial files as mustReview so the user focuses review on them.",
@@ -344,4 +344,5 @@ func toolDefinitions() []toolDefinition {
 			},
 		},
 	}
+	return append(defs, connectorToolDefinitions()...)
 }

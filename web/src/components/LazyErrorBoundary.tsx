@@ -1,11 +1,12 @@
-import { ErrorBoundary, type JSX } from 'solid-js';
+import { ErrorBoundary, type JSX, Show } from 'solid-js';
 
 interface LazyErrorBoundaryProps {
   label?: string;
+  onClose?: () => void;
   children: JSX.Element;
 }
 
-/** Catches dynamic chunk / render failures inside lazy panels and offers retry or full reload. */
+/** Catches dynamic chunk / render failures inside lazy panels and offers retry, close, or reload. */
 export function LazyErrorBoundary(props: LazyErrorBoundaryProps) {
   return (
     <ErrorBoundary
@@ -25,6 +26,15 @@ export function LazyErrorBoundary(props: LazyErrorBoundaryProps) {
             >
               Retry
             </button>
+            <Show when={props.onClose}>
+              <button
+                type="button"
+                onClick={() => props.onClose?.()}
+                class="rounded border border-border-strong bg-surface px-2.5 py-1 text-2xs font-medium text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer"
+              >
+                Close
+              </button>
+            </Show>
             <button
               type="button"
               onClick={() => window.location.reload()}

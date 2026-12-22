@@ -116,6 +116,7 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 		Targets:        targets,
 		PermissionMode: strings.TrimSpace(in.PermissionMode),
 		InitialPrompt:  strings.TrimSpace(in.InitialPrompt),
+		HookSource:     in.HookSource,
 		Status:         status,
 		StatusDetail:   detail,
 		UpdatedAt:      "just now",
@@ -172,7 +173,9 @@ func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (m
 		in.Status == nil &&
 		in.StatusDetail == nil &&
 		in.ClaudeSessionID == nil &&
-		in.InitialPrompt == nil {
+		in.InitialPrompt == nil &&
+		in.CanaryStatus == nil &&
+		in.CanaryMisses == nil {
 		return model.Agent{}, nil, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
 	}
 
@@ -272,6 +275,20 @@ func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (m
 	if in.InitialPrompt != nil {
 		agent.InitialPrompt = strings.TrimSpace(*in.InitialPrompt)
 	}
+	if in.CanaryStatus != nil {
+		clean := strings.TrimSpace(*in.CanaryStatus)
+		if clean != "" && clean != "ok" && clean != "missing" {
+			return model.Agent{}, nil, fmt.Errorf("%w: invalid canary status %q", ErrInvalidInput, clean)
+		}
+		agent.CanaryStatus = clean
+	}
+	if in.CanaryMisses != nil {
+		misses := *in.CanaryMisses
+		if misses < 0 {
+			misses = 0
+		}
+		agent.CanaryMisses = misses
+	}
 	if len(reparented) == 0 &&
 		agent.ParentID == prev.ParentID &&
 		agent.Name == prev.Name &&
@@ -283,7 +300,9 @@ func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (m
 		agent.Status == prev.Status &&
 		agent.StatusDetail == prev.StatusDetail &&
 		agent.ClaudeSessionID == prev.ClaudeSessionID &&
-		agent.InitialPrompt == prev.InitialPrompt {
+		agent.InitialPrompt == prev.InitialPrompt &&
+		agent.CanaryStatus == prev.CanaryStatus &&
+		agent.CanaryMisses == prev.CanaryMisses {
 		return cloneAgent(prev), nil, nil
 	}
 	agent.UpdatedAt = "just now"

@@ -427,6 +427,19 @@ export function TerminalPane() {
         </div>
 
         <div class="flex items-center gap-0.5 shrink-0">
+          <Show when={activeAgent()?.canaryStatus === 'missing'}>
+            <button
+              type="button"
+              onClick={() => setRestartMenuOpen(true)}
+              title={`Context drift warning: Claude stopped starting replies with "Harbor:" (${activeAgent()?.canaryMisses ?? 1} ${(activeAgent()?.canaryMisses ?? 1) === 1 ? 'miss' : 'misses'}). Click Restart → Continue fresh (handoff) to restore sharp adherence.`}
+              class="mr-1 rounded border border-warn-border bg-warn-bg px-1.5 py-0.5 font-mono-code text-2xs font-medium text-warn tabular-nums hover:brightness-110 transition cursor-pointer"
+            >
+              Canary missed
+              {(activeAgent()?.canaryMisses ?? 1) > 1
+                ? ` ×${activeAgent()?.canaryMisses}`
+                : ''}
+            </button>
+          </Show>
           <Show when={activeAgent() && (activeAgent()!.contextTokens ?? 0) > 0}>
             <span
               title={`${activeAgent()!.contextTokens!.toLocaleString()} context tokens in last turn. Use Restart → Continue fresh (handoff) when context grows large.`}
