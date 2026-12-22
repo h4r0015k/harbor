@@ -41,10 +41,17 @@ export interface AgentFileMatch {
   targetName: string;
 }
 
+export interface VersionInfo {
+  version: string;
+  commit?: string;
+  buildDate?: string;
+}
+
 /**
  * HarborAPI is the narrow contract between the SolidJS UI and the Go daemon.
  */
 export interface HarborAPI extends ConnectorsAPI {
+  getVersion(): Promise<VersionInfo>;
   listAgents(): Promise<Agent[]>;
   createAgent(input: CreateAgentInput): Promise<Agent>;
   browseDirs(path?: string): Promise<DirBrowseResponse>;

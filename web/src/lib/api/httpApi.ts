@@ -18,10 +18,18 @@ import type {
 } from '../../types';
 import { apiUrl, jsonRequest } from './config';
 import { httpConnectorsApi } from './connectorsApi';
-import type { AgentFileMatch, HarborAPI, UploadedAttachment } from './types';
+import type {
+  AgentFileMatch,
+  HarborAPI,
+  UploadedAttachment,
+  VersionInfo,
+} from './types';
 
 export const httpApi: HarborAPI = {
   ...httpConnectorsApi,
+  getVersion() {
+    return jsonRequest<VersionInfo>(apiUrl('/api/version'));
+  },
   listAgents() {
     return jsonRequest<Agent[]>(apiUrl('/api/agents'));
   },

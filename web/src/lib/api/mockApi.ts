@@ -91,6 +91,12 @@ function buildTarget(input: CreateTargetInput): WorkspaceTarget {
 
 export const mockApi: HarborAPI = {
   ...mockConnectorsApi,
+  async getVersion() {
+    return {
+      version:
+        (import.meta.env.VITE_APP_VERSION as string | undefined) || 'preview',
+    };
+  },
   async listAgents() {
     const ms = await getMockState();
     return structuredClone(ms.agents);

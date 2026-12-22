@@ -21,6 +21,7 @@ import (
 	"harbor/internal/secrets"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
+	"harbor/internal/version"
 	"harbor/internal/watcher"
 )
 
@@ -107,6 +108,7 @@ func (s *Server) SetAuthToken(token string) {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/version", s.handleVersion)
 	s.mux.HandleFunc("GET /api/secrets", s.handleListSecrets)
 	s.mux.HandleFunc("POST /api/secrets", s.handleCreateSecret)
 	s.mux.HandleFunc("POST /api/secrets/unlock", s.handleUnlockSecrets)
@@ -208,12 +210,16 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, version.Current())
+}
+
 func (s *Server) isAuthorized(r *http.Request) bool {
 	if s.authToken == "" {
 		return true
 	}
 	path := r.URL.Path
-	if path == "/api/health" {
+	if path == "/api/health" || path == "/api/version" {
 		return true
 	}
 	isProtected := strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/ws/") || strings.HasPrefix(path, "/mcp/")

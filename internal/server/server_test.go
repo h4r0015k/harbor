@@ -2184,3 +2184,24 @@ func TestWriteJSONNilSliceEncodesEmptyArray(t *testing.T) {
 		t.Fatalf("writeJSON(nil pointer) = %q, want null", got)
 	}
 }
+
+func TestVersionEndpointAllowedWithoutAuthToken(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.SetAuthToken("secret-token")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/version", nil)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/version status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode /api/version: %v", err)
+	}
+	if strings.TrimSpace(payload.Version) == "" {
+		t.Fatalf("expected non-empty version field, got %s", rec.Body.String())
+	}
+}

@@ -16,7 +16,7 @@ export {
   setMockMode,
   wsUrl,
 } from './api/config';
-export type { AgentFileMatch, UploadedAttachment } from './api/types';
+export type { AgentFileMatch, UploadedAttachment, VersionInfo } from './api/types';
 
 let mockModule: typeof import('./api/mockApi') | null = null;
 let mockModulePromise: Promise<typeof import('./api/mockApi')> | null = null;
@@ -53,6 +53,7 @@ function callApi<K extends keyof HarborAPI>(method: K): HarborAPI[K] {
 }
 
 export const api: HarborAPI = {
+  getVersion: callApi('getVersion'),
   listAgents: callApi('listAgents'),
   createAgent: callApi('createAgent'),
   browseDirs: callApi('browseDirs'),

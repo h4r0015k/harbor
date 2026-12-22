@@ -1,5 +1,6 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
-import { daemonBaseUrl, IS_HOSTED_BUILD, isMockMode } from '../lib/api';
+import { createMemo, createSignal, For, onMount, Show } from 'solid-js';
+import { api, daemonBaseUrl, IS_HOSTED_BUILD, isMockMode } from '../lib/api';
+import type { VersionInfo } from '../lib/api/types';
 import type { Agent } from '../types';
 import {
   activeAgents,
@@ -58,6 +59,22 @@ export function AgentSidebar() {
     Record<string, boolean>
   >({});
   const [linkingAgentId, setLinkingAgentId] = createSignal<string | null>(null);
+  const [versionInfo, setVersionInfo] = createSignal<VersionInfo | null>(
+    import.meta.env.VITE_APP_VERSION
+      ? { version: String(import.meta.env.VITE_APP_VERSION) }
+      : null,
+  );
+
+  onMount(() => {
+    void api
+      .getVersion()
+      .then((info) => {
+        if (info?.version) setVersionInfo(info);
+      })
+      .catch(() => {
+        // Ignore version lookup failures
+      });
+  });
 
   const activeIdSet = createMemo(
     () => new Set(activeAgents().map((a) => a.id)),
@@ -110,6 +127,18 @@ export function AgentSidebar() {
             <span class="text-md font-semibold tracking-tight text-fg">
               harbor
             </span>
+            <Show when={versionInfo()}>
+              {(ver) => (
+                <span
+                  title={[ver().version, ver().commit, ver().buildDate]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  class="font-mono-code text-[10px] text-fg-subtle truncate"
+                >
+                  {ver().version}
+                </span>
+              )}
+            </Show>
             <Show when={needsAttentionCount() > 0}>
               <span
                 title="Agents waiting for your input"

@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      HARBOR_DISABLE_KEYRING: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Verify Go
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Install & Typecheck Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npx tsc --noEmit
+
+      - name: Build Embedded Web UI
+        working-directory: web
+        env:
+          VITE_APP_VERSION: ${{ github.ref_name }}
+        run: npm run build:embed
+
+      - name: Cross-compile & Package Binaries
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          COMMIT="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X harbor/internal/version.Version=${VERSION} -X harbor/internal/version.Commit=${COMMIT} -X harbor/internal/version.BuildDate=${BUILD_DATE}"
+          mkdir -p dist
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="dist/stage-${GOOS}-${GOARCH}"
+            mkdir -p "${STAGE}"
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build -ldflags "${LDFLAGS}" -o "${STAGE}/harbor" ./cmd/harbor
+            cp README.md "${STAGE}/README.md"
+            tar -C "${STAGE}" -czf "dist/harbor_${VERSION}_${GOOS}_${GOARCH}.tar.gz" harbor README.md
+            rm -rf "${STAGE}"
+          done
+
+          (cd dist && sha256sum *.tar.gz > checksums.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

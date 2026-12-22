@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"harbor/internal/server"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
+	"harbor/internal/version"
 	"harbor/internal/watcher"
 	"harbor/internal/webui"
 )
@@ -95,7 +97,14 @@ func main() {
 	demo := flag.Bool("demo", false, "seed sample agents, diffs, plans, and issues if state is empty")
 	uiDir := flag.String("ui-dir", "", "optional directory of built web UI assets (overrides embedded UI)")
 	token := flag.String("token", os.Getenv("HARBOR_TOKEN"), "optional bearer token required for API and WebSocket access")
+	showVersion := flag.Bool("version", false, "print Harbor version and exit")
+	showVersionShort := flag.Bool("v", false, "print Harbor version and exit")
 	flag.Parse()
+
+	if *showVersion || *showVersionShort {
+		fmt.Println(version.String())
+		return
+	}
 
 	authToken := strings.TrimSpace(*token)
 	if !isLoopbackAddr(*addr) && authToken == "" {
@@ -173,7 +182,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("harbor listening on http://%s (ui=%s, cmd=%s, demo=%v)", *addr, uiMode, *cmdName, *demo)
+		log.Printf("harbor %s listening on http://%s (ui=%s, cmd=%s, demo=%v)", version.Current().Version, *addr, uiMode, *cmdName, *demo)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("http server: %v", err)
 		}
