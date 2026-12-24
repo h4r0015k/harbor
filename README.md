@@ -2,9 +2,9 @@
 
 **Steer Claude Code without flying blind.**
 
-Local workbench for running multiple Claude Code sessions in parallel—review versioned plans with step diffs, track real-time working and branch diffs with off-plan and must-review alerts, triage issues and manual/agent tests, inspect linked GitHub PRs with per-comment notes, group linked parent/child epic sessions, store encrypted dev credentials with script/proxy isolation for MCP, and trigger or approve GitHub & Jenkins deployments from one local Go binary.
+A local workbench for running multiple Claude Code sessions in parallel—without losing plans, diffs, review findings, or deploy gates in terminal scrollback. Review versioned plans, live working/branch diffs, GitHub PR threads, QA checks, encrypted MCP secrets, and GitHub/Jenkins deployments from one local Go binary.
 
-**Live preview & hosted SPA:** [https://nikhilsahani.com/harbor/](https://nikhilsahani.com/harbor/)
+**Live preview & hosted UI:** [nikhilsahani.com/harbor](https://nikhilsahani.com/harbor/) · **Latest release:** [v0.1.0](https://github.com/h4r0015k/harbor/releases/tag/v0.1.0)
 
 ![Harbor workbench preview](web/public/og-image.png)
 
@@ -59,12 +59,25 @@ Local workbench for running multiple Claude Code sessions in parallel—review v
 ## Quick Start
 
 ### Prerequisites
-- **Go** (`go` 1.24+ / module targets `go 1.27`)
 - **Claude Code CLI** (`claude` in `PATH`)
 - **Optional:** **GitHub CLI** (`gh`, authenticated) for PR checks, threads, and posting inline review comments
-- **Optional:** **Node.js & npm** (only required if building the embedded UI binary or running the local frontend dev server)
+- **Only if building from source:** **Go 1.27** (`go.mod`) and **Node.js & npm** (for the embedded UI)
 
-### Option A — Single Binary (Go serves embedded UI)
+### Option 1 — Download Prebuilt Binary (Recommended)
+
+Standalone binaries with the web UI embedded are published on [GitHub Releases](https://github.com/h4r0015k/harbor/releases/latest) for `darwin/arm64`, `darwin/amd64`, `linux/amd64`, and `linux/arm64` (with `checksums.txt`):
+
+```bash
+# Example: macOS Apple Silicon (darwin/arm64)
+# Replace darwin_arm64 with darwin_amd64, linux_amd64, or linux_arm64 as needed
+curl -LO https://github.com/h4r0015k/harbor/releases/download/v0.1.0/harbor_v0.1.0_darwin_arm64.tar.gz
+tar -xzf harbor_v0.1.0_darwin_arm64.tar.gz
+./harbor
+```
+
+Then open **`http://127.0.0.1:7777`** (on macOS, run `xattr -d com.apple.quarantine ./harbor` if Gatekeeper prompts for the unsigned binary).
+
+### Option 2 — Build Single Binary from Source
 
 Build the SolidJS bundle and embed it directly into the `./harbor` binary:
 
@@ -78,7 +91,7 @@ make build
 
 Then open **`http://127.0.0.1:7777`**.
 
-### Option B — Hosted UI + Local Daemon (no npm install)
+### Option 3 — Hosted UI + Local Daemon (no npm install)
 
 No frontend build or `npm install` required:
 
@@ -90,7 +103,7 @@ go run ./cmd/harbor
 
 Then open **[https://nikhilsahani.com/harbor/](https://nikhilsahani.com/harbor/)** and click **Connect local** (`127.0.0.1:7777` + Private Network Access CORS is already allowed by default).
 
-### Option C — Full Local Dev (`:7777` + `:5173`)
+### Option 4 — Full Local Dev (`:7777` + `:5173`)
 
 Terminal 1 (Go backend):
 
@@ -152,6 +165,7 @@ Harbor writes session-scoped MCP/hook configuration for each spawned agent autom
 | `-demo` | `false` | Seed sample sessions, plans, diffs, and issues when state is empty. |
 | `-ui-dir` | `""` | Optional directory of built web UI assets (overrides embedded UI). |
 | `-token` | `HARBOR_TOKEN` | Optional bearer token required for API, WebSocket, and remote access (auto-generated on non-loopback binds if omitted). |
+| `-version`, `-v` | `false` | Print Harbor version, commit, and build date, then exit. |
 
 Environment variables:
 
@@ -196,7 +210,7 @@ Press `?` anywhere outside an input to open **Shortcuts & Appearance** (theme + 
 Run backend tests:
 
 ```bash
-go test ./...
+go test -race ./...
 ```
 
 Type-check and build the frontend:
