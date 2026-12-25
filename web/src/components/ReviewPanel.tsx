@@ -39,10 +39,8 @@ import {
 } from './Icons';
 import { LazyErrorBoundary } from './LazyErrorBoundary';
 import { LocalDiffView } from './LocalDiffView';
+import { PlanReviewView } from './PlanReviewView';
 
-const PlanReviewView = lazy(() =>
-  import('./PlanReviewView').then((m) => ({ default: m.PlanReviewView })),
-);
 const IssuesReviewView = lazy(() =>
   import('./IssuesReviewView').then((m) => ({ default: m.IssuesReviewView })),
 );

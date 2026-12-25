@@ -223,7 +223,7 @@ export function Workbench(props: WorkbenchProps) {
   const activeReviewWidth = () =>
     reviewSize() === 'wide'
       ? props.embedded
-        ? 'min(48%, 580px)'
+        ? 'min(50%, 620px)'
         : 'min(56vw, 880px)'
       : `${reviewWidth()}px`;
 
@@ -378,7 +378,9 @@ export function Workbench(props: WorkbenchProps) {
         </LazyErrorBoundary>
       </Show>
       <SecretApprovalToast />
-      <HookPushToast />
+      <Show when={!props.embedded}>
+        <HookPushToast />
+      </Show>
     </div>
   );
 }

@@ -128,16 +128,16 @@ export const INITIAL_AGENTS: Agent[] = [
 
 export const INITIAL_TERMINAL_SCROLLBACK: Record<string, string[]> = {
   'agent-auth-refresh': [
-    '\x1b[90m╭─ harbor cwd: /Users/dev/work/.harbor/worktrees/api-server-auth\x1b[0m\r\n',
-    '\x1b[90m│  --add-dir /Users/dev/work/web-app (repo · feat/auth-refresh-ui)\x1b[0m\r\n',
+    '\x1b[90m╭─ ~/work/.harbor/worktrees/api-auth\x1b[0m\r\n',
+    '\x1b[90m│  --add-dir ~/work/web-app (feat/auth-ui)\x1b[0m\r\n',
     '\x1b[1;36mclaude\x1b[0m \x1b[90mv1.0 · Opus\x1b[0m\r\n\r\n',
-    '\x1b[34m❯\x1b[0m Fix silent 401 loops when refresh token expires concurrently across tabs (backend + frontend client)\r\n\r\n',
+    '\x1b[34m❯\x1b[0m Fix 401 loops on concurrent token refresh\r\n\r\n',
     '\x1b[33m●\x1b[0m \x1b[1mEdit\x1b[0m(api-server/internal/auth/refresh.go)\r\n',
-    '  \x1b[32m+ Added singleflight.Group around RefreshToken to coalesce concurrent calls\x1b[0m\r\n',
+    '  \x1b[32m+ Coalesce RefreshToken via singleflight.Group\x1b[0m\r\n',
     '\x1b[33m●\x1b[0m \x1b[1mEdit\x1b[0m(api-server/internal/auth/middleware.go)\r\n',
-    '  \x1b[32m+ Clear stale cookie header before retrying upstream request\x1b[0m\r\n',
+    '  \x1b[32m+ Clear stale cookie header before retry\x1b[0m\r\n',
     '\x1b[33m●\x1b[0m \x1b[1mEdit\x1b[0m(web-app/src/auth/session.ts)\r\n',
-    '  \x1b[32m+ Share in-flight refresh promise across concurrent fetch retries\x1b[0m\r\n\r\n',
+    '  \x1b[32m+ Share in-flight refresh promise across tabs\x1b[0m\r\n\r\n',
     '\x1b[32m✻ Verifying cross-repo retry behavior...\x1b[0m\r\n\r\n',
     '\x1b[1;32mclaude>\x1b[0m ',
   ],
@@ -1528,7 +1528,7 @@ export const MOCK_SECRETS: SecretEntry[] = [
     hasValue: true,
     updatedAt: 'Today',
     lastUsedAt: '12m ago',
-    lastUsedBy: 'JUNO-3444',
+    lastUsedBy: 'auth-refresh',
   },
   {
     id: 'sec-dev3-admin-token',

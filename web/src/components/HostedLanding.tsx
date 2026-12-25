@@ -17,7 +17,6 @@ import {
   selectAgent,
   setNewAgentModalOpen,
   setReviewTab,
-  setShortcutsModalOpen,
   state,
   theme,
   workspacePanes,
@@ -27,86 +26,30 @@ import {
   IconCopy,
   IconGitHub,
   IconHarbor,
-  IconKeyboard,
+  IconLayoutFull,
+  IconLayoutStd,
   IconMoon,
   IconRotate,
   IconSun,
 } from './Icons';
+import { HostedSections } from './hosted/HostedSections';
+import {
+  BINARY_TARGETS,
+  type BinaryTargetId,
+  detectDefaultBinaryTarget,
+  HARBOR_RELEASE_URL,
+  HARBOR_REPO_URL,
+  HARBOR_VERSION,
+  SCENARIOS,
+  type ScenarioId,
+} from './hosted/hostedData';
 import { type MobileWorkbenchPane, Workbench } from './Workbench';
-
-type ScenarioId =
-  | 'plan'
-  | 'changes'
-  | 'issues'
-  | 'tests'
-  | 'deploy'
-  | 'secrets'
-  | 'spawn';
-
-const SCENARIOS: { id: ScenarioId; label: string; hint: string }[] = [
-  {
-    id: 'plan',
-    label: 'Plan Diff',
-    hint: 'Inspect the v1 → v2 diff badge, edit or skip a step, acknowledge risks, or queue answers and Send for v3.',
-  },
-  {
-    id: 'changes',
-    label: 'Changes',
-    hint: 'Filter Must review hunks across api-server and web-app, toggle viewed state, or click a gutter + to queue line feedback.',
-  },
-  {
-    id: 'issues',
-    label: 'Issues & PR',
-    hint: 'Triage ranked findings, attach per-thread notes on PR comments, or review live CI checks and threads.',
-  },
-  {
-    id: 'tests',
-    label: 'Tests',
-    hint: 'Inspect agent-verified checks, expand post-deploy manual QA steps, or delegate a test to Claude with inline input.',
-  },
-  {
-    id: 'deploy',
-    label: 'Deploy',
-    hint: 'Approve a pending production gate, open the in-pane deploy composer, or send failed run logs straight to Claude.',
-  },
-  {
-    id: 'secrets',
-    label: 'Secrets',
-    hint: 'Store encrypted dev/staging logins, tokens, and URLs locally — reveal, copy, or toggle MCP access per key.',
-  },
-  {
-    id: 'spawn',
-    label: 'Multi-Agent',
-    hint: 'Group linked parent/child epic sessions, run panes side-by-side, or spawn a child carrying over parent plan context.',
-  },
-];
 
 const MOBILE_PANES: { id: MobileWorkbenchPane; label: string }[] = [
   { id: 'sessions', label: 'Sessions' },
   { id: 'terminal', label: 'Terminal' },
   { id: 'review', label: 'Review' },
 ];
-
-const ARCH_NODES = [
-  {
-    title: 'Claude Code (PTY + MCP)',
-    meta: 'harbor_submit_plan · harbor_upsert_tests · harbor_get_secret',
-  },
-  {
-    title: 'Harbor Go Binary',
-    meta: '127.0.0.1:7777 · embedded UI · AES-256-GCM vault · gh',
-  },
-  { title: 'Browser Workbench', meta: 'SolidJS · xterm.js · ws stream' },
-];
-
-const SINGLE_BINARY_QUICKSTART = `git clone https://github.com/h4r0015k/harbor.git
-cd harbor
-(cd web && npm install) && make build
-./harbor`;
-
-const DAEMON_ONLY_QUICKSTART = `git clone https://github.com/h4r0015k/harbor.git
-cd harbor
-go run ./cmd/harbor`;
 
 function Code(props: { children: string }) {
   return (
@@ -120,6 +63,10 @@ export function HostedLanding() {
   const [mobilePane, setMobilePane] =
     createSignal<MobileWorkbenchPane>('review');
   const [copiedKey, setCopiedKey] = createSignal<string | null>(null);
+  const [selectedTarget, setSelectedTarget] = createSignal<BinaryTargetId>(
+    detectDefaultBinaryTarget(),
+  );
+  const [expandedPreview, setExpandedPreview] = createSignal(false);
   const [connectOpen, setConnectOpen] = createSignal(false);
   const [daemonInput, setDaemonInput] = createSignal(daemonBaseUrl());
   const [connecting, setConnecting] = createSignal(false);
@@ -133,6 +80,11 @@ export function HostedLanding() {
   );
 
   const currentTheme = () => getThemeDefinition(theme());
+
+  const activeBinary = createMemo(
+    () =>
+      BINARY_TARGETS.find((t) => t.id === selectedTarget()) ?? BINARY_TARGETS[0],
+  );
 
   const activeScenario = createMemo<ScenarioId>(() => {
     if (secretsOpen()) return 'secrets';
@@ -165,7 +117,17 @@ export function HostedLanding() {
         await connectToLocalDaemon();
       }
     })();
-    onCleanup(() => window.clearTimeout(copyTimer));
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && expandedPreview()) {
+        setExpandedPreview(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    onCleanup(() => {
+      window.clearTimeout(copyTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    });
   });
 
   const applyScenario = (id: ScenarioId) => {
@@ -211,6 +173,13 @@ export function HostedLanding() {
     }
   };
 
+  const tryScenarioAndScroll = (id: ScenarioId) => {
+    applyScenario(id);
+    document
+      .getElementById('preview')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const handleConnectClick = async () => {
     if (localDaemonDetected()) {
       setConnecting(true);
@@ -253,24 +222,40 @@ export function HostedLanding() {
       {/* Sticky Navigation */}
       <header class="sticky top-0 z-40 h-[52px] border-b border-border bg-[var(--nav-bg)] backdrop-blur-md">
         <div class="mx-auto flex h-full max-w-[1400px] items-center justify-between gap-4 px-4 sm:px-6">
-          <a href="#top" class="inline-flex items-center gap-2.5 min-w-0">
-            <span class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border-strong bg-surface text-accent">
-              <IconHarbor class="h-3.5 w-3.5" />
-            </span>
-            <span class="font-mono-code text-[15px] font-bold tracking-tight text-fg">
-              harbor
-            </span>
-          </a>
+          <div class="flex items-center gap-2.5 min-w-0">
+            <a href="#top" class="inline-flex items-center gap-2.5 min-w-0">
+              <span class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border-strong bg-surface text-accent">
+                <IconHarbor class="h-3.5 w-3.5" />
+              </span>
+              <span class="font-mono-code text-[15px] font-bold tracking-tight text-fg">
+                harbor
+              </span>
+            </a>
+            <a
+              href={HARBOR_RELEASE_URL}
+              target="_blank"
+              rel="noreferrer"
+              class="hidden sm:inline-flex items-center rounded border border-border bg-surface px-1.5 py-0.5 font-mono-code text-[10px] text-fg-muted hover:border-border-strong hover:text-fg transition"
+            >
+              {HARBOR_VERSION}
+            </a>
+          </div>
 
-          <nav aria-label="Primary" class="flex items-center gap-2">
+          <nav aria-label="Primary" class="flex items-center gap-1.5 sm:gap-2">
+            <a
+              href="#architecture"
+              class="hidden md:inline-flex h-[30px] items-center rounded-md px-2.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition"
+            >
+              How it works
+            </a>
             <a
               href="#quickstart"
               class="hidden sm:inline-flex h-[30px] items-center rounded-md px-2.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition"
             >
-              Quickstart
+              Download
             </a>
             <a
-              href="https://github.com/h4r0015k/harbor"
+              href={HARBOR_REPO_URL}
               target="_blank"
               rel="noreferrer"
               class="inline-flex h-[30px] items-center gap-1.5 rounded-md px-2.5 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg transition"
@@ -292,16 +277,6 @@ export function HostedLanding() {
               >
                 <IconMoon class="h-3.5 w-3.5" />
               </Show>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShortcutsModalOpen(true)}
-              title="Shortcuts & appearance (?)"
-              class="hidden sm:inline-flex h-[30px] items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-xs text-fg-muted hover:border-border-strong hover:bg-surface-2 hover:text-fg transition cursor-pointer"
-            >
-              <IconKeyboard class="h-3.5 w-3.5" />
-              <span>Appearance</span>
             </button>
 
             <div class="relative" data-connect-anchor>
@@ -378,84 +353,98 @@ export function HostedLanding() {
 
       {/* Compact Editorial Hero */}
       <section id="top" class="hero-grid-bg border-b border-border">
-        <div class="mx-auto flex max-w-[1400px] flex-wrap items-end justify-between gap-6 px-4 py-5 sm:px-6">
-          <div class="max-w-[680px]">
-            <h1 class="text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.035em] text-fg">
+        <div class="mx-auto flex max-w-[1400px] flex-wrap items-end justify-between gap-6 px-4 py-6 sm:px-6">
+          <div class="max-w-[700px]">
+            <div class="mb-2 inline-flex items-center gap-2 font-mono-code text-[11px] text-fg-muted">
+              <span class="text-accent">{HARBOR_VERSION}</span>
+              <span aria-hidden="true">·</span>
+              <span>macOS &amp; Linux</span>
+              <span aria-hidden="true">·</span>
+              <span>Single Go binary</span>
+              <span aria-hidden="true">·</span>
+              <span>Zero cloud</span>
+            </div>
+            <h1 class="text-[28px] sm:text-[34px] font-bold leading-[1.12] tracking-[-0.035em] text-fg">
               Steer Claude Code without flying blind.
             </h1>
-            <p class="mt-1.5 max-w-[65ch] text-md text-fg-muted">
-              Inspect versioned plans before edits land, catch off-plan diffs in
-              real time, triage issues, QA checklists, and live GitHub PRs, and
-              manage deployments, stats, and encrypted dev secrets — all from one
-              local daemon.
+            <p class="mt-2 max-w-[66ch] text-md text-fg-muted">
+              Run parallel Claude Code sessions from one local Go binary—with
+              versioned plan diffs, live off-plan file guards, PR threads, QA
+              checks, deploy gates, and an encrypted MCP secrets vault.
             </p>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                copyText(
-                  'hero-clone',
-                  'git clone https://github.com/h4r0015k/harbor.git',
-                )
-              }
-              title="Copy git clone command"
+              onClick={() => copyText('hero-install', activeBinary().command)}
+              title={`Copy ${activeBinary().label} install command`}
               class="inline-flex h-[34px] items-center gap-2.5 rounded-md border border-border-strong bg-canvas px-3 font-mono-code text-xs text-fg-muted hover:border-fg-subtle hover:text-fg transition cursor-pointer"
             >
-              <span>$ git clone github.com/h4r0015k/harbor</span>
+              <span class="truncate max-w-[260px] sm:max-w-[340px]">
+                $ curl -LO .../{activeBinary().archive}
+              </span>
               <span
-                class={`inline-flex items-center gap-1 font-sans text-2xs ${
-                  copiedKey() === 'hero-clone' ? 'text-ok' : 'text-fg-subtle'
+                class={`inline-flex items-center gap-1 font-sans text-2xs shrink-0 ${
+                  copiedKey() === 'hero-install' ? 'text-ok' : 'text-fg-subtle'
                 }`}
               >
                 <Show
-                  when={copiedKey() === 'hero-clone'}
+                  when={copiedKey() === 'hero-install'}
                   fallback={<IconCopy class="h-3 w-3" />}
                 >
                   <IconCheck class="h-3 w-3" />
                 </Show>
-                <span>{copiedKey() === 'hero-clone' ? 'Copied' : 'Copy'}</span>
+                <span>
+                  {copiedKey() === 'hero-install' ? 'Copied' : 'Copy'}
+                </span>
               </span>
             </button>
             <a
               href="#quickstart"
               class="inline-flex h-[34px] items-center rounded-md bg-primary-bg px-3.5 text-xs font-semibold text-primary-fg hover:bg-primary-hover transition"
             >
-              Run locally
+              Download {HARBOR_VERSION}
             </a>
           </div>
         </div>
       </section>
 
-      <main class="mx-auto max-w-[1400px] px-4 pb-14 pt-3.5 sm:px-6">
+      <main class="mx-auto max-w-[1400px] px-4 pb-14 pt-4 sm:px-6">
         {/* Guided Workflow Bar */}
-        <div class="mb-2.5 space-y-2">
-          <div
-            role="tablist"
-            aria-label="Workflow views"
-            class="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] border border-border bg-surface p-[3px]"
-          >
-            <For each={SCENARIOS}>
-              {(sc) => {
-                const active = () => activeScenario() === sc.id;
-                return (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={active()}
-                    onClick={() => applyScenario(sc.id)}
-                    class={`h-[26px] rounded-[5px] px-2.5 text-xs font-medium transition cursor-pointer ${
-                      active()
-                        ? 'bg-surface-3 text-fg shadow-[inset_0_0_0_1px_var(--border-strong)]'
-                        : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
-                    }`}
-                  >
-                    {sc.label}
-                  </button>
-                );
-              }}
-            </For>
+        <div id="preview" class="mb-2.5 space-y-2 scroll-mt-16">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="Workflow views"
+              class="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] border border-border bg-surface p-[3px]"
+            >
+              <For each={SCENARIOS}>
+                {(sc) => {
+                  const active = () => activeScenario() === sc.id;
+                  return (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active()}
+                      onClick={() => applyScenario(sc.id)}
+                      class={`h-[26px] rounded-[5px] px-2.5 text-xs font-medium transition cursor-pointer ${
+                        active()
+                          ? 'bg-surface-3 text-fg shadow-[inset_0_0_0_1px_var(--border-strong)]'
+                          : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
+                      }`}
+                    >
+                      {sc.label}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+
+            <div class="hidden sm:inline-flex items-center gap-1.5 font-mono-code text-[11px] text-fg-subtle">
+              <span class="h-1.5 w-1.5 rounded-full bg-ok" />
+              <span>Live interactive workbench</span>
+            </div>
           </div>
 
           <div class="flex items-center gap-2 text-xs text-fg-muted">
@@ -466,10 +455,21 @@ export function HostedLanding() {
           </div>
         </div>
 
+        <Show when={expandedPreview()}>
+          <div
+            onClick={() => setExpandedPreview(false)}
+            class="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]"
+          />
+        </Show>
+
         {/* Framed Real SolidJS Workbench */}
         <section
           aria-label="Harbor Workbench"
-          class="flex h-[clamp(520px,calc(100vh-230px),720px)] flex-col overflow-hidden rounded-[9px] border border-border-strong bg-canvas shadow-[var(--workbench-shadow)]"
+          class={
+            expandedPreview()
+              ? 'fixed inset-3 z-50 flex flex-col overflow-hidden rounded-[9px] border border-border-strong bg-canvas shadow-[var(--workbench-shadow)]'
+              : 'flex h-[clamp(560px,calc(100vh-195px),760px)] flex-col overflow-hidden rounded-[9px] border border-border-strong bg-canvas shadow-[var(--workbench-shadow)]'
+          }
         >
           <div class="flex h-8 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-3">
             <div class="flex items-center gap-1.5" aria-hidden="true">
@@ -482,7 +482,7 @@ export function HostedLanding() {
               <span>·</span>
               <span>127.0.0.1:7777</span>
             </div>
-            <div class="flex items-center gap-2.5">
+            <div class="flex items-center gap-2">
               <span class="hidden sm:inline text-2xs text-fg-subtle">
                 Press{' '}
                 <kbd class="rounded border border-border bg-surface-2 px-1 font-mono-code text-fg">
@@ -498,6 +498,24 @@ export function HostedLanding() {
               >
                 <IconRotate class="h-3 w-3" />
                 <span>Reset</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpandedPreview((v) => !v)}
+                title={
+                  expandedPreview()
+                    ? 'Exit full preview (Esc)'
+                    : 'Expand preview'
+                }
+                class="hidden sm:inline-flex items-center gap-1 rounded border border-border bg-canvas px-2 py-0.5 text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
+              >
+                <Show
+                  when={expandedPreview()}
+                  fallback={<IconLayoutFull class="h-3 w-3" />}
+                >
+                  <IconLayoutStd class="h-3 w-3" />
+                </Show>
+                <span>{expandedPreview() ? 'Exit' : 'Expand'}</span>
               </button>
             </div>
           </div>
@@ -530,238 +548,13 @@ export function HostedLanding() {
           <Workbench embedded mobilePane={mobilePane()} />
         </section>
 
-        {/* How Harbor Works */}
-        <section class="mt-11" aria-labelledby="how-heading">
-          <div class="mb-3.5 flex flex-wrap items-baseline justify-between gap-3">
-            <h2
-              id="how-heading"
-              class="text-[16px] font-semibold tracking-[-0.02em] text-fg"
-            >
-              How Harbor Works
-            </h2>
-            <span class="font-mono-code text-xs text-fg-subtle">
-              PTY + MCP + fsnotify + GitHub CLI
-            </span>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 overflow-hidden rounded-lg border border-border bg-canvas">
-            <div class="border-b border-border md:border-r p-5">
-              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                01 · Versioned Plans &amp; Gates
-              </div>
-              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Review <Code>v1 → v2</Code> diffs, not overwritten prose
-              </h3>
-              <p class="text-sm leading-relaxed text-fg-muted">
-                Agents submit structured plans through{' '}
-                <Code>harbor_submit_plan</Code>. Inspect added, edited, and
-                removed steps between versions, edit or skip steps inline, and
-                require open decisions and risk checks before execution starts.
-              </p>
-            </div>
-
-            <div class="border-b border-border p-5">
-              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                02 · Live Diff &amp; Must-Review Flags
-              </div>
-              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Spotlight risky files and off-plan changes
-              </h3>
-              <p class="text-sm leading-relaxed text-fg-muted">
-                Harbor tracks viewed state across linked repos and worktrees,
-                highlights files flagged <Code>Must review</Code> by Claude or
-                edited outside the approved plan, and queues line-anchored notes
-                into Claude&apos;s PTY.
-              </p>
-            </div>
-
-            <div class="border-b border-border md:border-r p-5">
-              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                03 · Issues &amp; Live GitHub PRs
-              </div>
-              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Triage findings, track resolutions &amp; PR threads
-              </h3>
-              <p class="text-sm leading-relaxed text-fg-muted">
-                Rank findings from <Code>CRITICAL</Code> to <Code>LOW</Code>,
-                mark fixed or deferred items resolved via{' '}
-                <Code>harbor_update_issue</Code>, auto-link pushed branch PRs,
-                and post inline comments via <Code>gh</Code>.
-              </p>
-            </div>
-
-            <div class="border-b border-border p-5">
-              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                04 · Tests &amp; Manual QA
-              </div>
-              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Separate Claude verification from manual QA
-              </h3>
-              <p class="text-sm leading-relaxed text-fg-muted">
-                Publish local and post-deploy test checklists via{' '}
-                <Code>harbor_upsert_tests</Code>. Keep passing agent runs tidy,
-                track manual QA items step by step, or delegate a test to Claude
-                with inline tokens and context.
-              </p>
-            </div>
-
-            <div class="border-b md:border-b-0 md:border-r border-border p-5">
-              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                05 · Multi-Repo Deployments &amp; Gates
-              </div>
-              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Dispatch GitHub &amp; Jenkins workflows in one view
-              </h3>
-              <p class="text-sm leading-relaxed text-fg-muted">
-                Inspect active environments across touched repos, deploy a
-                branch in one go across GitHub Actions or Jenkins, approve gates,
-                and send failed run logs to Claude on{' '}
-                <Code>127.0.0.1:7777</Code>.
-              </p>
-            </div>
-
-            <div class="p-5">
-              <div class="mb-1.5 font-mono-code text-2xs tracking-wide text-accent">
-                06 · Encrypted Secrets
-              </div>
-              <h3 class="mb-1.5 text-md font-semibold tracking-tight text-fg">
-                Local AES-256-GCM dev vault
-              </h3>
-              <p class="text-sm leading-relaxed text-fg-muted">
-                Store encrypted dev/staging logins, tokens, and URLs locally
-                with per-key <Code>MCP On</Code>, approval prompts, and HTTP
-                proxy isolation for <Code>harbor_run_with_secrets</Code>.
-              </p>
-            </div>
-          </div>
-
-          {/* Minimal Architecture Strip */}
-          <div
-            aria-label="Local architecture"
-            class="mt-5 grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-3 rounded-lg border border-border bg-surface px-5 py-4"
-          >
-            <For each={ARCH_NODES}>
-              {(node, idx) => (
-                <>
-                  <Show when={idx() > 0}>
-                    <div
-                      aria-hidden="true"
-                      class="text-center font-mono-code text-xs text-fg-subtle rotate-90 md:rotate-0"
-                    >
-                      ⇄
-                    </div>
-                  </Show>
-                  <div class="rounded-md border border-border bg-canvas px-3.5 py-2.5">
-                    <div class="text-xs font-semibold text-fg">{node.title}</div>
-                    <div class="mt-0.5 font-mono-code text-2xs text-fg-subtle">
-                      {node.meta}
-                    </div>
-                  </div>
-                </>
-              )}
-            </For>
-          </div>
-        </section>
-
-        {/* Quick Start */}
-        <section id="quickstart" class="mt-11" aria-labelledby="qs-heading">
-          <div class="mb-3.5 flex flex-wrap items-baseline justify-between gap-3">
-            <h2
-              id="qs-heading"
-              class="text-[16px] font-semibold tracking-[-0.02em] text-fg"
-            >
-              Quick Start
-            </h2>
-            <span class="text-xs text-fg-subtle">
-              One Go binary with embedded UI, or connect this hosted page to a
-              local daemon
-            </span>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div class="overflow-hidden rounded-lg border border-border bg-canvas">
-              <div class="flex items-center justify-between border-b border-border bg-surface px-3.5 py-2 text-xs font-semibold text-fg">
-                <span>1. Single binary (API + embedded UI)</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    copyText('qs-single', SINGLE_BINARY_QUICKSTART)
-                  }
-                  class="rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-normal text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
-                >
-                  {copiedKey() === 'qs-single' ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-              <div class="p-3.5">
-                <pre class="m-0 overflow-x-auto font-mono-code text-xs leading-relaxed text-fg-muted">
-                  {SINGLE_BINARY_QUICKSTART}
-                </pre>
-                <p class="mt-2.5 text-xs text-fg-muted">
-                  Serves both API and UI on <Code>http://127.0.0.1:7777</Code> —
-                  no separate frontend server.
-                </p>
-              </div>
-            </div>
-
-            <div class="overflow-hidden rounded-lg border border-border bg-canvas">
-              <div class="flex items-center justify-between border-b border-border bg-surface px-3.5 py-2 text-xs font-semibold text-fg">
-                <span>2. Or daemon only + hosted UI (no Node.js)</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    copyText('qs-daemon', DAEMON_ONLY_QUICKSTART)
-                  }
-                  class="rounded border border-border bg-canvas px-2 py-0.5 text-2xs font-normal text-fg-muted hover:border-border-strong hover:text-fg transition cursor-pointer"
-                >
-                  {copiedKey() === 'qs-daemon' ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-              <div class="p-3.5">
-                <pre class="m-0 overflow-x-auto font-mono-code text-xs leading-relaxed text-fg-muted">
-                  {DAEMON_ONLY_QUICKSTART}
-                </pre>
-                <p class="mt-2.5 text-xs text-fg-muted">
-                  Click <strong class="text-fg">Connect local</strong> in the
-                  top bar to attach this hosted UI to{' '}
-                  <Code>127.0.0.1:7777</Code>.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <p class="mt-2.5 text-xs text-fg-subtle">
-            Requires Go, Claude Code CLI (<Code>claude</Code>), Node.js (only
-            when building the embedded UI binary), and optionally GitHub CLI (
-            <Code>gh</Code>) for live PRs, inline review comments, and
-            deployments.
-          </p>
-        </section>
-
-        {/* Footer */}
-        <footer class="mt-11 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-xs text-fg-subtle">
-          <span class="inline-flex items-center gap-2">
-            <IconHarbor class="h-3.5 w-3.5" />
-            <span>Harbor · Local workbench for Claude Code</span>
-          </span>
-          <span class="flex items-center gap-4">
-            <a
-              href="https://github.com/h4r0015k/harbor"
-              target="_blank"
-              rel="noreferrer"
-              class="hover:text-fg hover:underline"
-            >
-              github.com/h4r0015k/harbor
-            </a>
-            <a
-              href="https://github.com/h4r0015k/harbor/issues"
-              target="_blank"
-              rel="noreferrer"
-              class="hover:text-fg hover:underline"
-            >
-              Issues
-            </a>
-          </span>
-        </footer>
+        <HostedSections
+          copiedKey={copiedKey()}
+          onCopy={copyText}
+          selectedTarget={selectedTarget()}
+          onSelectTarget={setSelectedTarget}
+          onTryScenario={tryScenarioAndScroll}
+        />
       </main>
     </div>
   );
