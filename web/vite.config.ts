@@ -4,7 +4,28 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   base: process.env.VITE_BASE || '/',
-  plugins: [solid(), tailwindcss()],
+  plugins: [
+    solid(),
+    tailwindcss(),
+    {
+      name: 'harbor-hosted-umami',
+      transformIndexHtml() {
+        if (process.env.VITE_HOSTED !== '1') return [];
+        return [
+          {
+            tag: 'script',
+            attrs: {
+              defer: true,
+              src: 'https://cloud.umami.is/script.js',
+              'data-website-id': '17effa21-8dd3-4992-af5e-b51e2f83e7f9',
+              'data-domains': 'nikhilsahani.com',
+            },
+            injectTo: 'head',
+          },
+        ];
+      },
+    },
+  ],
   build: {
     rollupOptions: {
       output: {
