@@ -203,8 +203,32 @@ export const ARCH_NODES = [
     meta: '127.0.0.1:7777 · fsnotify · AES-256-GCM vault',
   },
   {
-    title: 'Browser Workbench',
+    title: 'Browser Web UI',
     meta: 'Embedded UI or hosted SPA · WS + SSE',
+  },
+];
+
+export interface HostedFaqItem {
+  q: string;
+  a: string;
+}
+
+export const HOSTED_FAQS: HostedFaqItem[] = [
+  {
+    q: 'Does Harbor wrap the Anthropic API or run my real claude CLI?',
+    a: 'Harbor spawns your real claude binary inside a Go PTY and streams I/O over WebSockets to xterm.js. Existing hooks, CLAUDE.md files, permissions, MCP servers, and --resume work identically to running claude in your terminal.',
+  },
+  {
+    q: 'How does Harbor handle parallel Claude Code sessions?',
+    a: 'Each session keeps its own live PTY buffer, right-hand review tabs, and scoped repository or git worktree path. You can link child sessions under an epic parent, toggle side-by-side split panes, and follow hook-based status updates without polling scrollback.',
+  },
+  {
+    q: 'Does Harbor require Docker, a database, or a cloud account?',
+    a: 'No. Harbor ships as a single Go binary for macOS and Linux binding strictly to 127.0.0.1:7777, saving session state locally in ~/.harbor/state.json and encrypting secrets in ~/.harbor/secrets.enc with AES-256-GCM.',
+  },
+  {
+    q: "How is Harbor different from Anthropic's Console Playground (formerly Workbench) or Claude Code on the web?",
+    a: "Anthropic's Console Playground is for testing raw API prompts, and Claude Code on the web runs in Anthropic-managed cloud containers. Harbor is an open-source local browser UI for running and reviewing local claude CLI sessions against your own repos on your machine.",
   },
 ];
 

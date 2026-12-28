@@ -365,12 +365,12 @@ export function HostedLanding() {
               <span>Zero cloud</span>
             </div>
             <h1 class="text-[28px] sm:text-[34px] font-bold leading-[1.12] tracking-[-0.035em] text-fg">
-              Steer Claude Code without flying blind.
+              Local Web UI for Parallel Claude Code Sessions.
             </h1>
             <p class="mt-2 max-w-[66ch] text-md text-fg-muted">
-              Run parallel Claude Code sessions from one local Go binary—with
-              versioned plan diffs, live off-plan file guards, PR threads, QA
-              checks, deploy gates, and an encrypted MCP secrets vault.
+              Steer multiple Claude Code sessions from one local Go
+              binary—without losing versioned plan diffs, off-plan file edits,
+              PR threads, QA checks, or deploy gates in terminal scrollback.
             </p>
           </div>
 
@@ -443,7 +443,7 @@ export function HostedLanding() {
 
             <div class="hidden sm:inline-flex items-center gap-1.5 font-mono-code text-[11px] text-fg-subtle">
               <span class="h-1.5 w-1.5 rounded-full bg-ok" />
-              <span>Live interactive workbench</span>
+              <span>Live interactive preview</span>
             </div>
           </div>
 
@@ -464,7 +464,7 @@ export function HostedLanding() {
 
         {/* Framed Real SolidJS Workbench */}
         <section
-          aria-label="Harbor Workbench"
+          aria-label="Harbor Interactive Preview"
           class={
             expandedPreview()
               ? 'fixed inset-3 z-50 flex flex-col overflow-hidden rounded-[9px] border border-border-strong bg-canvas shadow-[var(--workbench-shadow)]'

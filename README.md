@@ -2,7 +2,7 @@
 
 **Steer Claude Code without flying blind.**
 
-A local workbench for running multiple Claude Code sessions in parallel—without losing plans, diffs, review findings, or deploy gates in terminal scrollback. Review versioned plans, live working/branch diffs, GitHub PR threads, QA checks, encrypted MCP secrets, and GitHub/Jenkins deployments from one local Go binary.
+An open-source local web UI and session dashboard for running multiple Claude Code sessions in parallel—without losing plans, diffs, review findings, or deploy gates in terminal scrollback. Review versioned plans, live working/branch diffs, GitHub PR threads, QA checks, encrypted MCP secrets, and GitHub/Jenkins deployments from one local Go binary.
 
 **Live preview & hosted UI:** [nikhilsahani.com/harbor](https://nikhilsahani.com/harbor/) · **Latest release:** [v0.1.0](https://github.com/h4r0015k/harbor/releases/tag/v0.1.0)
 
@@ -49,7 +49,7 @@ A local workbench for running multiple Claude Code sessions in parallel—withou
 - Store dev/staging passwords, tokens, URLs, and optional account **username/email** locally in AES-256-GCM encrypted `~/.harbor/secrets.enc` (OS keyring master key when available, falling back to `0600` `~/.harbor/secrets.key`).
 - Toggle **MCP On**, **`Proxy Only`** (script-only injection where `harbor_get_secret` cannot return raw values), per-call approval prompts, and secret-access toast alerts—while recording audit usage on `harbor_list_secrets`, `harbor_get_secret`, and `harbor_run_with_secrets`.
 
-### 7. Multi-Session Workbench
+### 7. Parallel Sessions & Split Panes
 - Browse local directories in the **New Session** modal with git repo, worktree, branch, and protected-branch detection plus selectable Start Mode (`Ask`, `Plan`, `Auto-edit`) and optional initial model.
 - Link related sessions under an epic parent (**Spawn linked child** or **Link under session**) to organize worktrees cleanly in the sidebar and optionally seed child sessions with parent repos and plan context.
 - Switch between active sessions without killing running terminals (with per-agent PTY scrollback, per-session right-pane tab state, and Claude `--resume` persistence), click local screenshot paths printed in the terminal to open Harbor's built-in lightbox viewer (`←`/`→`, zoom, copy path), or toggle **Multi** view for side-by-side panes.

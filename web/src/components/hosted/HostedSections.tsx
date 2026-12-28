@@ -6,6 +6,7 @@ import {
   HARBOR_RELEASE_URL,
   HARBOR_REPO_URL,
   HARBOR_VERSION,
+  HOSTED_FAQS,
   PRINCIPLES,
   type ScenarioId,
   WORKFLOW_CARDS,
@@ -30,7 +31,7 @@ export function HostedSections(props: HostedSectionsProps) {
             id="arch-heading"
             class="text-[17px] font-semibold tracking-[-0.02em] text-fg"
           >
-            Why a Local PTY Workbench
+            Why a Local PTY Web UI
           </h2>
           <span class="font-mono-code text-xs text-fg-subtle">
             PTY + Hooks + MCP + fsnotify
@@ -90,7 +91,7 @@ export function HostedSections(props: HostedSectionsProps) {
               id="how-heading"
               class="text-[17px] font-semibold tracking-[-0.02em] text-fg"
             >
-              Inside the Workbench
+              Plans, Live Diffs, PRs &amp; Deploy Gates in One View
             </h2>
             <p class="mt-0.5 text-xs text-fg-muted">
               Click any workflow below to jump straight to that view in the live
@@ -139,11 +140,42 @@ export function HostedSections(props: HostedSectionsProps) {
         onSelectTarget={props.onSelectTarget}
       />
 
+      {/* Technical FAQ */}
+      <section id="faq" class="mt-14 scroll-mt-16" aria-labelledby="faq-heading">
+        <div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
+          <h2
+            id="faq-heading"
+            class="text-[17px] font-semibold tracking-[-0.02em] text-fg"
+          >
+            Frequently Asked Questions
+          </h2>
+          <span class="font-mono-code text-xs text-fg-subtle">
+            PTY · Worktrees · Privacy
+          </span>
+        </div>
+
+        <div class="space-y-2">
+          <For each={HOSTED_FAQS}>
+            {(item) => (
+              <details class="rounded-lg border border-border bg-canvas px-4 py-3">
+                <summary class="cursor-pointer list-none text-sm font-medium text-fg flex items-center justify-between gap-3">
+                  <span>{item.q}</span>
+                  <span class="font-mono-code text-xs text-fg-subtle shrink-0">+</span>
+                </summary>
+                <p class="mt-2 text-sm leading-relaxed text-fg-muted">
+                  {item.a}
+                </p>
+              </details>
+            )}
+          </For>
+        </div>
+      </section>
+
       {/* Footer */}
       <footer class="mt-14 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5 text-xs text-fg-subtle">
         <span class="inline-flex items-center gap-2">
           <IconHarbor class="h-3.5 w-3.5" />
-          <span>Harbor {HARBOR_VERSION} · Local workbench for Claude Code</span>
+          <span>Harbor {HARBOR_VERSION} · Open-source local web UI for Claude Code</span>
         </span>
         <span class="flex flex-wrap items-center gap-4">
           <a

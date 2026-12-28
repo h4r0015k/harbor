@@ -3,10 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Harbor — Local Workbench for Claude Code</title>
+    <title>Harbor — Local Web UI for Parallel Claude Code Sessions</title>
     <meta
       name="description"
-      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve review findings, track live GitHub PRs, and manage deployments from one daemon."
+      content="Open-source local web UI and session dashboard for Claude Code on macOS and Linux. Run parallel PTY sessions, review versioned plans and live git diffs, triage PR threads, and manage deploy gates from one Go binary."
+    />
+    <meta
+      name="keywords"
+      content="Claude Code web UI, Claude Code GUI, Claude Code parallel sessions, Claude Code dashboard, Claude Code diff viewer, Harbor, MCP, Go PTY"
     />
     <meta name="robots" content="index, follow" />
     <meta name="author" content="Nikhil Sahani" />
@@ -17,10 +21,10 @@
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Harbor" />
-    <meta property="og:title" content="Harbor — Local Workbench for Claude Code" />
+    <meta property="og:title" content="Harbor — Local Web UI for Parallel Claude Code Sessions" />
     <meta
       property="og:description"
-      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve review findings, track live GitHub PRs, and manage deployments from one daemon."
+      content="Open-source local web UI and session dashboard for Claude Code on macOS and Linux. Run parallel PTY sessions, review versioned plans and live git diffs, triage PR threads, and manage deploy gates from one Go binary."
     />
     <meta property="og:url" content="https://nikhilsahani.com/harbor/" />
     <meta property="og:image" content="https://nikhilsahani.com/harbor/og-image.png" />
@@ -28,15 +32,15 @@
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="Harbor — Local Workbench for Claude Code showing sessions, terminal, and Plan v1 to v2 review diff"
+      content="Harbor — Local Web UI for Parallel Claude Code Sessions showing sessions, terminal, and Plan v1 to v2 review diff"
     />
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Harbor — Local Workbench for Claude Code" />
+    <meta name="twitter:title" content="Harbor — Local Web UI for Parallel Claude Code Sessions" />
     <meta
       name="twitter:description"
-      content="Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve review findings, track live GitHub PRs, and manage deployments from one daemon."
+      content="Open-source local web UI and session dashboard for Claude Code on macOS and Linux. Run parallel PTY sessions, review versioned plans and live git diffs, triage PR threads, and manage deploy gates from one Go binary."
     />
     <meta name="twitter:image" content="https://nikhilsahani.com/harbor/og-image.png" />
 
@@ -49,26 +53,69 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "Harbor",
-        "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "macOS, Linux",
-        "description": "Local workbench for Claude Code: review versioned plans with step diffs, catch off-plan edits in real time, resolve ranked findings, track live GitHub PRs, and trigger deployments.",
-        "url": "https://nikhilsahani.com/harbor/",
-        "codeRepository": "https://github.com/h4r0015k/harbor",
-        "author": {
-          "@type": "Person",
-          "@id": "https://nikhilsahani.com/#person",
-          "name": "Nikhil Sahani",
-          "alternateName": "h4r0015k",
-          "url": "https://nikhilsahani.com/",
-          "sameAs": ["https://github.com/h4r0015k"]
-        },
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        }
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "Harbor",
+            "alternateName": "Harbor Claude Code Web UI",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "macOS, Linux",
+            "keywords": "Claude Code web UI, Claude Code GUI, Claude Code parallel sessions, Claude Code dashboard, Claude Code diff viewer, MCP",
+            "description": "Open-source local web UI and session dashboard for Claude Code: run parallel PTY sessions, inspect versioned plans with step diffs, catch off-plan edits in real time, resolve ranked findings, track live GitHub PRs, and trigger deployments from one Go binary.",
+            "url": "https://nikhilsahani.com/harbor/",
+            "codeRepository": "https://github.com/h4r0015k/harbor",
+            "author": {
+              "@type": "Person",
+              "@id": "https://nikhilsahani.com/#person",
+              "name": "Nikhil Sahani",
+              "alternateName": "h4r0015k",
+              "url": "https://nikhilsahani.com/",
+              "sameAs": ["https://github.com/h4r0015k"]
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Does Harbor wrap the Anthropic API or run my real claude CLI?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Harbor spawns your real claude binary inside a Go PTY and streams I/O over WebSockets to xterm.js. Existing hooks, CLAUDE.md files, permissions, MCP servers, and --resume work identically to running claude in your terminal."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How does Harbor handle parallel Claude Code sessions?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Each session keeps its own live PTY buffer, right-hand review tabs, and scoped repository or git worktree path. You can link child sessions under an epic parent, toggle side-by-side split panes, and follow hook-based status updates without polling scrollback."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Harbor require Docker, a database, or a cloud account?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Harbor ships as a single Go binary for macOS and Linux binding strictly to 127.0.0.1:7777, saving session state locally in ~/.harbor/state.json and encrypting secrets in ~/.harbor/secrets.enc with AES-256-GCM."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How is Harbor different from Anthropic's Console Playground (formerly Workbench) or Claude Code on the web?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Anthropic's Console Playground is for testing raw API prompts, and Claude Code on the web runs in Anthropic-managed cloud containers. Harbor is an open-source local browser UI for running and reviewing local claude CLI sessions against your own repos on your machine."
+                }
+              }
+            ]
+          }
+        ]
       }
     </script>
 
@@ -131,16 +178,17 @@
   <body class="antialiased">
     <div id="root">
       <main class="sr-only">
-        <h1>Harbor — Local Workbench for Claude Code</h1>
+        <h1>Harbor — Local Web UI for Parallel Claude Code Sessions</h1>
         <p>
-          Local workbench for Claude Code. Inspect versioned plans, watch live diffs, resolve
-          findings, track live GitHub PRs, and manage deployments from one daemon.
+          Open-source local web UI and session dashboard for Claude Code on macOS and Linux. Run
+          parallel PTY sessions, inspect versioned plans, watch live git diffs, resolve findings,
+          track live GitHub PRs, and manage deployments from one Go binary.
         </p>
         <ul>
-          <li><strong>Versioned Plans &amp; Gates:</strong> Compare v1 → v2 plan diffs, edit or skip steps inline, and settle open decisions before execution.</li>
-          <li><strong>Live Diff &amp; Scope Guard:</strong> Watch working and branch diffs via fsnotify, flag off-plan file edits, and queue line notes into Claude&apos;s PTY.</li>
-          <li><strong>Issues &amp; Live GitHub PRs:</strong> Track resolved/deferred findings via harbor_update_issue, link pushed branch PRs automatically, and post inline comments via gh.</li>
-          <li><strong>GitHub Deployments &amp; Gates:</strong> Trigger workflows from an in-pane composer, approve protected environment gates, and send failed run logs to Claude.</li>
+          <li><strong>Parallel Claude Code PTY Sessions:</strong> Spawn real claude CLI instances side by side across repositories and git worktrees with hook-based state updates.</li>
+          <li><strong>Versioned Plans &amp; Live Diffs:</strong> Compare v1 → v2 plan diffs via MCP, watch live working/branch diffs via fsnotify, flag off-plan edits, and queue line notes to the terminal.</li>
+          <li><strong>Issues &amp; Live GitHub PRs:</strong> Track findings from harbor_raise_issues, sync pushed branch PRs automatically, and post inline review comments via gh.</li>
+          <li><strong>Deployments &amp; Encrypted Secrets:</strong> Approve GitHub Actions or Jenkins gates and store local MCP credentials in AES-256-GCM ~/.harbor/secrets.enc.</li>
         </ul>
         <p>
           <a href="https://github.com/h4r0015k/harbor">github.com/h4r0015k/harbor</a>
