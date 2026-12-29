@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"harbor/internal/git"
@@ -15,7 +16,57 @@ import (
 func (s *Store) ListAgents() []model.Agent {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return cloneAgents(s.snap.Agents)
+	out := cloneAgents(s.snap.Agents)
+	slices.SortStableFunc(out, func(a, b model.Agent) int {
+		ta, tb := agentRecencyTime(a), agentRecencyTime(b)
+		switch {
+		case tb.After(ta):
+			return 1
+		case ta.After(tb):
+			return -1
+		default:
+			return 0
+		}
+	})
+	return out
+}
+
+// TouchAgent updates a session's LastUsedAt and UpdatedAt timestamps to promote it in MRU order.
+// When the agent is already strictly the most recently used active session and minInterval has not elapsed,
+// TouchAgent is a no-op and returns changed=false.
+func (s *Store) TouchAgent(id string, minInterval time.Duration) (model.Agent, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := s.agentIndexLocked(id)
+	if idx == -1 {
+		return model.Agent{}, false, ErrNotFound
+	}
+
+	curTime := agentRecencyTime(s.snap.Agents[idx])
+	isTop := !curTime.IsZero() && !s.snap.Agents[idx].Archived
+	if isTop {
+		for i := range s.snap.Agents {
+			if i == idx || s.snap.Agents[i].Archived {
+				continue
+			}
+			if !curTime.After(agentRecencyTime(s.snap.Agents[i])) {
+				isTop = false
+				break
+			}
+		}
+	}
+	if isTop && minInterval > 0 && time.Since(curTime) < minInterval {
+		return cloneAgent(s.snap.Agents[idx]), false, nil
+	}
+
+	ts := s.nextTimestampLocked()
+	s.snap.Agents[idx].LastUsedAt = ts
+	s.snap.Agents[idx].UpdatedAt = ts
+	if err := s.saveLocked(); err != nil {
+		return model.Agent{}, false, err
+	}
+	return cloneAgent(s.snap.Agents[idx]), true, nil
 }
 
 func (s *Store) GetAgent(id string) (model.Agent, bool) {
@@ -119,11 +170,14 @@ func (s *Store) CreateAgent(in model.CreateAgentInput) (model.Agent, error) {
 		HookSource:     in.HookSource,
 		Status:         status,
 		StatusDetail:   detail,
-		UpdatedAt:      "just now",
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	ts := s.nextTimestampLocked()
+	agent.UpdatedAt = ts
+	agent.LastUsedAt = ts
 
 	if agent.ParentID != "" {
 		pIdx := s.agentIndexLocked(agent.ParentID)
@@ -175,7 +229,8 @@ func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (m
 		in.ClaudeSessionID == nil &&
 		in.InitialPrompt == nil &&
 		in.CanaryStatus == nil &&
-		in.CanaryMisses == nil {
+		in.CanaryMisses == nil &&
+		!in.TouchLastUsed {
 		return model.Agent{}, nil, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
 	}
 
@@ -232,12 +287,14 @@ func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (m
 		agent.Status = *in.Status
 	}
 	var reparented []model.Agent
+	ts := s.nextTimestampLocked()
+	shouldTouch := in.TouchLastUsed || in.Name != nil || hasParentUpdate || (in.Archived != nil && !*in.Archived)
 	if hasParentUpdate {
 		if resolvedParent != "" {
 			for i := range s.snap.Agents {
 				if s.snap.Agents[i].ParentID == id {
 					s.snap.Agents[i].ParentID = resolvedParent
-					s.snap.Agents[i].UpdatedAt = "just now"
+					s.snap.Agents[i].UpdatedAt = ts
 					reparented = append(reparented, cloneAgent(s.snap.Agents[i]))
 				}
 			}
@@ -290,6 +347,7 @@ func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (m
 		agent.CanaryMisses = misses
 	}
 	if len(reparented) == 0 &&
+		!shouldTouch &&
 		agent.ParentID == prev.ParentID &&
 		agent.Name == prev.Name &&
 		agent.NameSource == prev.NameSource &&
@@ -305,7 +363,10 @@ func (s *Store) UpdateAgentWithChildren(id string, in model.UpdateAgentInput) (m
 		agent.CanaryMisses == prev.CanaryMisses {
 		return cloneAgent(prev), nil, nil
 	}
-	agent.UpdatedAt = "just now"
+	agent.UpdatedAt = ts
+	if shouldTouch {
+		agent.LastUsedAt = ts
+	}
 	s.snap.Agents[idx] = agent
 
 	if err := s.saveLocked(); err != nil {
@@ -388,7 +449,7 @@ func (s *Store) AutoRenameAgent(id, rawName string) (model.Agent, bool, error) {
 
 	agent.Name = cleanName
 	agent.NameSource = model.AgentNameSourceAuto
-	agent.UpdatedAt = "just now"
+	agent.UpdatedAt = s.nextTimestampLocked()
 	s.snap.Agents[idx] = agent
 
 	if err := s.saveLocked(); err != nil {
@@ -439,8 +500,10 @@ func (s *Store) AddTarget(agentID string, in model.CreateTargetInput) (model.Wor
 	}
 
 	target := buildTarget(in, "target")
+	ts := s.nextTimestampLocked()
 	s.snap.Agents[idx].Targets = append(s.snap.Agents[idx].Targets, target)
-	s.snap.Agents[idx].UpdatedAt = "just now"
+	s.snap.Agents[idx].UpdatedAt = ts
+	s.snap.Agents[idx].LastUsedAt = ts
 
 	if err := s.saveLocked(); err != nil {
 		return model.WorkspaceTarget{}, err
@@ -474,7 +537,9 @@ func (s *Store) RemoveTarget(agentID, targetID string) error {
 			}
 		}
 	}
-	s.snap.Agents[idx].UpdatedAt = "just now"
+	ts := s.nextTimestampLocked()
+	s.snap.Agents[idx].UpdatedAt = ts
+	s.snap.Agents[idx].LastUsedAt = ts
 
 	return s.saveLocked()
 }
@@ -520,7 +585,7 @@ func (s *Store) UpdateTargetStats(agentID string, files []model.DiffFile, branch
 		return model.Agent{}, false
 	}
 
-	s.snap.Agents[idx].UpdatedAt = "just now"
+	s.snap.Agents[idx].UpdatedAt = s.nextTimestampLocked()
 	_ = s.saveLocked()
 	return cloneAgent(s.snap.Agents[idx]), true
 }
@@ -596,7 +661,7 @@ func (s *Store) RecordSessionTouch(agentID, repoRoot, relPath string, allFiles b
 		return cloneAgent(s.snap.Agents[idx]), false, false, nil
 	}
 
-	s.snap.Agents[idx].UpdatedAt = "just now"
+	s.snap.Agents[idx].UpdatedAt = s.nextTimestampLocked()
 	if err := s.saveLocked(); err != nil {
 		return model.Agent{}, false, false, err
 	}
@@ -641,7 +706,7 @@ func (s *Store) RecordMustReview(agentID, repoRoot, relPath, reason string) (mod
 		return cloneAgent(*agent), targetAdded, false, nil
 	}
 
-	agent.UpdatedAt = "just now"
+	agent.UpdatedAt = s.nextTimestampLocked()
 	if err := s.saveLocked(); err != nil {
 		return model.Agent{}, false, false, err
 	}

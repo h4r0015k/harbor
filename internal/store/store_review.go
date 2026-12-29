@@ -177,7 +177,7 @@ func (s *Store) UpsertPlan(agentID string, plan model.AgentPlan) (model.AgentPla
 		s.snap.Agents[idx].Status = model.AgentStatusWorking
 		s.snap.Agents[idx].StatusDetail = fmt.Sprintf("Executing Plan v%d", plan.Version)
 	}
-	s.snap.Agents[idx].UpdatedAt = "just now"
+	s.snap.Agents[idx].UpdatedAt = s.nextTimestampLocked()
 
 	if err := s.saveLocked(); err != nil {
 		return model.AgentPlan{}, err

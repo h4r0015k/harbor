@@ -74,6 +74,13 @@ export const httpApi: HarborAPI = {
     );
   },
 
+  touchAgent(id) {
+    return jsonRequest<Agent>(
+      apiUrl(`/api/agents/${encodeURIComponent(id)}/touch`),
+      { method: 'POST' },
+    );
+  },
+
   deleteAgent(id) {
     return jsonRequest<void>(apiUrl(`/api/agents/${encodeURIComponent(id)}`), {
       method: 'DELETE',

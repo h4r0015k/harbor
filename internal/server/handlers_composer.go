@@ -72,8 +72,9 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 			status := model.AgentStatusWorking
 			detail := "Processing prompt"
 			if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
-				Status:       &status,
-				StatusDetail: &detail,
+				Status:        &status,
+				StatusDetail:  &detail,
+				TouchLastUsed: true,
 			}); err == nil {
 				s.broker.Publish(events.Event{
 					Type:    "agent.updated",
@@ -84,6 +85,9 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		injected = s.term.PastePrompt(id, prompt) == nil
+		if injected {
+			_, _, _ = s.touchAndPublishAgent(id, 5*time.Second)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

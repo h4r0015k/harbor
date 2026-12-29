@@ -59,6 +59,7 @@ export interface HarborAPI extends ConnectorsAPI {
   setAgentParent(id: string, parentId: string | null): Promise<Agent>;
   archiveAgent(id: string): Promise<Agent>;
   restoreAgent(id: string): Promise<Agent>;
+  touchAgent(id: string): Promise<Agent>;
   deleteAgent(id: string): Promise<void>;
   removeTarget(agentId: string, targetId: string): Promise<void>;
   restartAgent(

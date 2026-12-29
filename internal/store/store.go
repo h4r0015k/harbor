@@ -9,9 +9,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"harbor/internal/model"
 )
+
+const agentTimestampLayout = "2006-01-02T15:04:05.000Z"
 
 var (
 	ErrNotFound     = errors.New("not found")
@@ -42,6 +45,7 @@ type Store struct {
 	mu         sync.RWMutex
 	dataPath   string
 	snap       snapshot
+	lastStamp  time.Time
 	activityMu sync.Mutex
 	activities []activityEvent
 }
@@ -123,6 +127,9 @@ func New(dataPath string) (*Store, error) {
 		st.snap.Tests = loaded.Tests
 	}
 	st.loadActivities()
+	if st.backfillLegacyLastUsedLocked() {
+		_ = st.saveLocked()
+	}
 
 	return st, nil
 }
@@ -237,5 +244,76 @@ func (s *Store) agentIndexLocked(id string) int {
 	return slices.IndexFunc(s.snap.Agents, func(a model.Agent) bool {
 		return a.ID == id
 	})
+}
+
+func (s *Store) nextTimestampLocked() string {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if !now.After(s.lastStamp) {
+		now = s.lastStamp.Add(time.Millisecond)
+	}
+	s.lastStamp = now
+	return now.Format(agentTimestampLayout)
+}
+
+func parseAgentTimestamp(raw string) time.Time {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed.UTC()
+}
+
+func agentRecencyTime(a model.Agent) time.Time {
+	if ts := parseAgentTimestamp(a.LastUsedAt); !ts.IsZero() {
+		return ts
+	}
+	return parseAgentTimestamp(a.UpdatedAt)
+}
+
+func (s *Store) backfillLegacyLastUsedLocked() bool {
+	needsBackfill := false
+	for _, a := range s.snap.Agents {
+		if strings.TrimSpace(a.LastUsedAt) == "" {
+			needsBackfill = true
+			break
+		}
+	}
+	if !needsBackfill {
+		return false
+	}
+
+	actByAgent := s.latestActivityByAgent()
+	migrated := false
+	for i := range s.snap.Agents {
+		if strings.TrimSpace(s.snap.Agents[i].LastUsedAt) != "" {
+			continue
+		}
+		best := parseAgentTimestamp(s.snap.Agents[i].UpdatedAt)
+		if t, ok := actByAgent[s.snap.Agents[i].ID]; ok && t.After(best) {
+			best = t
+		}
+		if hp := s.planHistoryPath(s.snap.Agents[i].ID); hp != "" {
+			if info, err := os.Stat(hp); err == nil && info.ModTime().After(best) {
+				best = info.ModTime()
+			}
+		}
+		if best.IsZero() {
+			continue
+		}
+		ts := best.UTC().Format(agentTimestampLayout)
+		s.snap.Agents[i].LastUsedAt = ts
+		if parseAgentTimestamp(s.snap.Agents[i].UpdatedAt).IsZero() {
+			s.snap.Agents[i].UpdatedAt = ts
+		}
+		if best.After(s.lastStamp) {
+			s.lastStamp = best.UTC()
+		}
+		migrated = true
+	}
+	return migrated
 }
 

@@ -1,8 +1,18 @@
-import { createMemo, createSignal, For, onMount, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js';
 import { api, daemonBaseUrl, IS_HOSTED_BUILD, isMockMode } from '../lib/api';
+import { agentRecencyMs } from '../lib/format';
 import type { VersionInfo } from '../lib/api/types';
 import type { Agent } from '../types';
 import {
+  activeAgentId,
   activeAgents,
   archivedAgents,
   closeHooks,
@@ -40,6 +50,15 @@ import {
 import { AgentSidebarRow } from './sidebar/AgentSidebarRow';
 import { CompactAgentRail } from './sidebar/CompactAgentRail';
 
+function formatShortVersion(raw: string): string {
+  const trimmed = raw.trim();
+  const describeMatch = trimmed.match(/^(v?\d+\.\d+\.\d+)-\d+-g[0-9a-f]+(?:-dirty)?$/i);
+  if (describeMatch) {
+    return `${describeMatch[1]}-dev`;
+  }
+  return trimmed.replace(/-dirty$/i, '-dev');
+}
+
 function startAgentDrag(e: DragEvent, agentId: string) {
   if (e.dataTransfer) {
     e.dataTransfer.setData('application/x-harbor-agent', agentId);
@@ -59,6 +78,8 @@ export function AgentSidebar() {
     Record<string, boolean>
   >({});
   const [linkingAgentId, setLinkingAgentId] = createSignal<string | null>(null);
+  const [nowMs, setNowMs] = createSignal(Date.now());
+  let listScrollRef: HTMLDivElement | undefined;
   const [versionInfo, setVersionInfo] = createSignal<VersionInfo | null>(
     import.meta.env.VITE_APP_VERSION
       ? { version: String(import.meta.env.VITE_APP_VERSION) }
@@ -66,6 +87,8 @@ export function AgentSidebar() {
   );
 
   onMount(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    onCleanup(() => window.clearInterval(timer));
     void api
       .getVersion()
       .then((info) => {
@@ -74,6 +97,17 @@ export function AgentSidebar() {
       .catch(() => {
         // Ignore version lookup failures
       });
+  });
+
+  createEffect(() => {
+    const id = activeAgentId();
+    if (!id || sidebarCompact()) return;
+    queueMicrotask(() => {
+      if (!listScrollRef) return;
+      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+      const el = listScrollRef.querySelector<HTMLElement>(`[data-agent-id="${escaped}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+    });
   });
 
   const activeIdSet = createMemo(
@@ -94,8 +128,21 @@ export function AgentSidebar() {
   });
 
   const topLevelAgents = createMemo(() => {
+    const list = activeAgents();
     const ids = activeIdSet();
-    return activeAgents().filter((a) => !a.parentId || !ids.has(a.parentId));
+    const childMap = childrenByParent();
+    const top = list.filter((a) => !a.parentId || !ids.has(a.parentId));
+    return top
+      .map((agent, index) => {
+        let best = agentRecencyMs(agent);
+        for (const child of childMap.get(agent.id) ?? []) {
+          const cTs = agentRecencyMs(child);
+          if (cTs > best) best = cTs;
+        }
+        return { agent, index, best };
+      })
+      .sort((a, b) => (b.best !== a.best ? b.best - a.best : a.index - b.index))
+      .map((entry) => entry.agent);
   });
 
   const toggleParentCollapsed = (e: MouseEvent, parentId: string) => {
@@ -122,9 +169,9 @@ export function AgentSidebar() {
         fallback={<CompactAgentRail onDragStartAgent={startAgentDrag} />}
       >
         {/* Expanded Sidebar View */}
-        <div class="flex h-10 shrink-0 items-center justify-between px-3 border-b border-border">
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="text-md font-semibold tracking-tight text-fg">
+        <div class="flex h-10 shrink-0 items-center justify-between gap-2 px-3 border-b border-border">
+          <div class="flex items-center gap-1.5 min-w-0 flex-1">
+            <span class="shrink-0 whitespace-nowrap text-md font-semibold tracking-tight text-fg">
               harbor
             </span>
             <Show when={versionInfo()}>
@@ -133,23 +180,23 @@ export function AgentSidebar() {
                   title={[ver().version, ver().commit, ver().buildDate]
                     .filter(Boolean)
                     .join(' · ')}
-                  class="font-mono-code text-[10px] text-fg-subtle truncate"
+                  class="font-mono-code text-[10px] text-fg-subtle truncate min-w-0"
                 >
-                  {ver().version}
+                  {formatShortVersion(ver().version)}
                 </span>
               )}
             </Show>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
             <Show when={needsAttentionCount() > 0}>
               <span
                 title="Agents waiting for your input"
-                class="rounded bg-warn-bg border border-warn-border px-1.5 py-0.5 text-2xs font-medium text-warn tabular-nums"
+                class="shrink-0 whitespace-nowrap leading-none rounded bg-warn-bg border border-warn-border px-1.5 py-0.5 text-2xs font-medium text-warn tabular-nums"
               >
                 {needsAttentionCount()} attn
               </span>
             </Show>
-          </div>
-
-          <div class="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               aria-label="Collapse sidebar to compact rail"
@@ -184,7 +231,7 @@ export function AgentSidebar() {
             </button>
           </div>
 
-          <div class="flex-1 min-h-0 overflow-y-auto">
+          <div ref={listScrollRef} class="flex-1 min-h-0 overflow-y-auto">
             <Show
               when={activeAgents().length > 0}
               fallback={
@@ -199,6 +246,7 @@ export function AgentSidebar() {
                   {(agent) => (
                     <AgentSidebarRow
                       agent={agent}
+                      nowMs={nowMs()}
                       isChild={false}
                       childrenByParent={childrenByParent()}
                       topLevelAgents={topLevelAgents()}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -126,6 +127,9 @@ readLoop:
 			if err := sess.Write(data); err != nil {
 				break
 			}
+			if len(data) > 0 {
+				_, _, _ = s.touchAndPublishAgent(id, 15*time.Second)
+			}
 			continue
 		}
 
@@ -139,6 +143,7 @@ readLoop:
 				if err := sess.Write([]byte(ctrl.Data)); err != nil {
 					break readLoop
 				}
+				_, _, _ = s.touchAndPublishAgent(id, 15*time.Second)
 			}
 		case "resize":
 			if ctrl.Cols > 0 && ctrl.Rows > 0 {
@@ -272,8 +277,9 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 		detail = "Session resumed"
 	}
 	updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
-		Status:       &status,
-		StatusDetail: &detail,
+		Status:        &status,
+		StatusDetail:  &detail,
+		TouchLastUsed: true,
 	})
 	if err != nil {
 		writeStoreError(w, err)

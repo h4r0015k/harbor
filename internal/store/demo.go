@@ -1,6 +1,10 @@
 package store
 
-import "harbor/internal/model"
+import (
+	"time"
+
+	"harbor/internal/model"
+)
 
 func intPtr(v int) *int {
 	return &v
@@ -16,6 +20,10 @@ func (s *Store) SeedDemoIfEmpty() error {
 		return nil
 	}
 
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	authTs := now.Format(agentTimestampLayout)
+	diffTs := now.Add(-2 * time.Minute).Format(agentTimestampLayout)
+
 	s.snap.Agents = []model.Agent{
 		{
 			ID:           "agent-auth-refresh",
@@ -23,7 +31,8 @@ func (s *Store) SeedDemoIfEmpty() error {
 			Cwd:          "/Users/dev/work/.harbor/worktrees/api-server-auth",
 			Status:       model.AgentStatusIdle,
 			StatusDetail: "3 files changed · 1 open plan question",
-			UpdatedAt:    "just now",
+			UpdatedAt:    authTs,
+			LastUsedAt:   authTs,
 			Targets: []model.WorkspaceTarget{
 				{
 					ID:           "tgt-api-server",
@@ -57,7 +66,8 @@ func (s *Store) SeedDemoIfEmpty() error {
 			Cwd:          "/Users/dev/work/.harbor/worktrees/harbor-diff",
 			Status:       model.AgentStatusNeedsAttention,
 			StatusDetail: "Waiting for permission: run `go test ./internal/git/...`",
-			UpdatedAt:    "2m ago",
+			UpdatedAt:    diffTs,
+			LastUsedAt:   diffTs,
 			Targets: []model.WorkspaceTarget{
 				{
 					ID:           "tgt-harbor-diff",

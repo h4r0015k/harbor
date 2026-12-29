@@ -23,11 +23,13 @@ import {
   setReviewTab,
   setState,
   setWorkspacePanes,
+  sortAgentsByRecency,
   state,
   syncTargetStatsFromDiff,
   workspacePanes,
 } from './coreState';
 import { api, apiUrl, isMockMode } from '../lib/api';
+import { parseAgentTimestampMs } from '../lib/format';
 import type {
   Agent,
   AgentPlan,
@@ -149,7 +151,7 @@ async function resyncAfterReconnect(): Promise<void> {
     const agents = await api.listAgents();
     setState('agents', agents);
     setState('planPendingByAgent', {});
-    const activeList = agents.filter((a) => !a.archived);
+    const activeList = sortAgentsByRecency(agents.filter((a) => !a.archived));
     const cur = activeAgentId();
     if (!cur || !activeList.some((a) => a.id === cur)) {
       const next = activeList[0]?.id ?? null;
@@ -235,6 +237,13 @@ export function connectEventStream(): void {
           target.status = incoming.status;
           target.statusDetail = incoming.statusDetail;
           target.updatedAt = incoming.updatedAt;
+          if (incoming.lastUsedAt) {
+            const incomingMs = parseAgentTimestampMs(incoming.lastUsedAt);
+            const currentMs = parseAgentTimestampMs(target.lastUsedAt);
+            if (currentMs === 0 || incomingMs >= currentMs - 2000) {
+              target.lastUsedAt = incoming.lastUsedAt;
+            }
+          }
         }),
       );
       if (
@@ -248,7 +257,9 @@ export function connectEventStream(): void {
           state.agents.some((a) => a.id === paneId && !a.archived),
         );
         if (activeAgentId() === incoming.id) {
-          const remaining = state.agents.filter((a) => !a.archived);
+          const remaining = sortAgentsByRecency(
+            state.agents.filter((a) => !a.archived),
+          );
           const promotedId = nextPanes[0] ?? remaining[0]?.id ?? null;
           setActiveAgentId(promotedId);
           setWorkspacePanes(
@@ -532,7 +543,7 @@ export async function loadInitialData(): Promise<void> {
       }
     }
 
-    const firstActive = agents.find((a) => !a.archived);
+    const firstActive = sortAgentsByRecency(agents.filter((a) => !a.archived))[0];
     if (firstActive && !activeAgentId()) {
       setActiveAgentId(firstActive.id);
     }

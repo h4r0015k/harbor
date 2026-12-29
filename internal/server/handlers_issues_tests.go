@@ -514,8 +514,9 @@ func (s *Server) handleSendFeedback(w http.ResponseWriter, r *http.Request) {
 			detail = fmt.Sprintf("Addressing %d review point(s)", len(payload.Items))
 		}
 		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
-			Status:       &status,
-			StatusDetail: &detail,
+			Status:        &status,
+			StatusDetail:  &detail,
+			TouchLastUsed: true,
 		}); err == nil {
 			s.broker.Publish(events.Event{
 				Type:    "agent.updated",

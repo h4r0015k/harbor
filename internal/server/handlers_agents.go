@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"harbor/internal/events"
 	"harbor/internal/model"
@@ -111,9 +112,10 @@ func (s *Server) setAgentArchived(w http.ResponseWriter, id string, archived boo
 		detail = "Archived"
 	}
 	agent, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
-		Archived:     &archived,
-		Status:       &status,
-		StatusDetail: &detail,
+		Archived:      &archived,
+		Status:        &status,
+		StatusDetail:  &detail,
+		TouchLastUsed: !archived,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -147,6 +149,30 @@ func (s *Server) handleArchiveAgent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRestoreAgent(w http.ResponseWriter, r *http.Request) {
 	s.setAgentArchived(w, r.PathValue("id"), false)
+}
+
+func (s *Server) touchAndPublishAgent(id string, minInterval time.Duration) (model.Agent, bool, error) {
+	agent, changed, err := s.store.TouchAgent(id, minInterval)
+	if err != nil {
+		return model.Agent{}, false, err
+	}
+	if changed {
+		s.broker.Publish(events.Event{
+			Type:    "agent.updated",
+			AgentID: id,
+			Payload: agent,
+		})
+	}
+	return agent, changed, nil
+}
+
+func (s *Server) handleTouchAgent(w http.ResponseWriter, r *http.Request) {
+	agent, _, err := s.touchAndPublishAgent(r.PathValue("id"), 5*time.Second)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agent)
 }
 
 func (s *Server) handleAddTarget(w http.ResponseWriter, r *http.Request) {

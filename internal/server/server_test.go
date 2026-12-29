@@ -2205,3 +2205,92 @@ func TestVersionEndpointAllowedWithoutAuthToken(t *testing.T) {
 		t.Fatalf("expected non-empty version field, got %s", rec.Body.String())
 	}
 }
+
+func TestTouchAgentEndpointAndOrdering(t *testing.T) {
+	srv, _ := newTestServer(t, filepath.Join(t.TempDir(), "state.json"))
+
+	recA := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{
+		Name: "session-a",
+		Cwd:  "/tmp",
+	})
+	if recA.Code != http.StatusCreated {
+		t.Fatalf("create A status=%d body=%s", recA.Code, recA.Body.String())
+	}
+	var agA model.Agent
+	if err := json.Unmarshal(recA.Body.Bytes(), &agA); err != nil {
+		t.Fatalf("decode A: %v", err)
+	}
+
+	recB := doJSON(t, srv, http.MethodPost, "/api/agents", model.CreateAgentInput{
+		Name: "session-b",
+		Cwd:  "/tmp",
+	})
+	if recB.Code != http.StatusCreated {
+		t.Fatalf("create B status=%d body=%s", recB.Code, recB.Body.String())
+	}
+	var agB model.Agent
+	if err := json.Unmarshal(recB.Body.Bytes(), &agB); err != nil {
+		t.Fatalf("decode B: %v", err)
+	}
+
+	// Touch A via HTTP endpoint -> promotes A before B.
+	touchRec := doJSON(t, srv, http.MethodPost, "/api/agents/"+agA.ID+"/touch", nil)
+	if touchRec.Code != http.StatusOK {
+		t.Fatalf("touch A status=%d body=%s", touchRec.Code, touchRec.Body.String())
+	}
+	var touchedA model.Agent
+	if err := json.Unmarshal(touchRec.Body.Bytes(), &touchedA); err != nil {
+		t.Fatalf("decode touched A: %v", err)
+	}
+	if touchedA.LastUsedAt == "" || touchedA.LastUsedAt == agA.LastUsedAt {
+		t.Fatalf("expected updated LastUsedAt on touched A, got %q (prev %q)", touchedA.LastUsedAt, agA.LastUsedAt)
+	}
+
+	listRec := doJSON(t, srv, http.MethodGet, "/api/agents", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status=%d", listRec.Code)
+	}
+	var agents []model.Agent
+	if err := json.Unmarshal(listRec.Body.Bytes(), &agents); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(agents) != 2 || agents[0].ID != agA.ID || agents[1].ID != agB.ID {
+		t.Fatalf("expected [A, B] after touch A, got [%s, %s]", agents[0].ID, agents[1].ID)
+	}
+
+	if missing := doJSON(t, srv, http.MethodPost, "/api/agents/does-not-exist/touch", nil); missing.Code != http.StatusNotFound {
+		t.Fatalf("touch missing agent status=%d, want 404", missing.Code)
+	}
+
+	// UserPromptSubmit hook on B promotes B above A.
+	promptHook := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agB.ID, map[string]any{
+		"event":  "UserPromptSubmit",
+		"prompt": "Check recent ordering",
+	})
+	if promptHook.Code != http.StatusOK {
+		t.Fatalf("UserPromptSubmit status=%d body=%s", promptHook.Code, promptHook.Body.String())
+	}
+	listRec2 := doJSON(t, srv, http.MethodGet, "/api/agents", nil)
+	if err := json.Unmarshal(listRec2.Body.Bytes(), &agents); err != nil {
+		t.Fatalf("decode list2: %v", err)
+	}
+	if agents[0].ID != agB.ID || agents[1].ID != agA.ID {
+		t.Fatalf("expected [B, A] after UserPromptSubmit on B, got [%s, %s]", agents[0].ID, agents[1].ID)
+	}
+
+	// Background PostToolUse hook on A must NOT promote A above B.
+	toolHook := doJSON(t, srv, http.MethodPost, "/api/hooks/"+agA.ID, map[string]any{
+		"event":     "PostToolUse",
+		"tool_name": "Read",
+	})
+	if toolHook.Code != http.StatusOK {
+		t.Fatalf("PostToolUse status=%d body=%s", toolHook.Code, toolHook.Body.String())
+	}
+	listRec3 := doJSON(t, srv, http.MethodGet, "/api/agents", nil)
+	if err := json.Unmarshal(listRec3.Body.Bytes(), &agents); err != nil {
+		t.Fatalf("decode list3: %v", err)
+	}
+	if agents[0].ID != agB.ID || agents[1].ID != agA.ID {
+		t.Fatalf("expected [B, A] unchanged after PostToolUse on A, got [%s, %s]", agents[0].ID, agents[1].ID)
+	}
+}

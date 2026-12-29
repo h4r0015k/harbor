@@ -114,14 +114,23 @@ func (s *Server) handleUpsertPlan(w http.ResponseWriter, r *http.Request) {
 		AgentID: id,
 		Payload: saved,
 	})
-	if agent, ok := s.store.GetAgent(id); ok {
+	executingNow := saved.Status == model.PlanStatusExecuting && (prev == nil || prev.Status != model.PlanStatusExecuting)
+	if executingNow {
+		if touched, changed, tErr := s.touchAndPublishAgent(id, 0); tErr == nil && !changed {
+			s.broker.Publish(events.Event{
+				Type:    "agent.updated",
+				AgentID: id,
+				Payload: touched,
+			})
+		}
+	} else if agent, ok := s.store.GetAgent(id); ok {
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",
 			AgentID: id,
 			Payload: agent,
 		})
 	}
-	if saved.Status == model.PlanStatusExecuting && (prev == nil || prev.Status != model.PlanStatusExecuting) {
+	if executingNow {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Plan v%d (%s) approved. Execute the approved steps and report progress via harbor_update_plan_step.", saved.Version, saved.Title)
 
@@ -360,8 +369,9 @@ func (s *Server) handleSendPlanFeedback(w http.ResponseWriter, r *http.Request) 
 		status := model.AgentStatusWorking
 		detail := "Revising plan from review notes"
 		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
-			Status:       &status,
-			StatusDetail: &detail,
+			Status:        &status,
+			StatusDetail:  &detail,
+			TouchLastUsed: true,
 		}); err == nil {
 			s.broker.Publish(events.Event{
 				Type:    "agent.updated",

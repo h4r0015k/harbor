@@ -126,6 +126,7 @@ export const mockApi: HarborAPI = {
       }
     }
 
+    const now = new Date().toISOString();
     const agent: Agent = {
       id: `agent-${slug}-${Math.random().toString(36).slice(2, 6)}`,
       parentId,
@@ -137,7 +138,8 @@ export const mockApi: HarborAPI = {
       statusDetail: input.initialPrompt
         ? 'Starting task from initial prompt'
         : `Ready (${targets.length} target${targets.length > 1 ? 's' : ''})`,
-      updatedAt: 'just now',
+      updatedAt: now,
+      lastUsedAt: now,
     };
 
     ms.agents = [agent, ...ms.agents];
@@ -194,10 +196,11 @@ export const mockApi: HarborAPI = {
   async renameAgent(id, name) {
     const ms = await getMockState();
     const trimmed = name.trim();
+    const now = new Date().toISOString();
     let updated: Agent | undefined;
     ms.agents = ms.agents.map((a) => {
       if (a.id !== id) return a;
-      updated = { ...a, name: trimmed, updatedAt: 'just now' };
+      updated = { ...a, name: trimmed, updatedAt: now, lastUsedAt: now };
       return updated;
     });
     if (!updated) {
@@ -223,18 +226,20 @@ export const mockApi: HarborAPI = {
         throw new Error('session cannot be its own parent');
       }
     }
+    const now = new Date().toISOString();
     let updated: Agent | undefined;
     ms.agents = ms.agents.map((a) => {
       if (a.id === id) {
         updated = {
           ...a,
           parentId: nextParent || undefined,
-          updatedAt: 'just now',
+          updatedAt: now,
+          lastUsedAt: now,
         };
         return updated;
       }
       if (nextParent && a.parentId === id) {
-        return { ...a, parentId: nextParent, updatedAt: 'just now' };
+        return { ...a, parentId: nextParent, updatedAt: now };
       }
       return a;
     });
@@ -251,6 +256,7 @@ export const mockApi: HarborAPI = {
     ms.agents[idx].archived = true;
     ms.agents[idx].status = 'idle';
     ms.agents[idx].statusDetail = 'Archived';
+    ms.agents[idx].updatedAt = new Date().toISOString();
     return structuredClone(ms.agents[idx]);
   },
 
@@ -258,8 +264,21 @@ export const mockApi: HarborAPI = {
     const ms = await getMockState();
     const idx = ms.agents.findIndex((a) => a.id === id);
     if (idx === -1) throw new Error(`agent ${id} not found`);
+    const now = new Date().toISOString();
     ms.agents[idx].archived = false;
     ms.agents[idx].statusDetail = 'Restored';
+    ms.agents[idx].updatedAt = now;
+    ms.agents[idx].lastUsedAt = now;
+    return structuredClone(ms.agents[idx]);
+  },
+
+  async touchAgent(id) {
+    const ms = await getMockState();
+    const idx = ms.agents.findIndex((a) => a.id === id);
+    if (idx === -1) throw new Error(`agent ${id} not found`);
+    const now = new Date().toISOString();
+    ms.agents[idx].updatedAt = now;
+    ms.agents[idx].lastUsedAt = now;
     return structuredClone(ms.agents[idx]);
   },
 
@@ -294,6 +313,7 @@ export const mockApi: HarborAPI = {
       throw new Error(`agent ${id} not found`);
     }
     const existing = ms.agents[idx];
+    const now = new Date().toISOString();
     const next: Agent = {
       ...existing,
       claudeSessionId: opts?.fresh ? undefined : existing.claudeSessionId,
@@ -305,6 +325,8 @@ export const mockApi: HarborAPI = {
         : existing.claudeSessionId
           ? 'Session resumed'
           : 'Session restarted',
+      updatedAt: now,
+      lastUsedAt: now,
     };
     ms.agents[idx] = next;
     return structuredClone(next);

@@ -99,6 +99,7 @@ type Agent struct {
 	Status          AgentStatus                 `json:"status"`
 	StatusDetail    string                      `json:"statusDetail,omitempty"`
 	UpdatedAt       string                      `json:"updatedAt"`
+	LastUsedAt      string                      `json:"lastUsedAt,omitempty"`
 }
 
 func ValidPermissionMode(mode string) bool {
@@ -833,6 +834,7 @@ type UpdateAgentInput struct {
 	InitialPrompt   *string      `json:"initialPrompt,omitempty"`
 	CanaryStatus    *string      `json:"canaryStatus,omitempty"`
 	CanaryMisses    *int         `json:"canaryMisses,omitempty"`
+	TouchLastUsed   bool         `json:"-"`
 }
 
 type FeedbackItem struct {

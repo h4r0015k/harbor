@@ -143,6 +143,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/archive", s.handleArchiveAgent)
 	s.mux.HandleFunc("POST /api/agents/{id}/restore", s.handleRestoreAgent)
 	s.mux.HandleFunc("POST /api/agents/{id}/restart", s.handleRestartAgent)
+	s.mux.HandleFunc("POST /api/agents/{id}/touch", s.handleTouchAgent)
 
 	s.mux.HandleFunc("POST /api/agents/{id}/targets", s.handleAddTarget)
 	s.mux.HandleFunc("DELETE /api/agents/{id}/targets/{targetId}", s.handleRemoveTarget)

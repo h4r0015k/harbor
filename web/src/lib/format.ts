@@ -1,4 +1,4 @@
-import type { AgentPlan, FeedbackItem, PlanNote, ReviewIssue } from '../types';
+import type { Agent, AgentPlan, FeedbackItem, PlanNote, ReviewIssue } from '../types';
 
 export function safeExternalUrl(raw?: string): string | undefined {
   const trimmed = raw?.trim();
@@ -8,11 +8,34 @@ export function safeExternalUrl(raw?: string): string | undefined {
   return trimmed;
 }
 
-export function formatRelativeTime(iso?: string): string {
+export function parseAgentTimestampMs(raw?: string): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const ts = Date.parse(trimmed);
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+export function agentRecencyMs(
+  agent: Pick<Agent, 'lastUsedAt' | 'updatedAt'>,
+): number {
+  return (
+    parseAgentTimestampMs(agent.lastUsedAt) ||
+    parseAgentTimestampMs(agent.updatedAt)
+  );
+}
+
+export function formatAbsoluteTime(iso?: string): string | undefined {
+  const ts = parseAgentTimestampMs(iso);
+  if (ts <= 0) return undefined;
+  return new Date(ts).toLocaleString();
+}
+
+export function formatRelativeTime(iso?: string, nowMs = Date.now()): string {
   if (!iso) return '';
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return iso;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
   if (diffSec < 45) return 'just now';
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return `${mins}m ago`;

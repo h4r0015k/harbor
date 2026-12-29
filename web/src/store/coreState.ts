@@ -2,7 +2,7 @@ import { createMemo, createSignal } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
 import { emitTerminalOutput } from './terminalStream';
 import { api, IS_HOSTED_BUILD, isMockMode } from '../lib/api';
-import { computeContentHash, isFileInPlan } from '../lib/format';
+import { agentRecencyMs, computeContentHash, isFileInPlan } from '../lib/format';
 import type {
   Agent,
   AgentPlan,
@@ -257,17 +257,24 @@ export function cycleReviewSize(): void {
   setReviewSize(next);
 }
 
+export function sortAgentsByRecency(list: Agent[]): Agent[] {
+  return list
+    .map((agent, index) => ({ agent, index, ts: agentRecencyMs(agent) }))
+    .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : a.index - b.index))
+    .map((entry) => entry.agent);
+}
+
 // Derived state via createMemo
 export const activeAgent = createMemo<Agent | undefined>(() =>
   state.agents.find((a) => a.id === activeAgentId()),
 );
 
 export const activeAgents = createMemo<Agent[]>(() =>
-  state.agents.filter((a) => !a.archived),
+  sortAgentsByRecency(state.agents.filter((a) => !a.archived)),
 );
 
 export const archivedAgents = createMemo<Agent[]>(() =>
-  state.agents.filter((a) => Boolean(a.archived)),
+  sortAgentsByRecency(state.agents.filter((a) => Boolean(a.archived))),
 );
 
 export const activeDiffs = createMemo<DiffFile[]>(() => {
@@ -480,13 +487,18 @@ export function setAgentStatus(
   agentId: string,
   status: AgentStatus,
   statusDetail?: string,
+  opts?: { touch?: boolean },
 ): void {
+  const now = new Date().toISOString();
   setState(
     'agents',
     (a) => a.id === agentId,
     produce((agent) => {
       agent.status = status;
-      agent.updatedAt = 'just now';
+      agent.updatedAt = now;
+      if (opts?.touch) {
+        agent.lastUsedAt = now;
+      }
       if (statusDetail !== undefined) {
         agent.statusDetail = statusDetail;
       }

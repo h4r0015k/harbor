@@ -720,7 +720,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	update := model.UpdateAgentInput{Status: &status}
+	update := model.UpdateAgentInput{
+		Status:        &status,
+		TouchLastUsed: eventName == "UserPromptSubmit",
+	}
 	detail := in.Detail
 	if detail == "" {
 		detail = in.Message
@@ -767,7 +770,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		agent.ClaudeSessionID != prevSessionID ||
 		agent.ContextPercent != curAgent.ContextPercent ||
 		agent.CanaryStatus != curAgent.CanaryStatus ||
-		agent.CanaryMisses != curAgent.CanaryMisses
+		agent.CanaryMisses != curAgent.CanaryMisses ||
+		agent.LastUsedAt != curAgent.LastUsedAt
 	if touchUpdated || targetAdded || statusChanged {
 		s.broker.Publish(events.Event{
 			Type:    "agent.updated",

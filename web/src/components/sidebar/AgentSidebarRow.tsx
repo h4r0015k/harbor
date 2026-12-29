@@ -1,4 +1,9 @@
 import { For, Show } from 'solid-js';
+import {
+  agentRecencyMs,
+  formatAbsoluteTime,
+  formatRelativeTime,
+} from '../../lib/format';
 import type { Agent } from '../../types';
 import {
   activeAgentId,
@@ -35,6 +40,7 @@ import { InlineRenameInput } from '../InlineRenameInput';
 
 export interface AgentSidebarRowProps {
   agent: Agent;
+  nowMs: number;
   isChild: boolean;
   childrenByParent: Map<string, Agent[]>;
   topLevelAgents: Agent[];
@@ -112,6 +118,23 @@ export function AgentSidebarRow(props: AgentSidebarRowProps) {
     props.topLevelAgents.filter(
       (p) => p.id !== props.agent.id && p.id !== props.agent.parentId,
     );
+  const displayTimestamp = () => {
+    let bestIso = props.agent.lastUsedAt || props.agent.updatedAt;
+    if (children().length > 0 && isCollapsed()) {
+      let bestMs = agentRecencyMs(props.agent);
+      for (const child of children()) {
+        const cMs = agentRecencyMs(child);
+        if (cMs > bestMs) {
+          bestMs = cMs;
+          bestIso = child.lastUsedAt || child.updatedAt;
+        }
+      }
+    }
+    return bestIso;
+  };
+  const timestampLabel = () =>
+    formatRelativeTime(displayTimestamp(), props.nowMs);
+  const timestampTitle = () => formatAbsoluteTime(displayTimestamp());
 
   const handleArchive = (e: MouseEvent) => {
     e.stopPropagation();
@@ -131,6 +154,7 @@ export function AgentSidebarRow(props: AgentSidebarRowProps) {
 
   return (
     <li
+      data-agent-id={props.agent.id}
       draggable={!isEditing() && !isLinking()}
       onDragStart={(e) => {
         e.stopPropagation();
@@ -254,9 +278,16 @@ export function AgentSidebarRow(props: AgentSidebarRowProps) {
                       </span>
                     )}
                   </Show>
-                  <span class="text-[10px] text-fg-subtle/80 tabular-nums">
-                    {props.agent.updatedAt}
-                  </span>
+                  <Show when={timestampLabel()}>
+                    {(label) => (
+                      <span
+                        title={timestampTitle()}
+                        class="text-[10px] text-fg-subtle/80 tabular-nums"
+                      >
+                        {label()}
+                      </span>
+                    )}
+                  </Show>
                 </div>
               </div>
 
@@ -558,6 +589,7 @@ export function AgentSidebarRow(props: AgentSidebarRowProps) {
             {(child) => (
               <AgentSidebarRow
                 agent={child}
+                nowMs={props.nowMs}
                 isChild={true}
                 childrenByParent={props.childrenByParent}
                 topLevelAgents={props.topLevelAgents}

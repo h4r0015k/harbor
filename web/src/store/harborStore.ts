@@ -188,9 +188,11 @@ export {
 import {
   fetchSecrets,
   resetSecretsTransientState,
+  secretsOpen,
   setSecretsOpen,
 } from './secretsStore';
 import {
+  hooksOpen,
   resetHooksTransientState,
   setHooksOpen,
 } from './hooksStore';
@@ -289,6 +291,7 @@ import {
   setDaemonBaseUrl,
   setMockMode,
 } from '../lib/api';
+import { agentRecencyMs, parseAgentTimestampMs } from '../lib/format';
 import type { Agent, CreateAgentInput } from '../types';
 
 registerReviewTabLoaders({
@@ -384,7 +387,7 @@ export function closeWorkspacePane(agentId: string): void {
   }
   setWorkspacePanes(next);
   if (activeAgentId() === agentId) {
-    selectAgent(next[0]);
+    selectAgent(next[0], { touch: false });
   }
 }
 
@@ -393,7 +396,7 @@ export function collapseToSinglePane(keepAgentId?: string): void {
     keepAgentId && hasAgent(keepAgentId) ? keepAgentId : activeAgentId();
   setWorkspacePanes(target && hasAgent(target) ? [target] : []);
   if (target && hasAgent(target) && activeAgentId() !== target) {
-    selectAgent(target);
+    selectAgent(target, { touch: false });
   }
 }
 
@@ -410,7 +413,47 @@ export function toggleSplitNextAgent(): void {
   }
 }
 
-export function selectAgent(id: string): void {
+export function touchAgentUsage(id: string): void {
+  const existing = state.agents.find((a) => a.id === id);
+  if (!existing || existing.archived) return;
+  if (
+    activeAgents()[0]?.id === id &&
+    Date.now() - agentRecencyMs(existing) < 5000
+  ) {
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  setState(
+    'agents',
+    (a) => a.id === id,
+    produce((agent) => {
+      agent.lastUsedAt = nowIso;
+      agent.updatedAt = nowIso;
+    }),
+  );
+
+  void api
+    .touchAgent(id)
+    .then((updated) => {
+      setState(
+        'agents',
+        (a) => a.id === id,
+        produce((cur) => {
+          const incomingMs = parseAgentTimestampMs(updated.lastUsedAt);
+          const currentMs = parseAgentTimestampMs(cur.lastUsedAt);
+          if (incomingMs > 0 && (currentMs === 0 || incomingMs >= currentMs - 2000)) {
+            cur.lastUsedAt = updated.lastUsedAt;
+            cur.updatedAt = updated.updatedAt;
+          }
+        }),
+      );
+    })
+    .catch(() => {});
+}
+
+export function selectAgent(id: string, opts?: { touch?: boolean }): void {
+  const wasOverlayOpen = secretsOpen() || hooksOpen();
   setSecretsOpen(false);
   setHooksOpen(false);
   const previousMain = activeAgentId();
@@ -426,9 +469,17 @@ export function selectAgent(id: string): void {
     }
   }
 
-  if (previousMain === id) return;
+  if (previousMain === id) {
+    if (opts?.touch !== false && (wasOverlayOpen || activeAgents()[0]?.id !== id)) {
+      touchAgentUsage(id);
+    }
+    return;
+  }
 
   setActiveAgentId(id);
+  if (opts?.touch !== false) {
+    touchAgentUsage(id);
+  }
   if (
     reviewTab() === 'deploy' &&
     !isMockMode() &&
@@ -491,7 +542,7 @@ export async function spawnAgent(input: CreateAgentInput): Promise<Agent> {
     setState('testsByAgent', created.id, []);
   }
 
-  selectAgent(created.id);
+  selectAgent(created.id, { touch: false });
   return created;
 }
 
@@ -507,6 +558,9 @@ export async function renameAgent(id: string, name: string): Promise<void> {
     produce((agent) => {
       agent.name = updated.name;
       agent.updatedAt = updated.updatedAt;
+      if (updated.lastUsedAt) {
+        agent.lastUsedAt = updated.lastUsedAt;
+      }
     }),
   );
 }
@@ -526,6 +580,9 @@ export async function linkAgentToParent(
     produce((agent) => {
       agent.parentId = nextParent;
       agent.updatedAt = updated.updatedAt;
+      if (agent.id === id && updated.lastUsedAt) {
+        agent.lastUsedAt = updated.lastUsedAt;
+      }
     }),
   );
 
@@ -548,6 +605,9 @@ export async function archiveAgent(id: string): Promise<void> {
       agent.status = updated.status;
       agent.statusDetail = updated.statusDetail;
       agent.updatedAt = updated.updatedAt;
+      if (updated.lastUsedAt) {
+        agent.lastUsedAt = updated.lastUsedAt;
+      }
     }),
   );
 
@@ -555,14 +615,14 @@ export async function archiveAgent(id: string): Promise<void> {
     (paneId) => paneId !== id && state.agents.some((a) => a.id === paneId && !a.archived),
   );
   if (activeAgentId() === id) {
-    const remaining = state.agents.filter((a) => !a.archived);
+    const remaining = activeAgents();
     if (remaining.length === 0) {
       setActiveAgentId(null);
       setWorkspacePanes([]);
     } else {
       const promotedId = nextPanes[0] ?? remaining[0].id;
       setWorkspacePanes(nextPanes.length > 0 ? nextPanes : [promotedId]);
-      selectAgent(promotedId);
+      selectAgent(promotedId, { touch: false });
     }
   } else {
     setWorkspacePanes(nextPanes);
@@ -580,9 +640,12 @@ export async function restoreAgent(id: string): Promise<void> {
       agent.status = updated.status;
       agent.statusDetail = updated.statusDetail;
       agent.updatedAt = updated.updatedAt;
+      if (updated.lastUsedAt) {
+        agent.lastUsedAt = updated.lastUsedAt;
+      }
     }),
   );
-  selectAgent(id);
+  selectAgent(id, { touch: false });
   announce(`Restored session "${updated.name}"`);
 }
 
@@ -602,12 +665,14 @@ export async function removeAgentTarget(
 
   await api.removeTarget(agentId, targetId);
 
+  const now = new Date().toISOString();
   setState(
     'agents',
     (a) => a.id === agentId,
     produce((agent) => {
       agent.targets = agent.targets.filter((t) => t.id !== targetId);
-      agent.updatedAt = 'just now';
+      agent.updatedAt = now;
+      agent.lastUsedAt = now;
     }),
   );
 
@@ -647,6 +712,10 @@ export async function restartAgentSession(
         target.contextTokens = 0;
         target.status = updated.status;
         target.statusDetail = updated.statusDetail;
+        target.updatedAt = updated.updatedAt;
+        if (updated.lastUsedAt) {
+          target.lastUsedAt = updated.lastUsedAt;
+        }
       }),
     );
     appendTerminalOutput(
@@ -669,6 +738,10 @@ export async function restartAgentSession(
         target.canaryMisses = updated.canaryMisses ?? 0;
         target.status = updated.status;
         target.statusDetail = updated.statusDetail;
+        target.updatedAt = updated.updatedAt;
+        if (updated.lastUsedAt) {
+          target.lastUsedAt = updated.lastUsedAt;
+        }
       }),
     );
     setState('planPendingByAgent', agentId, false);
@@ -782,9 +855,10 @@ export async function sendTerminalPrompt(
     const res = await api.sendPrompt(agentId, cleanPrompt, opts);
     if (res.injected) {
       if (submit) {
-        setAgentStatus(agentId, 'working', 'Processing prompt');
+        setAgentStatus(agentId, 'working', 'Processing prompt', { touch: true });
         announce('Sent prompt to terminal');
       } else {
+        touchAgentUsage(agentId);
         announce('Staged prompt in terminal');
       }
       return true;
@@ -792,6 +866,7 @@ export async function sendTerminalPrompt(
     return false;
   }
 
+  touchAgentUsage(agentId);
   if (!submit) {
     appendTerminalOutput(
       agentId,
@@ -801,7 +876,7 @@ export async function sendTerminalPrompt(
     return true;
   }
 
-  setAgentStatus(agentId, 'working', 'Processing prompt');
+  setAgentStatus(agentId, 'working', 'Processing prompt', { touch: true });
   appendTerminalOutput(
     agentId,
     `\r\n\x1b[34m❯ [harbor composer]\x1b[0m\r\n${cleanPrompt.replace(/\n/g, '\r\n')}\r\n\x1b[32m✻ [mock claude] Working on multiline prompt...\x1b[0m\r\n`,

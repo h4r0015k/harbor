@@ -534,8 +534,9 @@ func (s *Server) handleSendDeploymentFailureLogs(w http.ResponseWriter, r *http.
 		status := model.AgentStatusWorking
 		detail := fmt.Sprintf("Investigating failed deploy #%d", displayNum)
 		if updated, err := s.store.UpdateAgent(id, model.UpdateAgentInput{
-			Status:       &status,
-			StatusDetail: &detail,
+			Status:        &status,
+			StatusDetail:  &detail,
+			TouchLastUsed: true,
 		}); err == nil {
 			s.broker.Publish(events.Event{
 				Type:    "agent.updated",

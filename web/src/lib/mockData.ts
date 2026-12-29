@@ -15,6 +15,9 @@ import type {
   TestCase,
 } from '../types';
 
+const mockAgentIso = (minutesAgo: number) =>
+  new Date(Date.now() - minutesAgo * 60_000).toISOString();
+
 export const INITIAL_AGENTS: Agent[] = [
   {
     id: 'agent-auth-refresh',
@@ -48,7 +51,8 @@ export const INITIAL_AGENTS: Agent[] = [
     ],
     status: 'working',
     statusDetail: 'Coordinating refresh retry between api-server and web-app',
-    updatedAt: 'just now',
+    updatedAt: mockAgentIso(0),
+    lastUsedAt: mockAgentIso(0),
   },
   {
     id: 'agent-diff-parser',
@@ -78,7 +82,8 @@ export const INITIAL_AGENTS: Agent[] = [
     ],
     status: 'needs_attention',
     statusDetail: 'Waiting for permission: run `go test ./internal/git/...`',
-    updatedAt: '2m ago',
+    updatedAt: mockAgentIso(2),
+    lastUsedAt: mockAgentIso(2),
   },
   {
     id: 'agent-ws-leak',
@@ -101,7 +106,8 @@ export const INITIAL_AGENTS: Agent[] = [
     ],
     status: 'idle',
     statusDetail: 'Ready for review',
-    updatedAt: '11m ago',
+    updatedAt: mockAgentIso(11),
+    lastUsedAt: mockAgentIso(11),
   },
   {
     id: 'agent-pr-cache',
@@ -122,7 +128,8 @@ export const INITIAL_AGENTS: Agent[] = [
     ],
     status: 'idle',
     statusDetail: 'Cache TTL tuned to 30s',
-    updatedAt: '18m ago',
+    updatedAt: mockAgentIso(18),
+    lastUsedAt: mockAgentIso(18),
   },
 ];
 

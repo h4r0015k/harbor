@@ -94,6 +94,39 @@ func (s *Store) RecordActivity(kind, agentID string) {
 	_, _ = f.Write(append(raw, '\n'))
 }
 
+func (s *Store) latestActivityByAgent() map[string]time.Time {
+	res := make(map[string]time.Time)
+	p := s.activityPath()
+	if p == "" {
+		return res
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return res
+	}
+	defer func() { _ = f.Close() }()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var ev activityEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			continue
+		}
+		id := strings.TrimSpace(ev.AgentID)
+		if id == "" || ev.Timestamp.IsZero() {
+			continue
+		}
+		if prev, ok := res[id]; !ok || ev.Timestamp.After(prev) {
+			res[id] = ev.Timestamp
+		}
+	}
+	return res
+}
+
 func (s *Store) TodayActivityCounts(now time.Time) (plansApproved, testsPassed, commentsPosted, deploysTriggered, sessionsStarted int) {
 	loc := now.Location()
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)

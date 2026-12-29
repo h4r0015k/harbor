@@ -46,6 +46,7 @@ export interface Agent {
   status: AgentStatus;
   statusDetail?: string;
   updatedAt: string;
+  lastUsedAt?: string;
 }
 
 export type DiffMode = 'working' | 'branch';

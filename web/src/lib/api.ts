@@ -61,6 +61,7 @@ export const api: HarborAPI = {
   setAgentParent: callApi('setAgentParent'),
   archiveAgent: callApi('archiveAgent'),
   restoreAgent: callApi('restoreAgent'),
+  touchAgent: callApi('touchAgent'),
   deleteAgent: callApi('deleteAgent'),
   removeTarget: callApi('removeTarget'),
   restartAgent: callApi('restartAgent'),
