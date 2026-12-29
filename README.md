@@ -6,7 +6,7 @@ An open-source local web UI and session dashboard for running multiple Claude Co
 
 **Live preview & hosted UI:** [nikhilsahani.com/harbor](https://nikhilsahani.com/harbor/) · **Latest release:** [v0.1.0](https://github.com/h4r0015k/harbor/releases/tag/v0.1.0)
 
-![Harbor workbench preview](web/public/og-image.png)
+![Harbor workbench preview](docs/harbor-preview.png)
 
 ---
 
@@ -51,7 +51,8 @@ An open-source local web UI and session dashboard for running multiple Claude Co
 
 ### 7. Parallel Sessions & Split Panes
 - Browse local directories in the **New Session** modal with git repo, worktree, branch, and protected-branch detection plus selectable Start Mode (`Ask`, `Plan`, `Auto-edit`) and optional initial model.
-- Link related sessions under an epic parent (**Spawn linked child** or **Link under session**) to organize worktrees cleanly in the sidebar and optionally seed child sessions with parent repos and plan context.
+- Sessions stay ordered by **most recently used** with live relative timestamps (and selecting or prompting a nested child session automatically surfaces its parent group).
+- Link related sessions under an epic parent (**Spawn linked child** or **Link under session**) — or let Claude spawn and check child sessions directly via `harbor_spawn_child_session` and `harbor_list_child_sessions` — with optional inherited targets and parent plan context.
 - Switch between active sessions without killing running terminals (with per-agent PTY scrollback, per-session right-pane tab state, and Claude `--resume` persistence), click local screenshot paths printed in the terminal to open Harbor's built-in lightbox viewer (`←`/`→`, zoom, copy path), or toggle **Multi** view for side-by-side panes.
 
 ---
@@ -150,6 +151,12 @@ Harbor writes session-scoped MCP/hook configuration for each spawned agent autom
 | `harbor_run_with_secrets` | Execute a shell command with MCP-enabled secrets injected into subprocess env vars (`$KEY`) and redacted stdout/stderr. |
 | `harbor_report_changes` | Register worktrees or files modified outside standard Edit/Write hooks and flag `mustReview` files with a reason. |
 | `harbor_set_status` | Update the agent's live sidebar status (`working`, `needs_attention`, `idle`). |
+| `harbor_rename_session` | Auto-title or rename the current session in the sidebar (respects manual user renames). |
+| `harbor_spawn_child_session` | Spawn, start, and link a parallel child session under the current parent session. |
+| `harbor_list_child_sessions` | List linked sibling/child sessions in the same group with live status and targets. |
+| `harbor_hooks_list` | List configured external connector hooks and filter open/acked inbound items. |
+| `harbor_hooks_read` | Inspect full inbound webhook payloads and metadata by inbox item ID. |
+| `harbor_hook_push` | Queue an approval-gated outbound push to an external connector (`Hooks → Outbox`). |
 
 ---
 
