@@ -4,7 +4,7 @@
 
 An open-source local web UI and session dashboard for running multiple Claude Code sessions in parallel—without losing plans, diffs, review findings, or deploy gates in terminal scrollback. Review versioned plans, live working/branch diffs, GitHub PR threads, QA checks, encrypted MCP secrets, and GitHub/Jenkins deployments from one local Go binary.
 
-**Live preview & hosted UI:** [nikhilsahani.com/harbor](https://nikhilsahani.com/harbor/) · **Latest release:** [v0.1.0](https://github.com/h4r0015k/harbor/releases/tag/v0.1.0)
+**Live preview & hosted UI:** [nikhilsahani.com/harbor](https://nikhilsahani.com/harbor/) · **Latest release:** [v0.2.0](https://github.com/h4r0015k/harbor/releases/tag/v0.2.0)
 
 ![Harbor workbench preview](docs/harbor-preview.png)
 
@@ -71,8 +71,8 @@ Standalone binaries with the web UI embedded are published on [GitHub Releases](
 ```bash
 # Example: macOS Apple Silicon (darwin/arm64)
 # Replace darwin_arm64 with darwin_amd64, linux_amd64, or linux_arm64 as needed
-curl -LO https://github.com/h4r0015k/harbor/releases/download/v0.1.0/harbor_v0.1.0_darwin_arm64.tar.gz
-tar -xzf harbor_v0.1.0_darwin_arm64.tar.gz
+curl -LO https://github.com/h4r0015k/harbor/releases/download/v0.2.0/harbor_v0.2.0_darwin_arm64.tar.gz
+tar -xzf harbor_v0.2.0_darwin_arm64.tar.gz
 ./harbor
 ```
 

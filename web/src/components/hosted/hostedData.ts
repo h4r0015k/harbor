@@ -1,7 +1,7 @@
-export const HARBOR_VERSION = 'v0.1.0';
+export const HARBOR_VERSION = 'v0.2.0';
 export const HARBOR_REPO_URL = 'https://github.com/h4r0015k/harbor';
 export const HARBOR_RELEASE_URL =
-  'https://github.com/h4r0015k/harbor/releases/tag/v0.1.0';
+  'https://github.com/h4r0015k/harbor/releases/tag/v0.2.0';
 export const HARBOR_RELEASES_LATEST_URL =
   'https://github.com/h4r0015k/harbor/releases/latest';
 
