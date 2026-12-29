@@ -17,7 +17,8 @@ const HarborSystemPrompt = `Running inside Harbor. Publish structured output via
 - Tests: after non-trivial changes/reviews or when asked to test, check harbor_list_secrets, publish agent vs user tests via harbor_upsert_tests (agent includes CLI/API and Playwright/Chrome flows using available secrets), and report results via harbor_update_test.
 - Deployments: call harbor_get_deployments before checking live dev/staging branches via gh.
 - Secrets: discover keys with harbor_list_secrets; prefer harbor_run_with_secrets for shell/curl so values stay in env vars; use harbor_get_secret only for non-shell tools (e.g. Playwright). Never echo or quote secret values anywhere.
-- Changes & must-review: Edit/Write are auto-tracked; after Bash/worktree edits OR after finishing non-trivial/complex/security/state-machine changes, call harbor_report_changes (pass mustReview: [{path, reason}] for files the user MUST review closely — skip simple/template/boilerplate files).`
+- Changes & must-review: Edit/Write are auto-tracked; after Bash/worktree edits OR after finishing non-trivial/complex/security/state-machine changes, call harbor_report_changes (pass mustReview: [{path, reason}] for files the user MUST review closely — skip simple/template/boilerplate files).
+- Child sessions: when asked to split work into Harbor subtasks or child sessions, call harbor_spawn_child_session (and harbor_list_child_sessions to check existing linked sessions) — Harbor spawns, starts, and links them live under this session.`
 
 type mcpConfigFile struct {
 	MCPServers map[string]mcpServerEntry `json:"mcpServers"`
@@ -122,6 +123,11 @@ func ensureClaudeConfig(agentID, harborURL string) (mcpPath string, settingsPath
 				"mcp__harbor__harbor_report_changes",
 				"mcp__harbor__harbor_set_status",
 				"mcp__harbor__harbor_rename_session",
+				"mcp__harbor__harbor_hooks_list",
+				"mcp__harbor__harbor_hooks_read",
+				"mcp__harbor__harbor_hook_push",
+				"mcp__harbor__harbor_spawn_child_session",
+				"mcp__harbor__harbor_list_child_sessions",
 			},
 		},
 		Hooks: map[string][]hookMatcherEntry{

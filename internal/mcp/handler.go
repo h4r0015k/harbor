@@ -28,6 +28,7 @@ const (
 )
 
 type DeploymentsFetcher func(ctx context.Context, agentID string, refresh bool) ([]model.RepoDeployments, error)
+type SessionStarter func(agent model.Agent) error
 
 const (
 	ApprovalAllowOnce    = "allow_once"
@@ -48,6 +49,7 @@ type Handler struct {
 	watcher          *watcher.Manager
 	refreshDiff      func(agentID string)
 	fetchDeployments DeploymentsFetcher
+	startSession     SessionStarter
 
 	approvalMu       sync.Mutex
 	pendingApprovals map[string]*pendingApproval
@@ -80,6 +82,10 @@ func (h *Handler) SetSecretsVault(v *secrets.Vault) {
 
 func (h *Handler) SetConnectorsManager(m *connectors.Manager) {
 	h.connectors = m
+}
+
+func (h *Handler) SetSessionStarter(fn SessionStarter) {
+	h.startSession = fn
 }
 
 type rpcRequest struct {
@@ -236,6 +242,10 @@ func (h *Handler) callTool(ctx context.Context, agent model.Agent, name string, 
 		return h.toolHooksRead(rawArgs)
 	case "harbor_hook_push":
 		return h.toolHookPush(ctx, agent, rawArgs)
+	case "harbor_spawn_child_session":
+		return h.toolSpawnChildSession(agent, rawArgs)
+	case "harbor_list_child_sessions":
+		return h.toolListChildSessions(agent, rawArgs)
 	default:
 		return fmt.Sprintf("unknown tool: %s", name), true
 	}

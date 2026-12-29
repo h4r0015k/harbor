@@ -18,6 +18,7 @@ import (
 	"harbor/internal/events"
 	"harbor/internal/jenkins"
 	"harbor/internal/mcp"
+	"harbor/internal/model"
 	"harbor/internal/secrets"
 	"harbor/internal/store"
 	"harbor/internal/terminal"
@@ -98,6 +99,10 @@ func New(st *store.Store, broker *events.Broker, term *terminal.Manager, watch *
 	s.mcpHandler.SetDeploymentsFetcher(s.fetchAgentDeploymentsForMCP)
 	s.mcpHandler.SetSecretsVault(vault)
 	s.mcpHandler.SetConnectorsManager(connMgr)
+	s.mcpHandler.SetSessionStarter(func(ag model.Agent) error {
+		_, err := s.term.Ensure(ag)
+		return err
+	})
 	s.registerRoutes()
 	return s
 }

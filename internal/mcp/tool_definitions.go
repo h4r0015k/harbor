@@ -344,5 +344,6 @@ func toolDefinitions() []toolDefinition {
 			},
 		},
 	}
-	return append(defs, connectorToolDefinitions()...)
+	defs = append(defs, connectorToolDefinitions()...)
+	return append(defs, sessionToolDefinitions()...)
 }
